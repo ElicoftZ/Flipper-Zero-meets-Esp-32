@@ -34,6 +34,7 @@ typedef enum {
 typedef enum {
     ViewInputModeUpDown, /**< Default: encoder sends Up/Down */
     ViewInputModeLeftRight, /**< Encoder sends Left/Right (for horizontal button views) */
+    ViewInputModeRaw, /**< Leave the 1-axis encoder events as delivered (both axes) */
 } ViewInputMode;
 
 /** View, anonymous type */

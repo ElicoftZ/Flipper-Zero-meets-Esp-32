@@ -791,6 +791,78 @@ void subghz_scene_set_type_fill_generation_infos(GenInfo* infos_dest, SetType ty
             .phoenix_v2.serial = (key & 0x0FFFFFFF) | 0xB0000000,
             .phoenix_v2.cnt = 0x025D};
         break;
+    case SetTypeErreka433:
+        gen_info = (GenInfo){
+            .type = GenKeeloqBFT,
+            .mod = "AM650",
+            .freq = 433920000,
+            .keeloq_bft.serial = key & 0x0000FFFF,
+            .keeloq_bft.btn = 0x02,
+            .keeloq_bft.cnt = 0x02,
+            .keeloq_bft.seed = key & 0x000FFFFF,
+            .keeloq_bft.manuf = "Erreka"};
+        break;
+    case SetTypeErreka868:
+        gen_info = (GenInfo){
+            .type = GenKeeloqBFT,
+            .mod = "AM650",
+            .freq = 868350000,
+            .keeloq_bft.serial = key & 0x0000FFFF,
+            .keeloq_bft.btn = 0x02,
+            .keeloq_bft.cnt = 0x02,
+            .keeloq_bft.seed = key & 0x000FFFFF,
+            .keeloq_bft.manuf = "Erreka"};
+        break;
+    case SetTypePujol433:
+        gen_info = (GenInfo){
+            .type = GenKeeloq,
+            .mod = "AM650",
+            .freq = 433920000,
+            .keeloq.serial = key & 0x00FFFFFF,
+            .keeloq.btn = 0x02,
+            .keeloq.cnt = 0x03,
+            .keeloq.manuf = "Pujol"};
+        break;
+    case SetTypePujolVario433:
+        gen_info = (GenInfo){
+            .type = GenKeeloq,
+            .mod = "AM650",
+            .freq = 433920000,
+            .keeloq.serial = key & 0x00FFFFFF,
+            .keeloq.btn = 0x02,
+            .keeloq.cnt = 0x03,
+            .keeloq.manuf = "Pujol_Vario"};
+        break;
+    case SetTypeAERF433:
+        gen_info = (GenInfo){
+            .type = GenKeeloq,
+            .mod = "AM650",
+            .freq = 433920000,
+            .keeloq.serial = key & 0x00FFFFFF,
+            .keeloq.btn = 0x02,
+            .keeloq.cnt = 0x03,
+            .keeloq.manuf = "AERF"};
+        break;
+    case SetTypeSimpleJCM433:
+        gen_info = (GenInfo){
+            .type = GenKeeloq,
+            .mod = "AM650",
+            .freq = 433920000,
+            .keeloq.serial = key & 0x00FFFFFF,
+            .keeloq.btn = 0x02,
+            .keeloq.cnt = 0x03,
+            .keeloq.manuf = "SIMPLE_JCM"};
+        break;
+    case SetTypePecinin433:
+        gen_info = (GenInfo){
+            .type = GenKeeloq,
+            .mod = "AM650",
+            .freq = 433920000,
+            .keeloq.serial = key & 0x00FFFFFF,
+            .keeloq.btn = 0x02,
+            .keeloq.cnt = 0x03,
+            .keeloq.manuf = "Pecinin"};
+        break;
     default:
         furi_crash("Not implemented");
         break;

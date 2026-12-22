@@ -104,6 +104,8 @@ COMMON_INCLUDES=(
     -I"$PROJECT_DIR/components/u8g2"
     -I"$PROJECT_DIR/components/furi_hal"
     -I"$PROJECT_DIR/components/furi_hal/boards"
+    -I"$PROJECT_DIR/components/wifi"
+    -I"$PROJECT_DIR/components/libsmb2/include"
     -I"$PROJECT_DIR/components/furi_ble"
     -I"$PROJECT_DIR/components/ble_profile"
     -I"$PROJECT_DIR/components/bt"
@@ -136,6 +138,10 @@ IDF_COMMON_INCLUDES=(
     -I"$IDF/esp_system/include"
     -I"$IDF/esp_timer/include"
     -I"$IDF/esp_event/include"
+    -I"$IDF/esp_wifi/include"
+    -I"$IDF/esp_netif/include"
+    -I"$IDF/esp_http_client/include"
+    -I"$IDF/esp_http_server/include"
     -I"$IDF/esp_driver_gpio/include"
     -I"$IDF/esp_driver_rmt/include"
     -I"$IDF/esp_driver_spi/include"
@@ -281,6 +287,11 @@ build_for_target() {
             -I"$IDF/esp_rom/esp32s3"
         )
         TARGET_CFLAGS+=(-DBOARD_INCLUDE=\"board_${BOARD}.h\")
+        if [ "$BOARD" = "lilygo_t_embed_cc1101" ]; then
+            # The T-Embed build has 8 MB PSRAM and 16 lwIP sockets; the
+            # Cardputer profile keeps its no-PSRAM defaults.
+            TARGET_CFLAGS+=(-DCONFIG_SPIRAM=1 -DCONFIG_LWIP_MAX_SOCKETS=16)
+        fi
     elif [ "$IDF_TARGET" = "esp32c6" ]; then
         TARGET_CFLAGS+=(-march=rv32imac_zicsr_zifencei)
         TARGET_INCLUDES+=(

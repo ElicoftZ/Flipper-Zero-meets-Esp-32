@@ -6,6 +6,7 @@
 #include <storage/storage.h>
 #include <momentum/momentum.h>
 #include <btshim.h>
+#include <wifi/wlan_hal.h>
 #include <crashlog.h>
 #include "firmware_update_boot.h"
 
@@ -16,6 +17,7 @@
 #include <esp_wifi.h>
 #include <apps/esp_sntp.h>
 #include <esp_heap_caps.h>
+#include <esp_ota_ops.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/event_groups.h>
 #include <freertos/task.h>
@@ -269,6 +271,14 @@ static bool boot_sync_connect_ap(const char* ssid, const char* pswd) {
 
 static void boot_time_sync_task(void* arg) {
     UNUSED(arg);
+    if(wlan_hal_is_user_enabled()) {
+        /* The WiFi service owns the radio while its global switch is on: it
+         * reconnects the saved network and runs the NTP sync on connect, so a
+         * second esp_wifi_init from this task would fight the service's STA. */
+        ESP_LOGI(TAG, "BootTimeSync: WiFi service is on, skipping");
+        vTaskDelete(NULL);
+        return;
+    }
     if(!has_any_boot_wifi_creds()) {
         ESP_LOGI(TAG, "BootTimeSync: no WiFi creds in /ext/wifi or NVS, skipping");
         vTaskDelete(NULL);
@@ -555,6 +565,12 @@ void app_main(void) {
     /* No BtOff thread any more: btshim already forces bt_settings.enabled off
      * at boot on no-PSRAM boards, so a 4 KB thread that slept 6 s only to write
      * the same value back was pure cost. */
+
+    /* Confirm a healthy boot for a selected dynamic Dual Boot slot: the
+     * rollback bootloader only keeps it after this point. Runs after all
+     * services (including GUI/storage) are up; on factory it is a no-op. */
+    esp_ota_mark_app_valid_cancel_rollback();
+
     // This blocks forever (thread scrubber)
     furi_background();
 }

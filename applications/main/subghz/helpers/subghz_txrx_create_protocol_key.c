@@ -162,7 +162,7 @@ bool subghz_txrx_gen_keeloq_bft_protocol(
 
         flipper_format_write_hex(txrx->fff_data, "Seed", seed_data, sizeof(uint32_t));
 
-        flipper_format_write_string_cstr(txrx->fff_data, "Manufacture", "BFT");
+        flipper_format_write_string_cstr(txrx->fff_data, "Manufacture", manufacture_name);
     }
 
     subghz_transmitter_free(txrx->transmitter);

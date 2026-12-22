@@ -82,6 +82,22 @@ BOARD="${NAMES[$SELECTED_BOARD]}"
 BUILD_DIR="${DIRS[$SELECTED_BOARD]}"
 TARGET="${TARGETS[$SELECTED_BOARD]}"
 
+# The T-Embed multiboot table puts the `updater` (ota_0) scratch at 0x520000
+# in a 4 MB slot; Cardputer (and single-boot T-Embed release) keep the 500 KB
+# `updater` slot at 0x630000.
+case "${SELECTED_BOARD}" in
+    t_embed)
+        UPDATER_OFFSET="0x520000"
+        UPDATER_SLOT_LIMIT=4194304
+        UPDATER_SLOT_LABEL="4 MB"
+        ;;
+    *)
+        UPDATER_OFFSET="0x630000"
+        UPDATER_SLOT_LIMIT=524288
+        UPDATER_SLOT_LABEL="500 KB"
+        ;;
+esac
+
 # Per-board sdkconfig overrides. ESP-IDF auto-applies sdkconfig.defaults.<target>
 # (e.g. sdkconfig.defaults.esp32s3 -> PSRAM on, 16 MB flash). A board such as the
 # Cardputer has no PSRAM / 8 MB flash and ships sdkconfig.defaults.<flipper_board>
@@ -147,8 +163,21 @@ fi
 
 idf.py "${PY_OPTS[@]}" "${COMMANDS[@]}"
 
-# Build the minimal updater app for the 500 KB `updater` (ota_0) slot and merge
-# its binary into the main image at 0x630000 (Cardputer, Cardputer-ADV, T-Embed).
+# Verify the T-Embed bootloader really contains the recovery hook: a stale
+# bootloader build or a missing bootloader_components directory would
+# otherwise produce a bootloader that cannot repair/apply the multiboot table.
+if [[ "${SELECTED_BOARD}" == "t_embed" && -f "${BUILD_DIR}/bootloader/bootloader.elf" ]]; then
+    if ! grep -aq "bootloader_after_init" "${BUILD_DIR}/bootloader/bootloader.elf"; then
+        echo "recovery bootloader hook missing from ${BUILD_DIR}/bootloader/bootloader.elf" >&2
+        exit 1
+    fi
+fi
+
+# Build the minimal updater app for the `updater` (ota_0) slot and merge its
+# binary into the main image at the slot offset (0x520000 on T-Embed, 0x630000
+# on Cardputer / single-boot T-Embed). The bootloader built above already
+# includes the T-Embed recovery bootloader from
+# bootloader_components/multiboot_recovery when CONFIG_MOMENTUM_MULTIBOOT is on.
 UPDATER_DIR="${SCRIPT_DIR}/updater"
 UPDATER_BUILD="${SCRIPT_DIR}/build_updater"
 if [[ -f "${UPDATER_DIR}/CMakeLists.txt" ]]; then
@@ -158,8 +187,8 @@ if [[ -f "${UPDATER_DIR}/CMakeLists.txt" ]]; then
         exit 1
     fi
     UPDATER_SIZE=$(wc -c < "${UPDATER_BUILD}/firmware_updater.bin" | tr -d ' ')
-    if [[ "${UPDATER_SIZE}" -gt 524288 ]]; then
-        echo "updater image is ${UPDATER_SIZE} bytes, over the 500 KB slot" >&2
+    if [[ "${UPDATER_SIZE}" -gt "${UPDATER_SLOT_LIMIT}" ]]; then
+        echo "updater image is ${UPDATER_SIZE} bytes, over the ${UPDATER_SLOT_LABEL} slot" >&2
         exit 1
     fi
 fi
@@ -174,7 +203,7 @@ import json
 info = json.load(open('${BUILD_DIR}/flasher_args.json'))
 for off, path in sorted(info['flash_files'].items(), key=lambda x: int(x[0], 16)):
     print(f'{off} ${BUILD_DIR}/{path}')
-print(f'0x630000 ${UPDATER_BUILD}/firmware_updater.bin')
+print(f'${UPDATER_OFFSET} ${UPDATER_BUILD}/firmware_updater.bin')
 " | tr '\n' ' ')
     MERGED_NAME="Flipper-${SELECTED_BOARD}-merged.bin"
     esptool.py --chip "${CHIP}" merge_bin \

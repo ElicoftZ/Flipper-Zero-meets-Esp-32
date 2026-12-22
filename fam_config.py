@@ -25,6 +25,7 @@ APPS = [
     "power",
     "power_start",
     "power_settings",
+    "wifi",
     "loader",
     "loader_start",
     "namechanger_srv",
@@ -55,7 +56,6 @@ APPS = [
     "wlan",
     "language",
     "wardriving",
-    "hotspot_arcade",
     "nrf24",
     "ble_spam",
     "ble_detector",
@@ -86,6 +86,7 @@ APPS = [
     "js_blebeacon",
     # js_serial, js_gpio, js_i2c, js_spi excluded - need HAL porting
     "key_copier",
+    "streaming",
     "asteroids",
     "blackjack",
     "blackjack_split",
@@ -117,6 +118,14 @@ APPS = [
 
 # Boards without NFC / IR hardware – exclude the corresponding apps
 _board = os.environ.get("FLIPPER_BOARD", "")
+if _board == "lilygo_t_embed_cc1101":
+    # Dual Boot manager: only the T-Embed CC1101 has the multiboot flash
+    # layout and PSRAM for the installed-slot table.
+    APPS.append("dualboot")
+    # Hotspot Arcade: thin host UI in applications_user, with the WiFi/HTTP/
+    # WebSocket service and runtime built from components/ for PSRAM boards
+    # only. No Hotspot Arcade on the Cardputer profiles.
+    APPS.append("hotspot_arcade")
 if _board == "m5stack_cardputer_adv":
     APPS.append("desktop_settings")
     APPS.append("macro_pad")
@@ -228,3 +237,14 @@ if _selected_env:
 EXTRA_EXT_APPS = []
 TARGET_HW = 32
 AUTORUN_APP = ""
+
+# Heavy Sor3nt tools are available as unloaded .fap files on the T-Embed's SD
+# card. The built-in copies stay in the firmware as a fallback for the no-PSRAM
+# Cardputer, a missing FAP or a full PSRAM pool.
+FAP_APPS = []
+if _board == "lilygo_t_embed_cc1101":
+    FAP_APPS = [
+        "proto_pirate",
+        "streaming",
+        "wlan",
+    ]

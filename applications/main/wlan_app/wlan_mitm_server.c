@@ -2,6 +2,7 @@
 #include "wlan_cred_sniff.h"
 #include "wlan_hal.h"
 #include "wlan_html_inject.h"
+#include "wlan_webfs.h"
 
 #include <esp_http_server.h>
 #include <esp_log.h>
@@ -246,6 +247,11 @@ static void mitm_server_stop_worker(void* arg) {
 
 void wlan_mitm_server_start(struct WlanCredSniff* cs) {
     if(s_server) return;
+    if(wlan_webfs_is_running()) {
+        ESP_LOGW(TAG, "Web-Filesystem already owns port 80; server not started");
+        s_cs = NULL;
+        return;
+    }
     s_cs = cs;
     if(!wlan_hal_run_in_worker(mitm_server_start_worker, NULL)) {
         ESP_LOGE(TAG, "worker dispatch failed");
@@ -260,4 +266,8 @@ void wlan_mitm_server_stop(void) {
     }
     wlan_hal_run_in_worker(mitm_server_stop_worker, NULL);
     s_cs = NULL;
+}
+
+bool wlan_mitm_server_is_running(void) {
+    return s_server != NULL;
 }

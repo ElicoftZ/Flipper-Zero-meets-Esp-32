@@ -25,3 +25,8 @@
 #ifndef BOARD_PIN_LCD_MOSI
 #error "Board header must define LCD pins"
 #endif
+/* D-pad arrow-key boards (Cardputer) remap Up/Down to row changes in the
+ * text/byte input views; a 1-axis rotary encoder leaves both axes raw. */
+#ifndef BOARD_INPUT_DPAD
+#define BOARD_INPUT_DPAD 0
+#endif

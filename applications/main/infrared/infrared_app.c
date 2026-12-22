@@ -206,6 +206,10 @@ static InfraredApp* infrared_alloc(void) {
     view_dispatcher_add_view(
         view_dispatcher, InfraredViewStack, view_stack_get_view(infrared->view_stack));
 
+    infrared->widget = widget_alloc();
+    view_dispatcher_add_view(
+        view_dispatcher, InfraredViewWidget, widget_get_view(infrared->widget));
+
     infrared->move_view = infrared_move_view_alloc();
     view_dispatcher_add_view(
         view_dispatcher, InfraredViewMove, infrared_move_view_get_view(infrared->move_view));
@@ -263,6 +267,9 @@ static void infrared_free(InfraredApp* infrared) {
 
     view_dispatcher_remove_view(view_dispatcher, InfraredViewStack);
     view_stack_free(infrared->view_stack);
+
+    view_dispatcher_remove_view(view_dispatcher, InfraredViewWidget);
+    widget_free(infrared->widget);
 
     view_dispatcher_remove_view(view_dispatcher, InfraredViewMove);
     infrared_move_view_free(infrared->move_view);
@@ -579,6 +586,27 @@ void infrared_popup_closed_callback(void* context) {
 }
 
 int32_t infrared_app(void* p) {
+    if(!furi_hal_infrared_is_available()) {
+        /* No IR LED/TSOP on this board (or both pins disabled): say so
+         * instead of opening a menu whose every action silently fails. */
+        FURI_LOG_W(TAG, "Infrared hardware not available, aborting app launch");
+        DialogsApp* dialogs = furi_record_open(RECORD_DIALOGS);
+        DialogMessage* message = dialog_message_alloc();
+        dialog_message_set_header(message, "IR Unavailable", 64, 8, AlignCenter, AlignTop);
+        dialog_message_set_text(
+            message,
+            "No infrared hardware\non this board.",
+            64,
+            34,
+            AlignCenter,
+            AlignCenter);
+        dialog_message_set_buttons(message, NULL, NULL, "OK");
+        dialog_message_show(dialogs, message);
+        dialog_message_free(message);
+        furi_record_close(RECORD_DIALOGS);
+        return 0;
+    }
+
     InfraredApp* infrared = infrared_alloc();
 
     infrared_load_settings(infrared);

@@ -31,6 +31,7 @@ typedef struct {
     // Toggle states, filled by desktop_lock_menu_set_states():
     bool qflipper_on;
     bool bt_on;
+    bool wifi_on;
     bool big_fap_on;
     bool status_led_on;
     bool dark_on;
@@ -68,6 +69,7 @@ void desktop_lock_menu_set_states(
     bool usb_available,
     bool qflipper_on,
     bool bt_on,
+    bool wifi_on,
     bool big_fap_on,
     bool status_led_on,
     bool dark_on,

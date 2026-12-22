@@ -4,11 +4,13 @@
 #include <furi.h>
 #include <furi_hal.h>
 #include <furi_hal_display.h>
+#include <furi_hal_gps.h>
 #include <furi_hal_power.h>
 
 #include <esp_lcd_panel_ops.h>
 #include <esp_heap_caps.h>
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -20,8 +22,21 @@
 #define LORA_UI_H        135
 #define LORA_UI_HEADER_H 18
 #define LORA_UI_FOOTER_Y 123
-#define LORA_UI_ROW_H    20
-#define LORA_UI_TEXT_H   9
+
+/* Six main-menu rows have to share the 18..123 content area: 17 px per row
+ * (16 px bubble, 1 px gap) starting at y=20 ends at y=120, clear of the footer. */
+#define LORA_UI_MENU_ROW_H    17
+#define LORA_UI_MENU_TOP      20
+#define LORA_UI_MENU_BUBBLE_H 16
+#define LORA_UI_TEXT_H        9
+
+/* Map plot: centred at (120, 68) inside the 18..123 strip, with the 4 km
+ * outer ring at a 48 px radius (250 m and 1 km are the inner rings). */
+#define LORA_MAP_CX      120
+#define LORA_MAP_CY      68
+#define LORA_MAP_RANGE_M 4000
+#define LORA_MAP_RADIUS  48
+#define LORA_MAP_CARD_H  13
 
 /* Six settings rows have to share the 18..123 content area: 16 px per row
  * (14 px bubble, 1 px gap) starting at y=20 ends at y=114, clear of the footer. */
@@ -40,6 +55,7 @@
 enum {
     LoraMenuItemChat,
     LoraMenuItemNodeInfo,
+    LoraMenuItemMap,
     LoraMenuItemMonitor,
     LoraMenuItemSettings,
     LoraMenuItemAbout,
@@ -76,8 +92,20 @@ struct LoraUi {
     /* Per-frame snapshots, taken once before the stripes are painted so all
      * stripes show the same data and the app lock is only taken once. */
     LoraChatModel chat;
+    char chat_title[24];
     LoraPeerModel peers;
     uint8_t peer_total;
+
+    /* Map snapshot: receiver state and our own fix read once per frame. */
+    bool map_gps;
+    char map_gps_reason[32];
+    bool map_present;
+    bool map_has_fix;
+    float map_lat;
+    float map_lon;
+    uint8_t map_positioned_count;
+    uint8_t map_selected;
+
     LoraRadioStatus status;
     uint8_t battery_pct;
     bool charging;
@@ -196,6 +224,105 @@ static size_t lora_ui_input_limit(const LoraApp* app) {
     }
 }
 
+static void lora_ui_map_leave(LoraApp* app) {
+    if(!app || !app->ui) return;
+    if(app->ui->map_gps) {
+        furi_hal_gps_deinit();
+        app->ui->map_gps = false;
+    }
+    app->ui->map_present = false;
+    app->ui->map_has_fix = false;
+}
+
+static void lora_ui_map_open(LoraApp* app) {
+    if(!app || !app->ui) return;
+    LoraUi* ui = app->ui;
+
+    lora_ui_map_leave(app);
+    ui->map_selected = 0;
+    ui->map_positioned_count = 0;
+    ui->peers.count = 0;
+    ui->map_gps_reason[0] = '\0';
+
+    ui->map_gps = furi_hal_gps_init();
+    if(!ui->map_gps) {
+        snprintf(ui->map_gps_reason, sizeof(ui->map_gps_reason), "%s", furi_hal_gps_error());
+    }
+
+    app->dirty = true;
+    lora_app_switch(app, LoraScreenMap);
+}
+
+typedef struct {
+    int x;
+    int y;
+    float distance_m;
+} LoraMapPoint;
+
+static void lora_ui_map_project(
+    float own_lat,
+    float own_lon,
+    const LoraPeer* peer,
+    LoraMapPoint* out) {
+    const float lat1 = own_lat * 0.017453292f;
+    const float lon1 = own_lon * 0.017453292f;
+    const float lat2 = (float)peer->latitude_i * 0.0000001f * 0.017453292f;
+    const float lon2 = (float)peer->longitude_i * 0.0000001f * 0.017453292f;
+    const float dlat = lat2 - lat1;
+    const float dlon = lon2 - lon1;
+
+    const float sin_lat = sinf(dlat * 0.5f);
+    const float sin_lon = sinf(dlon * 0.5f);
+    float a = sin_lat * sin_lat + cosf(lat1) * cosf(lat2) * sin_lon * sin_lon;
+    if(a < 0.0f) a = 0.0f;
+    if(a > 1.0f) a = 1.0f;
+
+    float distance = 2.0f * 6371000.0f * atan2f(sqrtf(a), sqrtf(1.0f - a));
+    if(!isfinite(distance) || distance < 0.0f) distance = 0.0f;
+
+    const float y = sinf(dlon) * cosf(lat2);
+    const float x = cosf(lat1) * sinf(lat2) -
+                    sinf(lat1) * cosf(lat2) * cosf(dlon);
+    const float bearing = atan2f(y, x);
+
+    float clamped = distance;
+    if(clamped > (float)LORA_MAP_RANGE_M) clamped = (float)LORA_MAP_RANGE_M;
+    const float radius = clamped * ((float)LORA_MAP_RADIUS / (float)LORA_MAP_RANGE_M);
+    const float dx = sinf(bearing) * radius;
+    const float dy = cosf(bearing) * radius;
+
+    out->x = LORA_MAP_CX + (int)(dx >= 0.0f ? dx + 0.5f : dx - 0.5f);
+    out->y = LORA_MAP_CY - (int)(dy >= 0.0f ? dy + 0.5f : dy - 0.5f);
+    out->distance_m = distance;
+}
+
+static void lora_ui_distance_text(float meters, char* out, size_t out_size) {
+    if(!out || out_size == 0) return;
+    if(!isfinite(meters) || meters < 0.0f) meters = 0.0f;
+    const unsigned m = (unsigned)(meters + 0.5f);
+    if(m < 1000u) {
+        snprintf(out, out_size, "%u m", m);
+    } else {
+        const unsigned tenths = (m + 50u) / 100u;
+        snprintf(out, out_size, "%u.%u km", tenths / 10u, tenths % 10u);
+    }
+}
+
+static const LoraPeer* lora_ui_map_selected_peer(const LoraApp* app) {
+    if(!app || !app->ui) return NULL;
+    const LoraUi* ui = app->ui;
+    if(ui->map_selected >= ui->map_positioned_count) return NULL;
+
+    uint8_t positioned = 0;
+    for(uint8_t i = 0; i < ui->peers.count; i++) {
+        const LoraPeer* peer = &ui->peers.peers[i];
+        if(!peer->has_position) continue;
+        if(positioned == ui->map_selected) return peer;
+        positioned++;
+    }
+    return NULL;
+}
+
 /* ------------------------------------------------------------------------- */
 /* Screen takeover                                                           */
 /* ------------------------------------------------------------------------- */
@@ -236,6 +363,8 @@ void lora_ui_free(LoraApp* app) {
     if(!app) return;
     LoraUi* ui = app->ui;
     if(!ui) return;
+
+    lora_ui_map_leave(app);
 
     if(ui->stripe) free(ui->stripe);
     app->ui = NULL;
@@ -327,19 +456,23 @@ static void lora_ui_menu_open(LoraApp* app, uint8_t index) {
             lora_app_radio_notice(app);
             return;
         }
-        app->scroll = 0;
-        lora_app_switch(app, LoraScreenChat);
+        lora_app_open_chat(app, LORA_MT_BROADCAST, LoraScreenMenu);
         break;
 
     case LoraMenuItemNodeInfo:
         app->beacons_sent = 0;
         app->last_beacon_tick = 0;
         app->peer_scroll = 0;
+        app->peer_selected = 0;
         if(!lora_app_start_radio(app)) {
             lora_app_radio_notice(app);
             return;
         }
         lora_app_switch(app, LoraScreenBeacon);
+        break;
+
+    case LoraMenuItemMap:
+        lora_ui_map_open(app);
         break;
 
     case LoraMenuItemMonitor:
@@ -364,6 +497,7 @@ static void lora_ui_draw_menu(LoraApp* app, LoraGfx* gfx) {
     static const char* const items[LoraMenuItemCount] = {
         "Chat",
         "Node info",
+        "Map",
         "Monitor",
         "Settings",
         "About",
@@ -372,14 +506,14 @@ static void lora_ui_draw_menu(LoraApp* app, LoraGfx* gfx) {
     lora_ui_header(app, gfx, "Meshtasic");
 
     for(int i = 0; i < LoraMenuItemCount; i++) {
-        const int y = 22 + i * LORA_UI_ROW_H;
+        const int y = LORA_UI_MENU_TOP + i * LORA_UI_MENU_ROW_H;
         const bool selected = app->menu_selected == i;
         if(selected) {
-            lora_gfx_bubble(gfx, 4, y, LORA_UI_W - 8, 18, LORA_COLOR_ACCENT);
-            lora_gfx_text(gfx, 14, y + 2, items[i], LORA_COLOR_DARK, 2);
-            lora_gfx_text_right(gfx, LORA_UI_W - 12, y + 2, ">", LORA_COLOR_DARK, 2);
+            lora_gfx_bubble(gfx, 4, y, LORA_UI_W - 8, LORA_UI_MENU_BUBBLE_H, LORA_COLOR_ACCENT);
+            lora_gfx_text(gfx, 14, y + 1, items[i], LORA_COLOR_DARK, 2);
+            lora_gfx_text_right(gfx, LORA_UI_W - 12, y + 1, ">", LORA_COLOR_DARK, 2);
         } else {
-            lora_gfx_text(gfx, 14, y + 2, items[i], LORA_COLOR_TEXT, 2);
+            lora_gfx_text(gfx, 14, y + 1, items[i], LORA_COLOR_TEXT, 2);
         }
     }
 
@@ -393,7 +527,7 @@ static void lora_ui_draw_menu(LoraApp* app, LoraGfx* gfx) {
 static void lora_ui_draw_chat(LoraApp* app, LoraGfx* gfx) {
     LoraUi* ui = app->ui;
 
-    lora_ui_header(app, gfx, "Chat");
+    lora_ui_header(app, gfx, ui->chat_title);
 
     /* Channel strip: frequency + channel on the left, short name on the right. */
     lora_gfx_bubble(gfx, 4, 19, LORA_UI_W - 8, 13, LORA_COLOR_CARD);
@@ -414,7 +548,10 @@ static void lora_ui_draw_chat(LoraApp* app, LoraGfx* gfx) {
         if(app->radio_error) {
             lora_gfx_text_center(gfx, 84, "SX1262 not detected.", LORA_COLOR_ERROR, 1);
         }
-        lora_ui_footer(gfx, "ENTER: type  BACK: menu");
+        lora_ui_footer(
+            gfx,
+            app->chat_return == LoraScreenBeacon ? "ENTER: type  BACK: node info" :
+                                                   "ENTER: type  BACK: menu");
         return;
     }
 
@@ -535,6 +672,118 @@ static void lora_ui_draw_chat(LoraApp* app, LoraGfx* gfx) {
 }
 
 /* ------------------------------------------------------------------------- */
+/* Map                                                                       */
+/* ------------------------------------------------------------------------- */
+
+static void lora_ui_map_own_marker(LoraGfx* gfx) {
+    for(int row = 0; row < 5; row++) {
+        lora_gfx_fill(
+            gfx,
+            LORA_MAP_CX - row,
+            LORA_MAP_CY - 2 + row,
+            2 * row + 1,
+            1,
+            LORA_COLOR_ACCENT);
+    }
+}
+
+static void lora_ui_draw_map(LoraApp* app, LoraGfx* gfx) {
+    LoraUi* ui = app->ui;
+
+    lora_ui_header(app, gfx, "Map");
+
+    /* Faint crosshair, then the 250 m / 1 km / 4 km range rings. */
+    lora_gfx_fill(gfx, 0, LORA_MAP_CY, LORA_UI_W, 1, LORA_COLOR_CARD);
+    lora_gfx_fill(
+        gfx,
+        LORA_MAP_CX,
+        LORA_UI_HEADER_H,
+        1,
+        LORA_UI_FOOTER_Y - LORA_UI_HEADER_H,
+        LORA_COLOR_CARD);
+    lora_gfx_circle(gfx, LORA_MAP_CX, LORA_MAP_CY, LORA_MAP_RADIUS / 16, LORA_COLOR_LINE);
+    lora_gfx_circle(gfx, LORA_MAP_CX, LORA_MAP_CY, LORA_MAP_RADIUS / 4, LORA_COLOR_LINE);
+    lora_gfx_circle(gfx, LORA_MAP_CX, LORA_MAP_CY, LORA_MAP_RADIUS, LORA_COLOR_LINE);
+
+    if(!ui->map_gps) {
+        lora_gfx_text_center(gfx, 61, "no GPS unit", LORA_COLOR_TEXT, 1);
+        if(ui->map_gps_reason[0]) {
+            lora_gfx_text_center(gfx, 77, ui->map_gps_reason, LORA_COLOR_MUTED, 1);
+        }
+        lora_ui_footer(gfx, "UP/DOWN  OK: DM  BACK");
+        return;
+    }
+    if(!ui->map_present) {
+        lora_gfx_text_center(gfx, 61, "receiver silent", LORA_COLOR_TEXT, 1);
+        lora_ui_footer(gfx, "UP/DOWN  OK: DM  BACK");
+        return;
+    }
+    if(!ui->map_has_fix) {
+        lora_gfx_text_center(gfx, 61, "No GPS fix", LORA_COLOR_TEXT, 1);
+        lora_ui_footer(gfx, "UP/DOWN  OK: DM  BACK");
+        return;
+    }
+    if(ui->map_positioned_count == 0) {
+        lora_gfx_text_center(gfx, 61, "No positioned nodes", LORA_COLOR_MUTED, 1);
+        lora_ui_footer(gfx, "UP/DOWN  OK: DM  BACK");
+        return;
+    }
+
+    const LoraPeer* selected = NULL;
+    float selected_distance = 0.0f;
+    uint8_t positioned = 0;
+    for(uint8_t i = 0; i < ui->peers.count; i++) {
+        const LoraPeer* peer = &ui->peers.peers[i];
+        if(!peer->has_position) continue;
+
+        LoraMapPoint point;
+        lora_ui_map_project(ui->map_lat, ui->map_lon, peer, &point);
+        const bool is_selected = positioned == ui->map_selected;
+        if(is_selected) {
+            selected = peer;
+            selected_distance = point.distance_m;
+        }
+        lora_gfx_fill(
+            gfx,
+            point.x - 2,
+            point.y - 2,
+            4,
+            4,
+            is_selected ? LORA_COLOR_WARN : LORA_COLOR_TEXT);
+        positioned++;
+    }
+
+    /* Own marker stays on top of any node dot near the centre. */
+    lora_ui_map_own_marker(gfx);
+
+    if(selected) {
+        char fallback[8];
+        const char* name = selected->short_name;
+        if(name[0] == '\0') name = selected->long_name;
+        if(name[0] == '\0') {
+            snprintf(fallback, sizeof(fallback), "!%04X", (unsigned)(selected->src & 0xFFFFu));
+            name = fallback;
+        }
+
+        char distance[16];
+        lora_ui_distance_text(selected_distance, distance, sizeof(distance));
+        char label[48];
+        snprintf(label, sizeof(label), "%s %s", name, distance);
+
+        const int card_y = LORA_UI_FOOTER_Y - LORA_MAP_CARD_H;
+        lora_gfx_fill(gfx, 0, card_y, LORA_UI_W, LORA_MAP_CARD_H, LORA_COLOR_CARD);
+        const int text_y = card_y + (LORA_MAP_CARD_H - LORA_GFX_FONT_HEIGHT) / 2;
+        if(lora_gfx_text_width(label, 1) <= LORA_UI_W - 8) {
+            lora_gfx_text_center(gfx, text_y, label, LORA_COLOR_TEXT, 1);
+        } else {
+            lora_gfx_text_fit(gfx, 4, text_y, LORA_UI_W - 4, label, LORA_COLOR_TEXT, 1);
+        }
+    }
+
+    lora_ui_footer(gfx, "UP/DOWN  OK: DM  BACK");
+}
+
+/* ------------------------------------------------------------------------- */
 /* Node info (own NodeInfo card + heard nodes list)                          */
 /* ------------------------------------------------------------------------- */
 
@@ -571,6 +820,12 @@ static void lora_ui_draw_beacon(LoraApp* app, LoraGfx* gfx) {
             const int y = 60 + (int)i * 10;
             if(y + LORA_GFX_FONT_HEIGHT > LORA_UI_FOOTER_Y) break;
 
+            const bool selected =
+                (uint8_t)(app->peer_scroll + i) == app->peer_selected;
+            if(selected) {
+                lora_gfx_bubble(gfx, 2, y - 1, LORA_UI_W - 4, 10, LORA_COLOR_ACCENT);
+            }
+
             char meta[32];
             char age[8];
             lora_ui_age_text(peer->tick, age, sizeof(age));
@@ -583,19 +838,34 @@ static void lora_ui_draw_beacon(LoraApp* app, LoraGfx* gfx) {
                 (int)peer->snr,
                 age);
 
+            const int text_x = selected ? 6 : 4;
+            const int right_x = LORA_UI_W - (selected ? 6 : 4);
+            const uint16_t name_color = selected ? LORA_COLOR_DARK : LORA_COLOR_TEXT;
+            const uint16_t meta_color = selected ? LORA_COLOR_DARK : LORA_COLOR_MUTED;
             const int meta_w = lora_gfx_text_width(meta, 1);
-            const int name_max = LORA_UI_W - 4 - meta_w - 6;
+            const int name_max = right_x - meta_w - 6;
+            int name_x = text_x;
+            if(peer->dm_unread) {
+                lora_gfx_text(
+                    gfx,
+                    name_x,
+                    y,
+                    "*",
+                    selected ? LORA_COLOR_DARK : LORA_COLOR_WARN,
+                    1);
+                name_x += LORA_GFX_FONT_ADVANCE;
+            }
             char fallback[8];
             snprintf(fallback, sizeof(fallback), "!%04X", (unsigned)(peer->src & 0xFFFFu));
             const char* name = peer->long_name[0] ? peer->long_name :
                                (peer->short_name[0] ? peer->short_name : fallback);
-            lora_gfx_text_fit(gfx, 4, y, name_max, name, LORA_COLOR_TEXT, 1);
-            lora_gfx_text_right(gfx, LORA_UI_W - 4, y, meta, LORA_COLOR_MUTED, 1);
+            lora_gfx_text_fit(gfx, name_x, y, name_max, name, name_color, 1);
+            lora_gfx_text_right(gfx, right_x, y, meta, meta_color, 1);
         }
     }
 
-    if(ui->peer_total > LORA_PEER_DRAW_MAX) {
-        lora_ui_footer(gfx, "UP/DOWN  OK: send  BACK");
+    if(ui->peer_total > 0) {
+        lora_ui_footer(gfx, "UP/DOWN  OK: DM  BACK");
     } else {
         lora_ui_footer(gfx, "OK: send  BACK: menu");
     }
@@ -859,26 +1129,69 @@ static void lora_ui_draw_about(LoraApp* app, LoraGfx* gfx) {
 static void lora_ui_prepare(LoraApp* app) {
     LoraUi* ui = app->ui;
 
+    /* Safety net for any path that leaves Map without the input handler
+     * (e.g. a notice raised from the app tick): the GPS receiver is only
+     * owned while the Map screen is up. */
+    if(app->screen != LoraScreenMap && ui->map_gps) lora_ui_map_leave(app);
+
     const uint8_t raw_pct = furi_hal_power_get_pct();
     ui->battery_pct = raw_pct > 100 ? 100 : raw_pct;
     ui->charging = furi_hal_power_is_charging();
 
     switch(app->screen) {
     case LoraScreenChat:
+        if(app->chat_dst == LORA_MT_BROADCAST) {
+            snprintf(ui->chat_title, sizeof(ui->chat_title), "Chat");
+        } else {
+            char short_name[LORA_SHORT_MAX];
+            lora_app_peer_short(app, app->chat_dst, short_name, sizeof(short_name));
+            snprintf(ui->chat_title, sizeof(ui->chat_title), "DM -> %s", short_name);
+        }
         ui->chat.count =
             lora_app_log_snapshot(app, ui->chat.entries, LORA_CHAT_DRAW_MAX, app->scroll);
         break;
 
     case LoraScreenBeacon:
         ui->peer_total = lora_app_peer_count(app);
-        if(ui->peer_total > LORA_PEER_DRAW_MAX) {
-            const uint8_t max_scroll = (uint8_t)(ui->peer_total - LORA_PEER_DRAW_MAX);
-            if(app->peer_scroll > max_scroll) app->peer_scroll = max_scroll;
-        } else {
+        if(ui->peer_total == 0) {
             app->peer_scroll = 0;
+            app->peer_selected = 0;
+        } else {
+            if(app->peer_selected >= ui->peer_total) {
+                app->peer_selected = (uint8_t)(ui->peer_total - 1);
+            }
+            if(app->peer_selected < app->peer_scroll) {
+                app->peer_scroll = app->peer_selected;
+            } else if(
+                (int)app->peer_selected - (int)app->peer_scroll >= LORA_PEER_DRAW_MAX) {
+                app->peer_scroll =
+                    (uint8_t)((int)app->peer_selected - LORA_PEER_DRAW_MAX + 1);
+            }
         }
         ui->peers.count =
             lora_app_peer_snapshot(app, ui->peers.peers, LORA_PEER_DRAW_MAX, app->peer_scroll);
+        break;
+
+    case LoraScreenMap:
+        ui->peers.count =
+            lora_app_peer_snapshot(app, ui->peers.peers, LORA_PEER_DRAW_MAX, 0);
+        ui->map_positioned_count = 0;
+        for(uint8_t i = 0; i < ui->peers.count; i++) {
+            if(ui->peers.peers[i].used && ui->peers.peers[i].has_position) {
+                ui->map_positioned_count++;
+            }
+        }
+        if(ui->map_selected >= ui->map_positioned_count) ui->map_selected = 0;
+        ui->map_present = ui->map_gps && furi_hal_gps_is_present();
+        ui->map_has_fix = false;
+        if(ui->map_gps) {
+            FuriHalGpsFix fix;
+            if(furi_hal_gps_get_fix(&fix)) {
+                ui->map_has_fix = true;
+                ui->map_lat = (float)fix.latitude;
+                ui->map_lon = (float)fix.longitude;
+            }
+        }
         break;
 
     case LoraScreenMonitor:
@@ -899,6 +1212,9 @@ static void lora_ui_draw_screen(LoraApp* app, LoraGfx* gfx) {
         break;
     case LoraScreenChat:
         lora_ui_draw_chat(app, gfx);
+        break;
+    case LoraScreenMap:
+        lora_ui_draw_map(app, gfx);
         break;
     case LoraScreenMonitor:
         lora_ui_draw_monitor(app, gfx);
@@ -998,8 +1314,12 @@ static bool lora_ui_input_menu(LoraApp* app, const InputEvent* event) {
 
 static bool lora_ui_input_chat(LoraApp* app, const InputEvent* event) {
     if(lora_ui_back(event)) {
-        lora_app_leave_radio(app);
-        lora_app_switch(app, LoraScreenMenu);
+        if(app->chat_return == LoraScreenBeacon) {
+            lora_app_switch(app, LoraScreenBeacon);
+        } else {
+            lora_app_leave_radio(app);
+            lora_app_switch(app, LoraScreenMenu);
+        }
         return true;
     }
 
@@ -1047,28 +1367,78 @@ static bool lora_ui_input_beacon(LoraApp* app, const InputEvent* event) {
     }
 
     if(lora_ui_nav(event)) {
+        const uint8_t count = lora_app_peer_count(app);
         if(event->key == InputKeyOk && event->type == InputTypeShort) {
-            lora_app_send_beacon(app);
-            app->dirty = true;
+            if(count > 0) {
+                if(app->peer_selected >= count) {
+                    app->peer_selected = (uint8_t)(count - 1);
+                }
+                LoraPeer peer;
+                if(lora_app_peer_snapshot(app, &peer, 1, app->peer_selected) == 1) {
+                    lora_app_open_chat(app, peer.src, LoraScreenBeacon);
+                }
+            } else {
+                lora_app_send_beacon(app);
+                app->dirty = true;
+            }
             return true;
         }
         if(event->key == InputKeyUp) {
-            const uint8_t count = lora_app_peer_count(app);
-            const uint8_t max_scroll =
-                count > LORA_PEER_DRAW_MAX ? (uint8_t)(count - LORA_PEER_DRAW_MAX) : 0;
-            if(app->peer_scroll < max_scroll) {
-                app->peer_scroll++;
+            if(count > 0) {
+                app->peer_selected = app->peer_selected == 0 ?
+                                         (uint8_t)(count - 1) :
+                                         (uint8_t)(app->peer_selected - 1);
                 app->dirty = true;
             }
             return true;
         }
         if(event->key == InputKeyDown) {
-            if(app->peer_scroll) {
-                app->peer_scroll--;
+            if(count > 0) {
+                app->peer_selected = (uint8_t)((app->peer_selected + 1) % count);
                 app->dirty = true;
             }
             return true;
         }
+    }
+    return true;
+}
+
+static bool lora_ui_input_map(LoraApp* app, const InputEvent* event) {
+    if(lora_ui_back(event)) {
+        lora_ui_map_leave(app);
+        lora_app_switch(app, LoraScreenMenu);
+        return true;
+    }
+
+    if(!lora_ui_nav(event)) return true;
+
+    LoraUi* ui = app->ui;
+    if(!ui || !ui->map_gps || !ui->map_present || !ui->map_has_fix) return true;
+
+    if(event->key == InputKeyUp || event->key == InputKeyDown) {
+        const uint8_t count = ui->map_positioned_count;
+        if(count > 0) {
+            if(event->key == InputKeyUp) {
+                ui->map_selected = (uint8_t)((ui->map_selected + count - 1) % count);
+            } else {
+                ui->map_selected = (uint8_t)((ui->map_selected + 1) % count);
+            }
+            app->dirty = true;
+        }
+        return true;
+    }
+
+    if(event->key == InputKeyOk && event->type == InputTypeShort) {
+        const LoraPeer* peer = lora_ui_map_selected_peer(app);
+        if(!peer) return true;
+        const uint32_t src = peer->src;
+
+        lora_ui_map_leave(app);
+        if(!lora_app_start_radio(app)) {
+            lora_app_radio_notice(app);
+            return true;
+        }
+        lora_app_open_chat(app, src, LoraScreenMenu);
     }
     return true;
 }
@@ -1278,6 +1648,8 @@ bool lora_ui_input(LoraApp* app, const InputEvent* event) {
         return lora_ui_input_menu(app, event);
     case LoraScreenChat:
         return lora_ui_input_chat(app, event);
+    case LoraScreenMap:
+        return lora_ui_input_map(app, event);
     case LoraScreenMonitor:
         return lora_ui_input_monitor(app, event);
     case LoraScreenBeacon:

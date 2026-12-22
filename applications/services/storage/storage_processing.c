@@ -336,7 +336,8 @@ static FS_Error
     FS_Error ret = storage_get_data(app, path, &storage);
 
     if(ret == FSE_OK) {
-        *timestamp = storage_data_get_timestamp(storage);
+        FS_CALL(
+            storage, common.timestamp(storage, cstr_path_without_vfs_prefix(path), timestamp));
     }
 
     return ret;

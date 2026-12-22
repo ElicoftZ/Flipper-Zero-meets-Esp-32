@@ -76,6 +76,7 @@ typedef enum {
     SubGhzViewIdTransmitter,
     SubGhzViewIdVariableItemList,
     SubGhzViewIdFrequencyAnalyzer,
+    SubGhzViewIdSpectrum,
     SubGhzViewIdReadRAW,
     SubGhzViewIdJammer,
     SubGhzViewIdLora,

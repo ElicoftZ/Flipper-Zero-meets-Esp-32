@@ -26,6 +26,8 @@
 #include <esp_timer.h>
 #include <esp_heap_caps.h>
 
+#include <string.h>
+
 #if defined(BOARD_HAS_ES8311) && BOARD_HAS_ES8311
 #include <driver/i2c.h>
 #endif
@@ -34,6 +36,9 @@
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
+
+/* Defined below; deinit tears any active PCM stream down first. */
+void furi_hal_speaker_pcm_stop(void);
 
 /* ---- Configuration ---- */
 #define SPEAKER_SAMPLE_RATE   44100
@@ -54,10 +59,20 @@
 #define MIRROR_SAMPLE_RATE 16000
 #define MIRROR_BUF_FRAMES  64
 
+/* PCM streaming geometry (Streaming app). The ring buffer prefers PSRAM so
+ * the no-PSRAM Cardputer can fall back to a smaller internal buffer; the
+ * DMA scratch stays in internal DMA-capable RAM. */
+#define SPEAKER_PCM_CHUNK_FRAMES 256
+#define SPEAKER_PCM_RING_PSRAM   4096
+#define SPEAKER_PCM_RING_SMALL   2048
+#define SPEAKER_PCM_RING_MIN     1024
+#define SPEAKER_PCM_RING_TINY    512
+
 typedef enum {
     SpeakerModeIdle,
     SpeakerModeTone,
     SpeakerModeGdoMirror,
+    SpeakerModePcm,
 } SpeakerMode;
 
 /* ---- Static state ---- */
@@ -89,6 +104,18 @@ static volatile bool speaker_buffer_dirty = true;
 /* GDO-mirror-mode state */
 static volatile gpio_num_t speaker_mirror_pin = (gpio_num_t)-1;
 static volatile float speaker_mirror_volume = 0.0f;
+
+/* PCM-stream-mode state (Streaming app). The ring is allocated on
+ * furi_hal_speaker_pcm_start() and freed on pcm_stop()/deinit(). */
+static int16_t* pcm_ring = NULL;
+static size_t pcm_ring_frames = 0;
+static size_t pcm_head = 0;
+static size_t pcm_tail = 0;
+static size_t pcm_count = 0;
+static FuriMutex* pcm_mutex = NULL;
+static FuriSemaphore* pcm_sem = NULL;
+static int16_t* pcm_tx_buf = NULL;
+static volatile uint32_t pcm_sample_rate = SPEAKER_SAMPLE_RATE;
 
 /* Background writer thread */
 static FuriThread* speaker_thread = NULL;
@@ -285,6 +312,58 @@ static int32_t speaker_writer_thread(void* context) {
             continue;
         }
 
+        if(mode == SpeakerModePcm) {
+            if(!pcm_tx_buf) {
+                furi_delay_ms(5);
+                continue;
+            }
+            size_t got = 0;
+            if(pcm_mutex && pcm_ring && pcm_ring_frames) {
+                furi_mutex_acquire(pcm_mutex, FuriWaitForever);
+                size_t avail = pcm_count;
+                size_t take = avail < SPEAKER_PCM_CHUNK_FRAMES ? avail : SPEAKER_PCM_CHUNK_FRAMES;
+                for(size_t i = 0; i < take; i++) {
+                    pcm_tx_buf[i * 2 + 0] = pcm_ring[pcm_tail * 2 + 0];
+                    pcm_tx_buf[i * 2 + 1] = pcm_ring[pcm_tail * 2 + 1];
+                    pcm_tail = (pcm_tail + 1) % pcm_ring_frames;
+                }
+                pcm_count -= take;
+                furi_mutex_release(pcm_mutex);
+                got = take;
+            }
+
+            if(got < SPEAKER_PCM_CHUNK_FRAMES) {
+                memset(
+                    &pcm_tx_buf[got * 2],
+                    0,
+                    (SPEAKER_PCM_CHUNK_FRAMES - got) * 2 * sizeof(int16_t));
+            }
+
+            float vol = speaker_volume;
+            if(vol < 0.0f) vol = 0.0f;
+            if(vol > 1.0f) vol = 1.0f;
+            if(vol != 1.0f) {
+                for(size_t i = 0; i < SPEAKER_PCM_CHUNK_FRAMES * 2; i++) {
+                    pcm_tx_buf[i] = (int16_t)((float)pcm_tx_buf[i] * vol);
+                }
+            }
+
+            if(i2s_tx_handle) {
+                size_t bytes_written = 0;
+                i2s_channel_write(
+                    i2s_tx_handle,
+                    pcm_tx_buf,
+                    SPEAKER_PCM_CHUNK_FRAMES * 2 * sizeof(int16_t),
+                    &bytes_written,
+                    20);
+            }
+
+            if(got == 0 && pcm_sem) {
+                furi_semaphore_acquire(pcm_sem, 10);
+            }
+            continue;
+        }
+
         /* Idle */
         furi_delay_ms(5);
     }
@@ -371,6 +450,7 @@ void furi_hal_speaker_init(void) {
 
 void furi_hal_speaker_deinit(void) {
     furi_check(speaker_inited);
+    furi_hal_speaker_pcm_stop();
     speaker_inited = false;
 
     /* Stop writer thread */
@@ -486,6 +566,162 @@ void furi_hal_speaker_start_gdo_mirror(const GpioPin* gdo_pin, float volume) {
     speaker_mode = SpeakerModeGdoMirror;
 }
 
+/* ---- PCM streaming ---- */
+
+bool furi_hal_speaker_pcm_start(uint32_t sample_rate) {
+    if(!speaker_inited) return false;
+    if(!i2s_tx_handle) return false;
+
+    if(!pcm_mutex) pcm_mutex = furi_mutex_alloc(FuriMutexTypeNormal);
+    if(!pcm_sem) pcm_sem = furi_semaphore_alloc(1, 0);
+    if(!pcm_mutex || !pcm_sem) return false;
+
+    if(!pcm_tx_buf) {
+        pcm_tx_buf = heap_caps_malloc(
+            SPEAKER_PCM_CHUNK_FRAMES * 2 * sizeof(int16_t),
+            MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if(!pcm_tx_buf) {
+            furi_semaphore_free(pcm_sem);
+            pcm_sem = NULL;
+            furi_mutex_free(pcm_mutex);
+            pcm_mutex = NULL;
+            return false;
+        }
+    }
+
+    if(!pcm_ring) {
+        /* Prefer PSRAM (T-Embed) and step down to what the no-PSRAM
+         * Cardputer can hold without starving the decoder. */
+        static const size_t candidates[] = {
+            SPEAKER_PCM_RING_PSRAM,
+            SPEAKER_PCM_RING_SMALL,
+        };
+        for(size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]) && !pcm_ring; i++) {
+            pcm_ring = heap_caps_malloc(
+                candidates[i] * 2 * sizeof(int16_t),
+                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if(pcm_ring) pcm_ring_frames = candidates[i];
+        }
+        /* No-PSRAM boards: step down to 8 KB then 4 KB internal rings so
+         * the decoder buffers and thread stack still fit. */
+        static const size_t internal_candidates[] = {
+            SPEAKER_PCM_RING_MIN,
+            SPEAKER_PCM_RING_TINY,
+        };
+        for(size_t i = 0;
+            i < sizeof(internal_candidates) / sizeof(internal_candidates[0]) && !pcm_ring;
+            i++) {
+            pcm_ring = heap_caps_malloc(
+                internal_candidates[i] * 2 * sizeof(int16_t),
+                MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+            if(pcm_ring) pcm_ring_frames = internal_candidates[i];
+        }
+        if(!pcm_ring) {
+            furi_semaphore_free(pcm_sem);
+            pcm_sem = NULL;
+            furi_mutex_free(pcm_mutex);
+            pcm_mutex = NULL;
+            if(pcm_tx_buf) {
+                heap_caps_free(pcm_tx_buf);
+                pcm_tx_buf = NULL;
+            }
+            return false;
+        }
+    }
+
+    pcm_head = pcm_tail = pcm_count = 0;
+    pcm_sample_rate = sample_rate;
+    furi_hal_speaker_pcm_set_sample_rate(sample_rate);
+    speaker_mode = SpeakerModePcm;
+    FURI_LOG_I(TAG, "PCM start @%lu Hz (%u-frame ring)", (unsigned long)sample_rate, (unsigned)pcm_ring_frames);
+    return true;
+}
+
+void furi_hal_speaker_pcm_stop(void) {
+    if(speaker_mode == SpeakerModePcm) {
+        speaker_mode = SpeakerModeIdle;
+        /* Give the writer thread one iteration to leave the PCM branch
+         * before its buffers are freed. */
+        furi_delay_ms(50);
+    }
+    furi_hal_speaker_pcm_flush();
+    if(pcm_ring) {
+        heap_caps_free(pcm_ring);
+        pcm_ring = NULL;
+        pcm_ring_frames = 0;
+    }
+    if(pcm_tx_buf) {
+        heap_caps_free(pcm_tx_buf);
+        pcm_tx_buf = NULL;
+    }
+    if(pcm_sem) {
+        furi_semaphore_free(pcm_sem);
+        pcm_sem = NULL;
+    }
+    if(pcm_mutex) {
+        furi_mutex_free(pcm_mutex);
+        pcm_mutex = NULL;
+    }
+}
+
+void furi_hal_speaker_pcm_set_sample_rate(uint32_t sample_rate) {
+    if(!i2s_tx_handle) return;
+    if(sample_rate == 0) sample_rate = SPEAKER_SAMPLE_RATE;
+    if(sample_rate == pcm_sample_rate && speaker_mode == SpeakerModePcm) return;
+    pcm_sample_rate = sample_rate;
+    if(i2s_channel_enabled) {
+        i2s_channel_disable(i2s_tx_handle);
+        i2s_std_clk_config_t clk = I2S_STD_CLK_DEFAULT_CONFIG(sample_rate);
+        i2s_channel_reconfig_std_clock(i2s_tx_handle, &clk);
+        i2s_channel_enable(i2s_tx_handle);
+    }
+}
+
+size_t furi_hal_speaker_pcm_push(
+    const int16_t* stereo_pcm,
+    size_t n_frames,
+    uint32_t timeout_ms) {
+    if(!pcm_ring || !pcm_mutex || !pcm_ring_frames || !stereo_pcm) return 0;
+    size_t pushed = 0;
+    uint32_t start = furi_get_tick();
+
+    while(pushed < n_frames) {
+        furi_mutex_acquire(pcm_mutex, FuriWaitForever);
+        size_t free_slots = pcm_ring_frames - pcm_count;
+        size_t take = n_frames - pushed;
+        if(take > free_slots) take = free_slots;
+        for(size_t i = 0; i < take; i++) {
+            pcm_ring[pcm_head * 2 + 0] = stereo_pcm[(pushed + i) * 2 + 0];
+            pcm_ring[pcm_head * 2 + 1] = stereo_pcm[(pushed + i) * 2 + 1];
+            pcm_head = (pcm_head + 1) % pcm_ring_frames;
+        }
+        pcm_count += take;
+        pushed += take;
+        furi_mutex_release(pcm_mutex);
+
+        if(take > 0 && pcm_sem) furi_semaphore_release(pcm_sem);
+        if(pushed >= n_frames) break;
+        if(furi_get_tick() - start > furi_ms_to_ticks(timeout_ms)) break;
+        furi_delay_ms(5);
+    }
+    return pushed;
+}
+
+void furi_hal_speaker_pcm_flush(void) {
+    if(!pcm_mutex) return;
+    furi_mutex_acquire(pcm_mutex, FuriWaitForever);
+    pcm_head = pcm_tail = pcm_count = 0;
+    furi_mutex_release(pcm_mutex);
+}
+
+bool furi_hal_speaker_pcm_has_pending(void) {
+    if(!pcm_mutex) return false;
+    furi_mutex_acquire(pcm_mutex, FuriWaitForever);
+    bool any = pcm_count > 0;
+    furi_mutex_release(pcm_mutex);
+    return any;
+}
+
 void furi_hal_speaker_set_volume(float volume) {
     if(!speaker_inited) return; /* HAL torn down (a FAP owns I2S): stay silent */
     furi_check(furi_hal_speaker_is_mine());
@@ -537,6 +773,35 @@ void furi_hal_speaker_start(float frequency, float volume) {
 void furi_hal_speaker_start_gdo_mirror(const GpioPin* gdo_pin, float volume) {
     (void)gdo_pin;
     (void)volume;
+}
+
+bool furi_hal_speaker_pcm_start(uint32_t sample_rate) {
+    (void)sample_rate;
+    return false;
+}
+
+void furi_hal_speaker_pcm_stop(void) {
+}
+
+void furi_hal_speaker_pcm_set_sample_rate(uint32_t sample_rate) {
+    (void)sample_rate;
+}
+
+size_t furi_hal_speaker_pcm_push(
+    const int16_t* stereo_pcm,
+    size_t n_frames,
+    uint32_t timeout_ms) {
+    (void)stereo_pcm;
+    (void)n_frames;
+    (void)timeout_ms;
+    return 0;
+}
+
+void furi_hal_speaker_pcm_flush(void) {
+}
+
+bool furi_hal_speaker_pcm_has_pending(void) {
+    return false;
 }
 
 void furi_hal_speaker_set_volume(float volume) {

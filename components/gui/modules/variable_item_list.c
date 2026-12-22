@@ -502,6 +502,9 @@ VariableItemList* variable_item_list_alloc(void) {
     VariableItemList* variable_item_list = malloc(sizeof(VariableItemList));
     variable_item_list->view = view_alloc();
     view_set_context(variable_item_list->view, variable_item_list);
+    /* Keep both encoder axes: plain rotation scrolls/edits the selected
+     * value and OK+rotation adjusts it left/right on the T-Embed. */
+    view_set_input_mode(variable_item_list->view, ViewInputModeRaw);
     view_allocate_model(
         variable_item_list->view, ViewModelTypeLocking, sizeof(VariableItemListModel));
     view_set_draw_callback(variable_item_list->view, variable_item_list_draw_callback);

@@ -6,7 +6,9 @@
 # AABBCCDDEEFFAABB - man 64 bit
 # X - encryption method - 1 - Simple Learning, 2 - Normal_Learning, 3 - Secure_Learning, 
 # 4 - Magic_xor_type1 Learning, 5 - FAAC SLH, 
-# 6 - Magic Serial typ1, 7 - Magic Serial typ2, 8 - Magic Serial typ3
+# 6 - Magic Serial typ1, 7 - Magic Serial typ2, 8 - Magic Serial typ3,
+# 9 - Beninca ARC (reserved), 10 - KingGates Stylo4k, 11 - Jarolift,
+# 12 - Erreka, 13 - Pujol, 14 - AERF, 15 - Simple JCM,
 #   	0 - iterates over both previous and man in direct and reverse byte sequence
 # NAME - name (string without spaces) max 64 characters long
 Filetype: Flipper SubGhz Keystore File

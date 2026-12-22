@@ -149,6 +149,35 @@ void lora_gfx_frame(LoraGfx* gfx, int x, int y, int w, int h, uint16_t color) {
     lora_gfx_fill(gfx, x + w - 1, y, 1, h, color);
 }
 
+void lora_gfx_circle(LoraGfx* gfx, int cx, int cy, int r, uint16_t color) {
+    if(!gfx || !gfx->buf) return;
+    if(r <= 0) {
+        if(r == 0) lora_gfx_fill(gfx, cx, cy, 1, 1, color);
+        return;
+    }
+
+    int x = r;
+    int y = 0;
+    int err = 1 - r;
+    while(x >= y) {
+        lora_gfx_fill(gfx, cx + x, cy + y, 1, 1, color);
+        lora_gfx_fill(gfx, cx + y, cy + x, 1, 1, color);
+        lora_gfx_fill(gfx, cx - y, cy + x, 1, 1, color);
+        lora_gfx_fill(gfx, cx - x, cy + y, 1, 1, color);
+        lora_gfx_fill(gfx, cx - x, cy - y, 1, 1, color);
+        lora_gfx_fill(gfx, cx - y, cy - x, 1, 1, color);
+        lora_gfx_fill(gfx, cx + y, cy - x, 1, 1, color);
+        lora_gfx_fill(gfx, cx + x, cy - y, 1, 1, color);
+        y++;
+        if(err < 0) {
+            err += 2 * y + 1;
+        } else {
+            x--;
+            err += 2 * (y - x) + 1;
+        }
+    }
+}
+
 void lora_gfx_bubble(LoraGfx* gfx, int x, int y, int w, int h, uint16_t color) {
     if(w <= 0 || h <= 0) return;
     if(w < 4 || h < 4) {

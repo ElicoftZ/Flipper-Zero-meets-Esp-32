@@ -19,6 +19,18 @@ PORT="${1:-}"
 BAUD="${2:-460800}"
 DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
+# Optional CI substitutions. Left as placeholders, the defaults keep the
+# original Cardputer / single-boot offsets; T-Embed multiboot scripts set
+# __FIRMWARE_OFFSET__=0x20000 and __UPDATER_OFFSET__=0x520000.
+FIRMWARE_OFFSET="__FIRMWARE_OFFSET__"
+if [[ "${FIRMWARE_OFFSET}" == __* ]]; then
+    FIRMWARE_OFFSET="0x10000"
+fi
+UPDATER_OFFSET="__UPDATER_OFFSET__"
+if [[ "${UPDATER_OFFSET}" == __* ]]; then
+    UPDATER_OFFSET="0x630000"
+fi
+
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; CYAN='\033[0;36m'; NC='\033[0m'
 die()  { echo -e "${RED}[ERROR] $*${NC}" >&2; exit 1; }
 ok()   { echo -e "${GREEN}[OK]${NC}  $*"; }
@@ -84,6 +96,7 @@ fi
 BOOTLOADER="$DIR/bootloader/bootloader.bin"
 PARTITIONS="$DIR/partition_table/partition-table.bin"
 FIRMWARE="$DIR/furi_esp32.bin"
+UPDATER="$DIR/updater/firmware_updater.bin"
 
 [[ -f "$BOOTLOADER" ]] || die "Missing bootloader: $BOOTLOADER"
 [[ -f "$PARTITIONS" ]] || die "Missing partition table: $PARTITIONS"
@@ -102,25 +115,45 @@ info "Flash size : $FLASH_SIZE"
 echo ""
 info "Bootloader      @ 0x00000  $BOOTLOADER"
 info "Partition table @ 0x08000  $PARTITIONS"
-info "Firmware        @ 0x10000  $FIRMWARE"
+info "Firmware        @ ${FIRMWARE_OFFSET}  $FIRMWARE"
+if [[ -f "$UPDATER" ]]; then
+    info "Updater         @ ${UPDATER_OFFSET}  $UPDATER"
+fi
 echo ""
 
 # ---- flash ------------------------------------------------------------------
 # Run esptool — split ESPTOOL into words so multi-word invocations work
 # shellcheck disable=SC2086
-$ESPTOOL \
-    --chip   "$CHIP"  \
-    --port   "$PORT"  \
-    --baud   "$BAUD"  \
-    --before default_reset \
-    --after  hard_reset    \
-    write_flash            \
-        --flash_mode  dio  \
-        --flash_freq  80m  \
-        --flash_size  "$FLASH_SIZE" \
-        0x00000 "$BOOTLOADER" \
-        0x08000 "$PARTITIONS" \
-        0x10000 "$FIRMWARE"
+if [[ -f "$UPDATER" ]]; then
+    $ESPTOOL \
+        --chip   "$CHIP"  \
+        --port   "$PORT"  \
+        --baud   "$BAUD"  \
+        --before default_reset \
+        --after  hard_reset    \
+        write_flash            \
+            --flash_mode  dio  \
+            --flash_freq  80m  \
+            --flash_size  "$FLASH_SIZE" \
+            0x00000 "$BOOTLOADER" \
+            0x08000 "$PARTITIONS" \
+            "${FIRMWARE_OFFSET}" "$FIRMWARE" \
+            "${UPDATER_OFFSET}" "$UPDATER"
+else
+    $ESPTOOL \
+        --chip   "$CHIP"  \
+        --port   "$PORT"  \
+        --baud   "$BAUD"  \
+        --before default_reset \
+        --after  hard_reset    \
+        write_flash            \
+            --flash_mode  dio  \
+            --flash_freq  80m  \
+            --flash_size  "$FLASH_SIZE" \
+            0x00000 "$BOOTLOADER" \
+            0x08000 "$PARTITIONS" \
+            "${FIRMWARE_OFFSET}" "$FIRMWARE"
+fi
 
 echo ""
 ok "Flash complete!  __BOARD_NAME__ is booting."

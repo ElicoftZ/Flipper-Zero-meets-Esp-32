@@ -4,6 +4,8 @@
 #include <input/input.h>
 #include <notification/notification_messages.h>
 #include <gui/elements.h>
+#include <furi_hal_diag.h>
+#include <esp_heap_caps.h>
 #include "../helpers/subghz_frequency_analyzer_worker.h"
 
 #include <assets_icons.h>
@@ -19,6 +21,20 @@
 #ifndef ARRAY_SIZE
 #define ARRAY_SIZE(x) (sizeof(x) / sizeof(x[0]))
 #endif
+
+/* Explicit gate before the analyzer worker and its 4 KB thread stack are
+ * allocated. Below this the screen shows "Not enough RAM" instead of crashing
+ * when the worker could not be created. */
+#define FA_MIN_FREE_INTERNAL    (12 * 1024)
+#define FA_MIN_LARGEST_INTERNAL (4096 + 2048)
+
+static void fa_heap_trace(const char* stage) {
+    const unsigned free_internal = (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    const unsigned largest_internal =
+        (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    FURI_LOG_I(TAG, "Spectrum %s: free=%u largest=%u", stage, free_internal, largest_internal);
+    fw_diag_log("Spectrum %s free=%u big=%u", stage, free_internal, largest_internal);
+}
 
 typedef enum {
     SubGhzFrequencyAnalyzerStatusIDLE,
@@ -53,6 +69,7 @@ typedef struct {
     uint8_t max_index;
     bool show_frame;
     bool is_ext_radio;
+    bool no_ram;
 } SubGhzFrequencyAnalyzerModel;
 
 void subghz_frequency_analyzer_set_callback(
@@ -163,6 +180,13 @@ void subghz_frequency_analyzer_draw(Canvas* canvas, SubGhzFrequencyAnalyzerModel
     //canvas_draw_str(canvas, 0, 7, model->is_ext_radio ? "Ext" : "Int");
     canvas_draw_str(canvas, 20, 7, "Frequency Analyzer");
 
+    if(model->no_ram) {
+        canvas_set_font(canvas, FontSecondary);
+        canvas_draw_str_aligned(
+            canvas, 64, 30, AlignCenter, AlignCenter, "Not enough RAM");
+        return;
+    }
+
     // RSSI
     canvas_draw_str(canvas, 33, 62, "RSSI");
     subghz_frequency_analyzer_draw_rssi(
@@ -221,6 +245,7 @@ bool subghz_frequency_analyzer_input(InputEvent* event, void* context) {
     if(event->key == InputKeyBack) {
         return need_redraw;
     }
+    if(!instance->worker) return false;
 
     bool is_press_or_repeat = (event->type == InputTypePress) || (event->type == InputTypeRepeat);
     if(is_press_or_repeat && (event->key == InputKeyLeft || event->key == InputKeyRight)) {
@@ -446,26 +471,47 @@ void subghz_frequency_analyzer_enter(void* context) {
     furi_assert(context);
     SubGhzFrequencyAnalyzer* instance = (SubGhzFrequencyAnalyzer*)context;
 
-    //Start worker
-    instance->worker = subghz_frequency_analyzer_worker_alloc(instance->context);
-
-    subghz_frequency_analyzer_worker_set_pair_callback(
-        instance->worker,
-        (SubGhzFrequencyAnalyzerWorkerPairCallback)subghz_frequency_analyzer_pair_callback,
-        instance);
-
-    subghz_frequency_analyzer_worker_start(instance->worker);
-
+    instance->worker = NULL;
     instance->rssi_last = 0;
     instance->selected_index = 0;
     instance->max_index = 0;
     instance->show_frame = false;
+
+    fa_heap_trace("open");
+    const size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    const size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    const bool have_ram = free_internal >= FA_MIN_FREE_INTERNAL &&
+                          largest_internal >= FA_MIN_LARGEST_INTERNAL;
+    if(!have_ram) {
+        FURI_LOG_W(
+            TAG,
+            "worker refused: %u B free, %u B largest (need %u / %u)",
+            (unsigned)free_internal,
+            (unsigned)largest_internal,
+            (unsigned)FA_MIN_FREE_INTERNAL,
+            (unsigned)FA_MIN_LARGEST_INTERNAL);
+    } else {
+        //Start worker
+        instance->worker = subghz_frequency_analyzer_worker_alloc(instance->context);
+        if(!instance->worker) {
+            FURI_LOG_W(TAG, "worker alloc failed");
+        } else {
+            subghz_frequency_analyzer_worker_set_pair_callback(
+                instance->worker,
+                (SubGhzFrequencyAnalyzerWorkerPairCallback)subghz_frequency_analyzer_pair_callback,
+                instance);
+
+            subghz_frequency_analyzer_worker_start(instance->worker);
+        }
+    }
+
     //subghz_frequency_analyzer_worker_set_trigger_level(instance->worker, RSSI_MIN);
 
     with_view_model(
         instance->view,
         SubGhzFrequencyAnalyzerModel * model,
         {
+            model->no_ram = (instance->worker == NULL);
             model->selected_index = 0;
             model->max_index = 0;
             model->show_frame = false;
@@ -486,6 +532,7 @@ void subghz_frequency_analyzer_enter(void* context) {
                 (subghz_txrx_radio_device_get(instance->txrx) != SubGhzRadioDeviceTypeInternal);
         },
         true);
+    if(instance->worker) fa_heap_trace("ready");
 }
 
 void subghz_frequency_analyzer_exit(void* context) {
@@ -493,10 +540,14 @@ void subghz_frequency_analyzer_exit(void* context) {
     SubGhzFrequencyAnalyzer* instance = (SubGhzFrequencyAnalyzer*)context;
 
     // Stop worker
-    if(subghz_frequency_analyzer_worker_is_running(instance->worker)) {
-        subghz_frequency_analyzer_worker_stop(instance->worker);
+    if(instance->worker) {
+        if(subghz_frequency_analyzer_worker_is_running(instance->worker)) {
+            subghz_frequency_analyzer_worker_stop(instance->worker);
+        }
+        subghz_frequency_analyzer_worker_free(instance->worker);
+        instance->worker = NULL;
     }
-    subghz_frequency_analyzer_worker_free(instance->worker);
+    fa_heap_trace("close");
 
     furi_record_close(RECORD_NOTIFICATION);
 }
@@ -564,5 +615,6 @@ SubGHzFrequencyAnalyzerFeedbackLevel subghz_frequency_analyzer_feedback_level(
 
 float subghz_frequency_analyzer_get_trigger_level(SubGhzFrequencyAnalyzer* instance) {
     furi_assert(instance);
+    if(!instance->worker) return RSSI_MIN;
     return subghz_frequency_analyzer_worker_get_trigger_level(instance->worker);
 }

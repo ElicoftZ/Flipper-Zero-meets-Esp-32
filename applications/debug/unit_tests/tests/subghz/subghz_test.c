@@ -6,6 +6,7 @@
 #include <lib/subghz/subghz_keystore.h>
 #include <lib/subghz/subghz_file_encoder_worker.h>
 #include <lib/subghz/protocols/protocol_items.h>
+#include <lib/subghz/protocols/keeloq_common.h>
 #include <flipper_format/flipper_format_i.h>
 #include <lib/subghz/devices/devices.h>
 #include <lib/subghz/devices/cc1101_configs.h>
@@ -213,6 +214,47 @@ MU_TEST(subghz_keystore_test) {
     mu_assert(
         subghz_environment_load_keystore(environment_handler, KEYSTORE_DIR_NAME),
         "Test keystore error");
+}
+
+MU_TEST(subghz_keystore_variants_test) {
+    mu_assert(
+        subghz_environment_load_keystore(
+            environment_handler, EXT_PATH("unit_tests/subghz/keeloq_mfcodes_test")),
+        "Test KeeLoq variants keystore error");
+}
+
+// Reference vectors from Flipper-ARF's keeloq_common.c for data 0x12345678 and
+// key 0x0123456789ABCDEF (mix 0xCAFEBABE for Erreka).
+MU_TEST(subghz_keeloq_learning_vectors_test) {
+    const uint32_t data = 0x12345678u;
+    const uint64_t key = 0x0123456789ABCDEFull;
+    mu_assert(
+        subghz_protocol_keeloq_common_learning_erreka(data, 0xCAFEBABEu, key) ==
+            0x29F679093470B435ull,
+        "Test KeeLoq ERREKA learning vector error");
+    mu_assert(
+        subghz_protocol_keeloq_common_learning_pujol(data, key) == 0xD0701E24B4353470ull,
+        "Test KeeLoq PUJOL learning vector error");
+    mu_assert(
+        subghz_protocol_keeloq_common_learning_aerf(data, key) == 0x80956967882698C7ull,
+        "Test KeeLoq AERF learning vector error");
+    mu_assert(
+        subghz_protocol_keeloq_common_decrypt_derived(data, key, 0x240u) == 0x91D3302Au,
+        "Test KeeLoq derived decrypt 0x240 vector error");
+    mu_assert(
+        subghz_protocol_keeloq_common_decrypt_derived(data, key, 0x40u) == 0x6C300569u,
+        "Test KeeLoq derived decrypt 0x40 vector error");
+    // Simple and normal learning round-trip used by the existing vectors.
+    const uint32_t plain = 0x2001ABCDu;
+    const uint32_t hop = subghz_protocol_keeloq_common_encrypt(plain, key);
+    mu_assert(
+        subghz_protocol_keeloq_common_decrypt(hop, key) == plain,
+        "Test KeeLoq simple encrypt/decrypt round trip error");
+    const uint64_t normal = subghz_protocol_keeloq_common_normal_learning(data, key);
+    const uint32_t normal_hop = subghz_protocol_keeloq_common_encrypt(plain, normal);
+    mu_assert(
+        subghz_protocol_keeloq_common_decrypt(normal_hop, normal) == plain,
+        "Test KeeLoq normal learning round trip error");
 }
 
 typedef enum {
@@ -741,6 +783,36 @@ MU_TEST(subghz_encoder_keeloq_test) {
         "Test encoder " SUBGHZ_PROTOCOL_KEELOQ_NAME " error\r\n");
 }
 
+MU_TEST(subghz_encoder_keeloq_erreka_test) {
+    mu_assert(
+        subghz_encoder_test(EXT_PATH("unit_tests/subghz/erreka.sub")),
+        "Test encoder KeeLoq Erreka error\r\n");
+}
+
+MU_TEST(subghz_encoder_keeloq_pujol_test) {
+    mu_assert(
+        subghz_encoder_test(EXT_PATH("unit_tests/subghz/pujol.sub")),
+        "Test encoder KeeLoq Pujol error\r\n");
+}
+
+MU_TEST(subghz_encoder_keeloq_aerf_test) {
+    mu_assert(
+        subghz_encoder_test(EXT_PATH("unit_tests/subghz/aerf.sub")),
+        "Test encoder KeeLoq AERF error\r\n");
+}
+
+MU_TEST(subghz_encoder_keeloq_simple_jcm_test) {
+    mu_assert(
+        subghz_encoder_test(EXT_PATH("unit_tests/subghz/simple_jcm.sub")),
+        "Test encoder KeeLoq SIMPLE_JCM error\r\n");
+}
+
+MU_TEST(subghz_encoder_keeloq_pecinin_test) {
+    mu_assert(
+        subghz_encoder_test(EXT_PATH("unit_tests/subghz/pecinin.sub")),
+        "Test encoder KeeLoq Pecinin error\r\n");
+}
+
 MU_TEST(subghz_encoder_linear_test) {
     mu_assert(
         subghz_encoder_test(EXT_PATH("unit_tests/subghz/linear.sub")),
@@ -916,6 +988,8 @@ MU_TEST(subghz_random_test) {
 MU_TEST_SUITE(subghz) {
     subghz_test_init();
     MU_RUN_TEST(subghz_keystore_test);
+    MU_RUN_TEST(subghz_keystore_variants_test);
+    MU_RUN_TEST(subghz_keeloq_learning_vectors_test);
 
     MU_RUN_TEST(subghz_hal_async_tx_test);
 
@@ -973,6 +1047,11 @@ MU_TEST_SUITE(subghz) {
     MU_RUN_TEST(subghz_encoder_gate_tx_test);
     MU_RUN_TEST(subghz_encoder_nice_flo_test);
     MU_RUN_TEST(subghz_encoder_keeloq_test);
+    MU_RUN_TEST(subghz_encoder_keeloq_erreka_test);
+    MU_RUN_TEST(subghz_encoder_keeloq_pujol_test);
+    MU_RUN_TEST(subghz_encoder_keeloq_aerf_test);
+    MU_RUN_TEST(subghz_encoder_keeloq_simple_jcm_test);
+    MU_RUN_TEST(subghz_encoder_keeloq_pecinin_test);
     MU_RUN_TEST(subghz_encoder_linear_test);
     MU_RUN_TEST(subghz_encoder_linear_delta3_test);
     MU_RUN_TEST(subghz_encoder_megacode_test);

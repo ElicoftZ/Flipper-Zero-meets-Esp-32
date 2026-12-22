@@ -385,21 +385,20 @@ static int serial_gatt_access(
             }
             serial_unlock(s);
 
-            uint16_t new_bytes_ready = 0;
             if(cb) {
                 SerialServiceEvent ev = {
                     .event = SerialServiceEventTypeDataReceived,
                     .data = {.buffer = buf, .size = got},
                 };
-                new_bytes_ready = cb(ev, ctx);
-            }
-            /* Update internal flow tracking. Don't notify here — the
-             * STM32 only sends flow notifications via
-             * notify_buffer_is_empty. */
-            if(new_bytes_ready > 0) {
-                serial_lock(s);
-                s->bytes_ready = new_bytes_ready;
-                serial_unlock(s);
+                /* The callback's return value (free space in the intermediate
+                 * rx_stream) MUST NOT be written back into bytes_ready. STM32
+                 * flow control only decrements bytes_ready on RX and refills it
+                 * to buff_size from notify_buffer_is_empty() once it hits 0.
+                 * Overwriting bytes_ready with the (near-full) rx_stream space
+                 * kept it from ever reaching 0, so no further flow-control
+                 * notification was sent and the client stalled after ~2*buff_size
+                 * bytes. rx_stream is sized == buff_size, so it can't overflow. */
+                (void)cb(ev, ctx);
             }
             return 0;
         } else if(attr_handle == h_rpc) {

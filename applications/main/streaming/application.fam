@@ -1,0 +1,54 @@
+# Streaming: local media player for Cardputer and T-Embed.
+# Ports the Sor3nt v2.0.0 Streaming app's local playback: browse .mp3/.mp4
+# files on the SD card, play MP3 through libhelix into the board speaker path
+# and MP4 video through TinyH264 on the display with its MP3 audio track.
+App(
+    appid="streaming",
+    name="Streaming",
+    apptype=FlipperAppType.MENUEXTERNAL,
+    entry_point="streaming_app",
+    requires=["gui"],
+    stack_size=12 * 1024,
+    order=84,
+    icon="I_Streaming_14",
+    fap_category="Media",
+    fap_description="Local music/video player and network casts for the SD card",
+    fap_author="Sor3nt port / TinyH264 (see CREDITS.md)",
+    fap_weburl="https://github.com/Sor3nt/Flipper-Zero-ESP32-Port",
+    fap_libs=["assets"],
+    fap_private_libs=[
+        Lib(
+            name="helix",
+            sources=["*.c"],
+            fap_include_paths=["."],
+            cdefines=[
+                "ARDUINO",
+            ],
+            cflags=[
+                "-w",
+                "-Wno-error=implicit-function-declaration",
+                "-Wno-error=incompatible-pointer-types",
+                "-Wno-error=int-conversion",
+                "-Wno-error=pointer-sign",
+                "-Wno-error=unused-variable",
+                "-Wno-error=unused-function",
+                "-Wno-error=unused-but-set-variable",
+                "-Wno-error=unused-parameter",
+                "-Wno-error=discarded-qualifiers",
+            ],
+        ),
+        Lib(
+            name="tinyh264",
+            sources=["*.cpp"],
+            fap_include_paths=["."],
+            cdefines=[
+                "ESP32",
+                "H264_MAX_WIDTH=240",
+                "H264_MAX_HEIGHT=144",
+                "H264_MAX_NAL_SIZE=16384",
+                "H264_MAX_REF_FRAMES=1",
+            ],
+            cflags=["-w", "-Wno-error"],
+        ),
+    ],
+)

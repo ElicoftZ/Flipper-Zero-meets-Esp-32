@@ -45,6 +45,21 @@
 #define IR_GROVE_RX_GPIO GPIO_NUM_NC
 #endif
 
+bool furi_hal_infrared_is_available(void) {
+#if BOARD_HAS_IR
+    /* Settings -> Module Pins lets the user disable a pin (stored as the
+     * 8-bit truncation 255 of UINT16_MAX); the board headers use UINT16_MAX
+     * when a line is not wired. Either means no IR hardware on that line. */
+    const bool tx_wired =
+        (gpio_ir_tx.pin != UINT16_MAX) && (gpio_ir_tx.pin != 255);
+    const bool rx_wired =
+        (gpio_ir_rx.pin != UINT16_MAX) && (gpio_ir_rx.pin != 255);
+    return tx_wired || rx_wired;
+#else
+    return false;
+#endif
+}
+
 /* Which physical TX output the IR HAL currently drives. Selected by the IR app
  * via furi_hal_infrared_set_tx_output() (usually from the auto-detect probe). */
 static FuriHalInfraredTxPin active_tx_pin = FuriHalInfraredTxPinInternal;
@@ -190,10 +205,11 @@ static bool IRAM_ATTR ir_rmt_rx_done_callback(rmt_channel_handle_t channel,
 
 void furi_hal_infrared_async_rx_start(void) {
     furi_check(ir_state == InfraredStateIdle);
-#if !BOARD_HAS_IR
-    FURI_LOG_E("IR", "Board has no IR support");
-    return;
-#endif
+
+    if(!furi_hal_infrared_is_available()) {
+        FURI_LOG_E("IR", "No IR hardware on this board");
+        return;
+    }
 
     if(!ir_rx.symbols) {
         ir_rx.symbols = heap_caps_calloc(
@@ -258,6 +274,12 @@ void furi_hal_infrared_async_rx_start(void) {
 void furi_hal_infrared_async_rx_stop(void) {
     if(ir_state != InfraredStateAsyncRx) {
         FURI_LOG_W("IR", "async_rx_stop called but RX was not running");
+        if(ir_rx.timeout_timer) {
+            gptimer_stop(ir_rx.timeout_timer);
+            gptimer_disable(ir_rx.timeout_timer);
+            gptimer_del_timer(ir_rx.timeout_timer);
+            ir_rx.timeout_timer = NULL;
+        }
         return;
     }
 
@@ -281,6 +303,10 @@ void furi_hal_infrared_async_rx_stop(void) {
 
 void furi_hal_infrared_async_rx_set_timeout(uint32_t timeout_us) {
     ir_rx.timeout_us = timeout_us;
+
+    if(!furi_hal_infrared_is_available()) {
+        return;
+    }
 
     /* If RX is already running, create/update the GPTimer for timeout */
     if(ir_state == InfraredStateAsyncRx || ir_state == InfraredStateIdle) {
@@ -356,6 +382,55 @@ void furi_hal_infrared_async_rx_set_timeout_isr_callback(
  * larger than mem_block_symbols. */
 #define IR_TX_MAX_SYMBOLS 600
 
+#define IR_RMT_MAX_DURATION 32767
+
+typedef struct {
+    rmt_symbol_word_t* symbols;
+    size_t capacity; /* in symbols */
+    size_t count; /* completed symbols */
+    bool half; /* symbols[count] already holds duration0 */
+} IrTxEmitter;
+
+static bool ir_tx_emit_phase(IrTxEmitter* e, uint32_t duration, bool level) {
+    if(duration == 0) duration = 1; /* RMT reads a zero duration as end-of-frame */
+
+    /* The RMT hardware stores each phase in a 15-bit field (32767 ticks at
+     * 1 MHz). Long gaps — the NEC repeat pause, learned raw trailing gaps and
+     * the 180 ms pre-signal delay of a raw packet — must be split across
+     * several phases instead of overrunning the symbol field. */
+    const size_t chunks = (duration + IR_RMT_MAX_DURATION - 1) / IR_RMT_MAX_DURATION;
+    const size_t free_halves = (e->capacity - e->count) * 2 - (e->half ? 1 : 0);
+    if(chunks > free_halves) return false;
+
+    while(duration > 0) {
+        const uint32_t chunk = duration > IR_RMT_MAX_DURATION ? IR_RMT_MAX_DURATION : duration;
+        duration -= chunk;
+
+        if(!e->half) {
+            e->symbols[e->count].duration0 = chunk;
+            e->symbols[e->count].level0 = level ? 1 : 0;
+            e->half = true;
+        } else {
+            e->symbols[e->count].duration1 = chunk;
+            e->symbols[e->count].level1 = level ? 1 : 0;
+            e->count++;
+            e->half = false;
+        }
+    }
+
+    return true;
+}
+
+static void ir_tx_emit_flush(IrTxEmitter* e) {
+    if(!e->half) return;
+    /* A signal ends on its end-pulse mark: close the symbol with the trailing
+     * idle gap so the RMT engine returns the line low after the pulse. */
+    e->symbols[e->count].duration1 = 1;
+    e->symbols[e->count].level1 = 0;
+    e->count++;
+    e->half = false;
+}
+
 static void ir_tx_task(void* arg) {
     (void)arg;
 
@@ -373,57 +448,42 @@ static void ir_tx_task(void* arg) {
 
     bool running = true;
     while(running) {
-        size_t sym_count = 0;
+        IrTxEmitter emitter = {
+            .symbols = symbols,
+            .capacity = IR_TX_MAX_SYMBOLS,
+            .count = 0,
+            .half = false,
+        };
         bool packet_end = false;
         bool last_packet = false;
 
-        /* Accumulate one full packet of symbols from the callback */
-        while(sym_count < IR_TX_MAX_SYMBOLS && !packet_end) {
-            uint32_t duration_mark = 0;
-            uint32_t duration_space = 0;
-            bool level_mark = false;
-            bool level_space = false;
+        while(!packet_end) {
+            uint32_t duration = 0;
+            bool level = false;
 
-            /* Get mark timing */
-            FuriHalInfraredTxGetDataState state_mark =
-                ir_tx.data_callback(ir_tx.data_context, &duration_mark, &level_mark);
+            const FuriHalInfraredTxGetDataState state =
+                ir_tx.data_callback(ir_tx.data_context, &duration, &level);
 
-            if(state_mark == FuriHalInfraredTxGetDataStateLastDone && duration_mark == 0) {
+            if(state == FuriHalInfraredTxGetDataStateLastDone && duration == 0) {
                 last_packet = true;
                 break;
             }
 
-            /* Get space timing */
-            FuriHalInfraredTxGetDataState state_space = FuriHalInfraredTxGetDataStateOk;
-            if(state_mark == FuriHalInfraredTxGetDataStateOk) {
-                state_space =
-                    ir_tx.data_callback(ir_tx.data_context, &duration_space, &level_space);
-            } else {
-                /* Mark was the last in this packet, add a trailing space */
-                duration_space = 0;
-                level_space = false;
-                if(state_mark == FuriHalInfraredTxGetDataStateDone) {
-                    packet_end = true;
-                } else {
-                    last_packet = true;
-                    packet_end = true;
-                }
+            if(!ir_tx_emit_phase(&emitter, duration, level)) {
+                /* Buffer exhausted — send what we have (see IR_TX_MAX_SYMBOLS). */
+                break;
             }
 
-            /* Build RMT symbol: duration0=mark, duration1=space */
-            symbols[sym_count].duration0 = duration_mark;
-            symbols[sym_count].level0 = level_mark ? 1 : 0;
-            symbols[sym_count].duration1 = duration_space > 0 ? duration_space : 1;
-            symbols[sym_count].level1 = level_space ? 1 : 0;
-            sym_count++;
-
-            if(state_space == FuriHalInfraredTxGetDataStateDone) {
+            if(state == FuriHalInfraredTxGetDataStateDone) {
                 packet_end = true;
-            } else if(state_space == FuriHalInfraredTxGetDataStateLastDone) {
+            } else if(state == FuriHalInfraredTxGetDataStateLastDone) {
                 packet_end = true;
                 last_packet = true;
             }
         }
+
+        ir_tx_emit_flush(&emitter);
+        const size_t sym_count = emitter.count;
 
         if(sym_count > 0) {
             /* Transmit the whole packet in a single (gapless) transaction */
@@ -472,13 +532,23 @@ void furi_hal_infrared_async_tx_start(uint32_t freq, float duty_cycle) {
     furi_check(ir_tx.data_callback != NULL);
     furi_check(freq >= INFRARED_MIN_FREQUENCY && freq <= INFRARED_MAX_FREQUENCY);
     furi_check(duty_cycle > 0.0f && duty_cycle <= 1.0f);
-#if !BOARD_HAS_IR
-    FURI_LOG_E("IR", "Board has no IR support");
-    return;
-#endif
 
     ir_tx.carrier_freq = freq;
     ir_tx.duty_cycle = duty_cycle;
+
+    if(!furi_hal_infrared_is_available()) {
+        /* No IR LED to drive: complete the request immediately so the worker
+         * stops cleanly instead of waiting on an RMT channel that never runs. */
+        FURI_LOG_E("IR", "No IR hardware on this board");
+        ir_tx.channel = NULL;
+        ir_tx.copy_encoder = NULL;
+        ir_tx.done_semaphore = xSemaphoreCreateBinary();
+        if(ir_tx.done_semaphore) {
+            xSemaphoreGive(ir_tx.done_semaphore);
+        }
+        ir_state = InfraredStateAsyncTxStopped;
+        return;
+    }
 
     /* Route TX to the active output: the Grove M5Unit IR LED (G2) when an
      * external module is selected, otherwise the board's internal IR LED (G44). */
@@ -532,17 +602,27 @@ void furi_hal_infrared_async_tx_wait_termination(void) {
     furi_check(ir_state < InfraredStateMAX);
 
     /* Wait for TX task to finish */
-    xSemaphoreTake(ir_tx.done_semaphore, portMAX_DELAY);
+    if(ir_tx.done_semaphore) {
+        xSemaphoreTake(ir_tx.done_semaphore, portMAX_DELAY);
+    }
 
-    /* Cleanup */
-    rmt_disable(ir_tx.channel);
-    rmt_del_encoder(ir_tx.copy_encoder);
-    rmt_del_channel(ir_tx.channel);
+    /* Cleanup (the channel and encoder are NULL when no IR hardware exists) */
+    if(ir_tx.channel) {
+        rmt_disable(ir_tx.channel);
+    }
+    if(ir_tx.copy_encoder) {
+        rmt_del_encoder(ir_tx.copy_encoder);
+    }
+    if(ir_tx.channel) {
+        rmt_del_channel(ir_tx.channel);
+    }
     ir_tx.channel = NULL;
     ir_tx.copy_encoder = NULL;
 
-    vSemaphoreDelete(ir_tx.done_semaphore);
-    ir_tx.done_semaphore = NULL;
+    if(ir_tx.done_semaphore) {
+        vSemaphoreDelete(ir_tx.done_semaphore);
+        ir_tx.done_semaphore = NULL;
+    }
 
     ir_state = InfraredStateIdle;
 }

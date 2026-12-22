@@ -33,7 +33,9 @@
 #define FW_UPDATE_NVS_PENDING "pending"
 
 #define FW_UPDATE_APP_DESC_OFFSET 32u
-#define FW_UPDATE_MAX_IMAGE       (0x600000u)
+/* The protected factory slot is 5 MB in partitions_multiboot_16mb.csv; the
+ * single-boot T-Embed release table gives it 6 MB, so this cap stays safe. */
+#define FW_UPDATE_MAX_IMAGE       (0x500000u)
 #define FW_UPDATE_CHUNK           4096u
 #define FW_UPDATE_DIR             "/ext/firmware"
 #define FW_UPDATE_PREVIOUS_FILE   "previous.bin"

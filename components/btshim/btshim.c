@@ -339,6 +339,13 @@ static void bt_serial_buffer_is_empty_callback(void* context) {
     furi_assert(context);
     Bt* bt = context;
     if(furi_hal_bt_check_profile_type(bt->current_profile, ble_profile_serial)) {
+        /* Only reopen the BLE flow-control window once the intermediate RX
+         * buffer is drained too. The RPC stream can run empty while the feeder
+         * still holds bytes read from rx_stream; granting a new window then
+         * would overrun rx_stream (it is sized == buff_size). */
+        if(bt->rx_stream && !furi_stream_buffer_is_empty(bt->rx_stream)) {
+            return;
+        }
         ble_profile_serial_notify_buffer_is_empty(bt->current_profile);
     }
 }

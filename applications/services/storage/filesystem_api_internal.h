@@ -145,6 +145,12 @@ typedef struct {
  *      @param name pointer to name buffer, can be NULL
  *      @param name_length name buffer length
  *      @return FS_Error error info
+ *
+ *  @var FS_Common_Api::timestamp
+ *      @brief Get the last modification time of a file or directory
+ *      @param path path to file/directory
+ *      @param timestamp pointer to value to contain the timestamp
+ *      @return FS_Error error info
  * 
  *  @var FS_Common_Api::remove
  *      @brief Remove file/directory from storage, 
@@ -175,6 +181,7 @@ typedef struct {
  */
 typedef struct {
     FS_Error (*const stat)(void* context, const char* path, FileInfo* fileinfo);
+    FS_Error (*const timestamp)(void* context, const char* path, uint32_t* timestamp);
     FS_Error (*const remove)(void* context, const char* path);
     FS_Error (*const mkdir)(void* context, const char* path);
     FS_Error (*const fs_info)(

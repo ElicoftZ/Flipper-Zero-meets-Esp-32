@@ -382,6 +382,9 @@ NumberInput* number_input_alloc(void) {
     NumberInput* number_input = malloc(sizeof(NumberInput));
     number_input->view = view_alloc();
     view_set_context(number_input->view, number_input);
+    /* Keep both encoder axes: Up/Down select the row and Left/Right the
+     * digit column (OK+rotation on the T-Embed). */
+    view_set_input_mode(number_input->view, ViewInputModeRaw);
     view_allocate_model(number_input->view, ViewModelTypeLocking, sizeof(NumberInputModel));
     view_set_draw_callback(number_input->view, number_input_view_draw_callback);
     view_set_input_callback(number_input->view, number_input_view_input_callback);

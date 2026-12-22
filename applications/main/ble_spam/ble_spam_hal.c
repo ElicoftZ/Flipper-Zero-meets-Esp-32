@@ -10,6 +10,9 @@
 #include <dolphin/dolphin.h>
 #include <string.h>
 
+#include "wlan_app/wlan_hal.h"
+#include "wlan_app/wifi.h"
+
 #include <ble_stack.h>
 #include <host/ble_gap.h>
 #include <host/ble_hs.h>
@@ -56,6 +59,10 @@ static bool s_hal_started = false;
 /* The dolphin deed is claimed once per app run by the first real attack, not by
  * the menu prewarm, so browsing the menu does not bump it. */
 static bool s_deed_claimed = false;
+/* The global WiFi service was connected when the spam section took the radio
+ * (the PSRAM T-Embed keeps its STA up across apps). Cleared when the WiFi
+ * service is asked to reconnect the saved network after the radio is released. */
+static bool s_wifi_suspended = false;
 
 /* Advertising parameters.
 
@@ -173,6 +180,30 @@ static BleSpamHalResult ble_spam_hal_rotate_addr(void) {
     return BleSpamHalOk;
 }
 
+/* The ESP32-S3 shares the 2.4 GHz radio between WiFi and BLE. On the PSRAM
+ * T-Embed the global WiFi service keeps the STA connected across apps and the
+ * coexistence arbiter time-slices BLE advertising with WiFi beacons/traffic, so
+ * the same payload leaves the antenna far less often than on the no-PSRAM
+ * Cardputer where WiFi is stopped and BLE owns the radio. Hand the radio over
+ * for the spam section (as LoRa/Streaming/Dual Boot do) and let the WiFi
+ * service reconnect the saved network once the spam section ends. */
+static void ble_spam_hal_suspend_wifi(void) {
+    if(!wlan_hal_is_started()) return;
+    s_wifi_suspended = wlan_hal_is_user_enabled();
+    wlan_hal_disconnect();
+    wlan_hal_stop();
+    wlan_hal_worker_release();
+}
+
+static void ble_spam_hal_restore_wifi(void) {
+    if(!s_wifi_suspended) return;
+    s_wifi_suspended = false;
+    if(!wlan_hal_is_user_enabled()) return;
+    Wifi* wifi = furi_record_open(RECORD_WIFI);
+    wifi_enable(wifi);
+    furi_record_close(RECORD_WIFI);
+}
+
 static bool ble_spam_hal_bringup(void) {
     // Already up from a previous attack in this session: reuse it. This is what
     // keeps repeated attacks from cycling (and leaking) the controller.
@@ -189,6 +220,9 @@ static bool ble_spam_hal_bringup(void) {
     }
 
     ESP_LOGI(TAG, "Starting BLE spam HAL...");
+
+    // Give BLE the radio alone: a live WiFi STA connection throttles spam.
+    ble_spam_hal_suspend_wifi();
 
     // Stop btshim BLE stack
     Bt* bt = furi_record_open(RECORD_BT);
@@ -213,6 +247,7 @@ static bool ble_spam_hal_bringup(void) {
             (unsigned)free_internal,
             (unsigned)BLE_SPAM_MIN_FREE_INTERNAL);
         ble_spam_hal_radio_teardown();
+        ble_spam_hal_restore_wifi();
         return false;
     }
 
@@ -222,6 +257,7 @@ static bool ble_spam_hal_bringup(void) {
     if(!furi_ble_stack_start(&spam_stack_hooks, NULL)) {
         ESP_LOGE(TAG, "BLE stack start failed");
         ble_spam_hal_radio_teardown();
+        ble_spam_hal_restore_wifi();
         return false;
     }
 
@@ -273,6 +309,7 @@ void ble_spam_hal_stop(void) {
          * the boot. When the stack is already down this is a no-op, which is
          * what keeps the normal idempotent path (scene_main on_enter) cheap. */
         if(furi_ble_stack_is_up()) ble_spam_hal_radio_teardown();
+        ble_spam_hal_restore_wifi();
         return;
     }
     s_hal_started = false;
@@ -283,6 +320,7 @@ void ble_spam_hal_stop(void) {
     ble_spam_hal_stop_adv();
 
     ble_spam_hal_radio_teardown();
+    ble_spam_hal_restore_wifi();
 
     ESP_LOGI(TAG, "BLE spam HAL stopped, btshim restored");
 }

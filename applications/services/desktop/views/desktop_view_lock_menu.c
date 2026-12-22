@@ -31,11 +31,14 @@
  *   qFlipper       Enable/Disable (background RPC bridge)   [USB-OTG only]
  *   USB-Storage    open the full-screen mass-storage scene  [USB-OTG only]
  *   Bluetooth      Enable/Disable
+ *   WiFi           Enable/Disable (global WiFi switch)
+ *   Web-Filesystem open the WiFi app's file server flow
  *   Mesh Clients   open the discovery/pairing scene
  *   Big FAP Mode   reboot into the clean max-heap state
  *   Status LED     toggle the status LED
  *   Dark Mode      invert the UI colours
  *   Lock           lock the device immediately
+ *   Favourite app  launch the Hold-OK favourite app
  *
  * The Momentum layout also exposes the two live sliders.
  */
@@ -49,6 +52,9 @@ typedef enum {
     CcStatusLed,
     CcDarkMode,
     CcLock,
+    CcFavoriteApp,
+    CcWebFs,
+    CcWifi,
     CcBrightness,
     CcVolume,
     CcCount,
@@ -78,12 +84,15 @@ static const CcInfo cc_info[CcCount] = {
     [CcStatusLed] = {CcKindToggle, NULL, DesktopLockMenuEventStatusLedToggle},
     [CcDarkMode] = {CcKindToggle, &I_CC_DarkMode_16x16, DesktopLockMenuEventDarkModeToggle},
     [CcLock] = {CcKindAction, &I_CC_Lock_16x16, DesktopLockMenuEventLock},
+    [CcFavoriteApp] = {CcKindAction, NULL, DesktopLockMenuEventFavoriteApp},
+    [CcWebFs] = {CcKindAction, &I_CC_Wifi_16x16, DesktopLockMenuEventWebFs},
+    [CcWifi] = {CcKindToggle, &I_CC_Wifi_16x16, DesktopLockMenuEventWifiToggle},
     [CcBrightness] = {CcKindSlider, &I_CC_Brightness_16x16, 0},
     [CcVolume] = {CcKindSlider, &I_CC_Volume_16x16, 0},
 };
 
 /* Saved Control Centre layout values are the DesktopControlCenterTile enum
- * from desktop_settings.h; the first nine CcId values must stay in step. */
+ * from desktop_settings.h; the first ten CcId values must stay in step. */
 _Static_assert((int)DesktopControlCenterNone == (int)CcNone, "Control Centre tile ids drifted");
 _Static_assert(
     (int)DesktopControlCenterQflipper == (int)CcQflipper,
@@ -107,6 +116,18 @@ _Static_assert(
     (int)DesktopControlCenterDarkMode == (int)CcDarkMode,
     "Control Centre tile ids drifted");
 _Static_assert((int)DesktopControlCenterLock == (int)CcLock, "Control Centre tile ids drifted");
+_Static_assert(
+    (int)DesktopControlCenterFavoriteApp == (int)CcFavoriteApp,
+    "Control Centre tile ids drifted");
+_Static_assert(
+    (int)DesktopControlCenterWebFs == (int)CcWebFs,
+    "Control Centre tile ids drifted");
+_Static_assert(
+    (int)DesktopControlCenterWifi == (int)CcWifi,
+    "Control Centre tile ids drifted");
+_Static_assert(
+    (int)DesktopControlCenterChoiceCount == (int)CcBrightness,
+    "Control Centre tile ids drifted");
 
 /* Rows that fit on screen below the status bar (each item is 17px tall). */
 #define LOCK_MENU_VISIBLE 3
@@ -116,15 +137,16 @@ _Static_assert((int)DesktopControlCenterLock == (int)CcLock, "Control Centre til
  * the grid is widened; fixed slots keep the two sliders on the right edge.
  * Tiles pack contiguously from slot 0, so a missing entry only leaves a
  * trailing gap at the end of the second row. */
-#define CC_TILE_COLS 3
+#define CC_TILE_COLS 4
 #define CC_SLOT_TILES (CC_TILE_COLS * 2)
 #define CC_SLOT_BRIGHTNESS CC_SLOT_TILES
 #define CC_SLOT_VOLUME     (CC_SLOT_TILES + 1)
 #define CC_SLOT_COUNT      (CC_SLOT_TILES + 2)
 
 /* Full-canvas layout: the scene hides the status bar, so the grid starts at
- * y=1 and uses the whole 64px height. */
-#define CC_TILE_W      25
+ * y=1 and uses the whole 64px height. Tiles span x=1..79, leaving the two
+ * 21px sliders side by side at x=84..126. */
+#define CC_TILE_W      19
 #define CC_TILE_H      30
 #define CC_TILE_X      1
 #define CC_TILE_Y      1
@@ -191,6 +213,19 @@ static void lock_menu_scroll_to(DesktopLockMenuViewModel* model) {
     }
 }
 
+static void lock_menu_apply_layout(const uint8_t* layout, bool usb_available) {
+    if(!layout) return;
+    for(uint8_t i = 0; i < CC_SLOT_TILES; ++i) {
+        const uint8_t id = layout[i];
+        if(id >= (uint8_t)DesktopControlCenterChoiceCount) continue; /* empty or invalid slot */
+#if !CC_STATUS_LED_AVAILABLE
+        if(id == (uint8_t)CcStatusLed) continue;
+#endif
+        if((id == CcQflipper || id == CcUsbStorage) && !usb_available) continue;
+        s_slots[i] = (CcId)id;
+    }
+}
+
 static void lock_menu_build_items(
     bool usb_available,
     bool big_fap_on,
@@ -226,6 +261,8 @@ static void lock_menu_build_items(
         s_list[s_list_count++] = CcUsbStorage;
     }
     s_list[s_list_count++] = CcBluetooth;
+    s_list[s_list_count++] = CcWifi;
+    s_list[s_list_count++] = CcWebFs;
     s_list[s_list_count++] = CcMeshClients;
 #if CC_STATUS_LED_AVAILABLE
     s_list[s_list_count++] = CcStatusLed;
@@ -233,28 +270,11 @@ static void lock_menu_build_items(
     s_list[s_list_count++] = CcLock;
 
     if(custom && layout) {
-        for(uint8_t i = 0; i < CC_SLOT_TILES; ++i) {
-            const uint8_t id = layout[i];
-            if(id > (uint8_t)CcLock) continue; /* slider or invalid: empty slot */
-#if !CC_STATUS_LED_AVAILABLE
-            if(id == (uint8_t)CcStatusLed) continue;
-#endif
-            if((id == CcQflipper || id == CcUsbStorage) && !usb_available) continue;
-            s_slots[i] = (CcId)id;
-        }
+        lock_menu_apply_layout(layout, usb_available);
     } else {
-        if(usb_available) {
-            s_slots[0] = CcQflipper;
-            s_slots[1] = CcUsbStorage;
-        }
-        s_slots[2] = CcBluetooth;
-        s_slots[3] = CcMeshClients;
-#if CC_STATUS_LED_AVAILABLE
-        s_slots[4] = CcStatusLed;
-        s_slots[5] = CcLock;
-#else
-        s_slots[4] = CcLock;
-#endif
+        uint8_t defaults[DESKTOP_CONTROL_CENTER_TILE_COUNT];
+        desktop_control_center_default_layout(defaults);
+        lock_menu_apply_layout(defaults, usb_available);
     }
 
     /* Brightness and Volume keep the two fixed slider slots. */
@@ -268,6 +288,8 @@ static bool cc_toggle_enabled(CcId id, const DesktopLockMenuViewModel* model) {
         return model->qflipper_on;
     case CcBluetooth:
         return model->bt_on;
+    case CcWifi:
+        return model->wifi_on;
     case CcBigFap:
         return model->big_fap_on;
     case CcStatusLed:
@@ -294,10 +316,12 @@ static const uint8_t cc_wheel_order[CC_SLOT_COUNT] = {
     0,
     1,
     2,
-    CC_SLOT_BRIGHTNESS,
     3,
+    CC_SLOT_BRIGHTNESS,
     4,
     5,
+    6,
+    7,
     CC_SLOT_VOLUME,
 };
 
@@ -505,6 +529,7 @@ void desktop_lock_menu_set_states(
     bool usb_available,
     bool qflipper_on,
     bool bt_on,
+    bool wifi_on,
     bool big_fap_on,
     bool status_led_on,
     bool dark_on,
@@ -523,6 +548,7 @@ void desktop_lock_menu_set_states(
         {
             model->qflipper_on = qflipper_on;
             model->bt_on = bt_on;
+            model->wifi_on = wifi_on;
             model->big_fap_on = big_fap_on;
             model->status_led_on = status_led_on;
             model->dark_on = dark_on;
@@ -543,6 +569,11 @@ static void cc_draw_tile_content(
     if(id == CcStatusLed) {
         canvas_set_font(canvas, FontSecondary);
         canvas_draw_str_aligned(canvas, x + w / 2, y + h / 2, AlignCenter, AlignCenter, "LED");
+        return;
+    }
+    if(id == CcFavoriteApp) {
+        canvas_set_font(canvas, FontSecondary);
+        canvas_draw_str_aligned(canvas, x + w / 2, y + h / 2, AlignCenter, AlignCenter, "APP");
         return;
     }
 
@@ -807,6 +838,7 @@ DesktopLockMenuView* desktop_lock_menu_alloc(void) {
             model->adjust = false;
             model->qflipper_on = false;
             model->bt_on = false;
+            model->wifi_on = false;
             model->big_fap_on = false;
             model->status_led_on = false;
             model->dark_on = false;

@@ -79,6 +79,41 @@ void furi_hal_speaker_stop(void);
  */
 void furi_hal_speaker_start_gdo_mirror(const GpioPin* gdo_pin, float volume);
 
+/* --- PCM streaming through the speaker path (Streaming app) ---
+ *
+ * The Streaming player feeds decoded stereo int16 PCM (sample-interleaved
+ * L/R, rate set with pcm_start) into the same board speaker path the tone
+ * generator uses: I2S_NUM_0 on every board, with the ES8311 codec configured
+ * on the Cardputer-ADV. Caller must already hold speaker ownership
+ * (furi_hal_speaker_acquire) and the speaker HAL must be initialised.
+ *
+ * The ring buffer prefers PSRAM and falls back to internal RAM so the
+ * no-PSRAM Cardputer can still play. All PCM buffers are freed by
+ * furi_hal_speaker_pcm_stop() (and by furi_hal_speaker_deinit()). */
+
+/** Start PCM playback at sample_rate. Allocates the ring buffer; returns
+ * false when the speaker HAL is not up or no buffer can be allocated. */
+bool furi_hal_speaker_pcm_start(uint32_t sample_rate);
+
+/** Stop PCM playback and free the PCM ring/scratch buffers. */
+void furi_hal_speaker_pcm_stop(void);
+
+/** Reconfigure the I2S sample rate for PCM playback (e.g. a new track). */
+void furi_hal_speaker_pcm_set_sample_rate(uint32_t sample_rate);
+
+/** Push n_frames stereo int16 frames. Blocks until the ring has room or
+ * timeout_ms elapses. Returns the number of frames accepted. */
+size_t furi_hal_speaker_pcm_push(
+    const int16_t* stereo_pcm,
+    size_t n_frames,
+    uint32_t timeout_ms);
+
+/** Drop queued PCM (seek / stop). */
+void furi_hal_speaker_pcm_flush(void);
+
+/** True while queued PCM has not been played out yet. */
+bool furi_hal_speaker_pcm_has_pending(void);
+
 /* --- Shared audio internals for the microphone HAL (furi_hal_mic.c) ---
  * On boards where the mic is the ES8311 codec ADC, capture shares the speaker's
  * full-duplex I2S channel and codec. These are defined only on such boards and

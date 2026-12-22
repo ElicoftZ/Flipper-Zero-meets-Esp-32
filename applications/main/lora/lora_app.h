@@ -44,6 +44,7 @@ typedef enum {
 typedef enum {
     LoraScreenMenu,
     LoraScreenChat,
+    LoraScreenMap,
     LoraScreenMonitor,
     LoraScreenBeacon,
     LoraScreenSettings,
@@ -56,6 +57,7 @@ typedef struct {
     bool used;
     bool own;
     bool beacon;
+    uint32_t dst; /* conversation key: peer node id or LORA_MT_BROADCAST */
     uint32_t src;
     uint32_t id; /* packet id: matches ACKs and routing errors */
     uint8_t hops;
@@ -71,6 +73,7 @@ typedef struct {
 /* Node database entry: id, names, position, last heard, hops, RSSI/SNR. */
 typedef struct {
     bool used;
+    bool dm_unread;
     bool has_position;
     uint32_t src;
     int32_t latitude_i;
@@ -99,6 +102,8 @@ struct LoraApp {
 
     LoraScreen screen;
     LoraScreen input_return;
+    LoraScreen chat_return;
+    uint32_t chat_dst; /* open conversation: peer node id or broadcast */
     uint8_t menu_selected;
     uint8_t settings_selected;
     uint8_t input_field;
@@ -110,6 +115,7 @@ struct LoraApp {
     LoraPeer peers[LORA_PEER_COUNT];
     uint8_t peer_count;
     uint8_t peer_scroll;
+    uint8_t peer_selected;
 
     /* Text field edited on the input screen. Must not be named `input`: that
      * clashes with the FuriPubSub* input event channel member above. */
@@ -136,6 +142,7 @@ struct LoraApp {
 
 void lora_app_append_log(
     LoraApp* app,
+    uint32_t dst,
     bool own,
     bool beacon,
     uint32_t src,
@@ -147,6 +154,7 @@ void lora_app_append_log(
     int8_t snr);
 
 void lora_app_peer_name(LoraApp* app, uint32_t src, char* out, size_t out_size);
+void lora_app_peer_short(LoraApp* app, uint32_t src, char* out, size_t out_size);
 
 /* Insert or refresh a node: names and position are only overwritten when
  * non-empty/present, while last heard, hops, RSSI and SNR always refresh. */
@@ -185,6 +193,7 @@ bool lora_app_start_radio(LoraApp* app);
 void lora_app_request_radio(LoraApp* app);
 
 /* Actions the UI can trigger without owning the radio. */
+void lora_app_open_chat(LoraApp* app, uint32_t dst, LoraScreen back);
 void lora_app_open_input(LoraApp* app, LoraInputField field);
 void lora_app_send_chat(LoraApp* app, const char* text);
 void lora_app_send_beacon(LoraApp* app);

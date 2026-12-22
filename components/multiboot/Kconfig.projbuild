@@ -1,0 +1,12 @@
+# Dynamic Dual Boot core, ported from ElicoftZ/Momuntum_Flipper_For_T_Embed
+# (GPL-3.0).
+config MOMENTUM_MULTIBOOT
+    bool "Dynamic multi-boot with partition-table recovery"
+    default n
+    depends on IDF_TARGET_ESP32S3
+    help
+        Requires partitions_multiboot_16mb.csv and the matching recovery
+        bootloader. Installed firmware slots allocate new app partitions in
+        the unused 0x920000..0xf20000 flash pool; the protected factory
+        firmware at 0x20000 and the ota_0 `updater` scratch at 0x520000
+        stay fixed.

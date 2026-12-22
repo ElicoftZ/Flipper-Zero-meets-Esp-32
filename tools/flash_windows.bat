@@ -18,6 +18,14 @@ set "CHIP=__CHIP__"
 set "FLASH_SIZE=__FLASH_SIZE__"
 set "BOARD=__BOARD_NAME__"
 
+:: Optional CI substitutions. Left as placeholders, the defaults keep the
+:: original Cardputer / single-boot offsets; T-Embed multiboot scripts set
+:: __FIRMWARE_OFFSET__=0x20000 and __UPDATER_OFFSET__=0x520000.
+set "FIRMWARE_OFFSET=__FIRMWARE_OFFSET__"
+if "%FIRMWARE_OFFSET%"=="__FIRMWARE_OFFSET__" set "FIRMWARE_OFFSET=0x10000"
+set "UPDATER_OFFSET=__UPDATER_OFFSET__"
+if "%UPDATER_OFFSET%"=="__UPDATER_OFFSET__" set "UPDATER_OFFSET=0x630000"
+
 :: %~dp0 always ends with \, strip it for consistent concatenation
 set "DIR=%~dp0"
 if "%DIR:~-1%"=="\" set "DIR=%DIR:~0,-1%"
@@ -77,6 +85,7 @@ exit /b 1
 set "BOOTLOADER=%DIR%\bootloader\bootloader.bin"
 set "PARTITIONS=%DIR%\partition_table\partition-table.bin"
 set "FIRMWARE=%DIR%\furi_esp32.bin"
+set "UPDATER=%DIR%\updater\firmware_updater.bin"
 
 if not exist "%BOOTLOADER%" (
     echo [ERROR] Missing bootloader:       %BOOTLOADER%
@@ -91,6 +100,9 @@ if not exist "%FIRMWARE%" (
     pause & exit /b 1
 )
 
+set "UPDATER_ARG="
+if exist "%UPDATER%" set "UPDATER_ARG=%UPDATER_OFFSET% "%UPDATER%""
+
 :: ---- print summary ---------------------------------------------------------
 echo.
 echo ========================================
@@ -104,7 +116,8 @@ echo   Flash size : %FLASH_SIZE%
 echo.
 echo   Bootloader      @ 0x00000  %BOOTLOADER%
 echo   Partition table @ 0x08000  %PARTITIONS%
-echo   Firmware        @ 0x10000  %FIRMWARE%
+echo   Firmware        @ %FIRMWARE_OFFSET%  %FIRMWARE%
+if exist "%UPDATER%" echo   Updater         @ %UPDATER_OFFSET%  %UPDATER%
 echo.
 
 :: ---- flash -----------------------------------------------------------------
@@ -120,7 +133,8 @@ echo.
         --flash_size  %FLASH_SIZE% ^
         0x00000 "%BOOTLOADER%" ^
         0x08000 "%PARTITIONS%" ^
-        0x10000 "%FIRMWARE%"
+        %FIRMWARE_OFFSET% "%FIRMWARE%" ^
+        %UPDATER_ARG%
 
 if %ERRORLEVEL% neq 0 (
     echo.

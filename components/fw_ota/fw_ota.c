@@ -1,0 +1,533 @@
+#include "fw_ota.h"
+
+#include <furi.h>
+#include <storage/storage.h>
+#include <toolbox/version.h>
+
+#include <string.h>
+#include <stdlib.h>
+
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include <esp_attr.h>
+#include <esp_system.h>
+#include <esp_ota_ops.h>
+#include <launcher_bridge.h>
+#include <esp_partition.h>
+#include <esp_app_format.h>
+#include <esp_app_desc.h>
+#include <esp_image_format.h>
+#include <esp_heap_caps.h>
+#include <sdkconfig.h>
+
+#if CONFIG_IDF_TARGET_ESP32S3 || CONFIG_IDF_TARGET_ESP32S2
+#include <soc/soc.h>
+#include <soc/rtc_cntl_reg.h>
+#define FW_OTA_HAVE_FORCE_DOWNLOAD_BOOT 1
+#else
+#define FW_OTA_HAVE_FORCE_DOWNLOAD_BOOT 0
+#endif
+
+#define TAG "FwOta"
+
+// Chunk size for the flash path; the buffer must be in internal DRAM.
+#define FW_OTA_CHUNK 8192
+// Erase block size for the raw-flash path (factory target). In 64-KB steps
+// with vTaskDelay(1) so a multi-MB erase does not trigger the task WDT.
+#define FW_OTA_ERASE_BLOCK 0x10000u
+
+// Magic for the RTC-NOINIT flag (RTC_NOINIT survives esp_restart, but is
+// random after power-on -- use a magic instead of a bool).
+#define FW_OTA_RESUME_QFLIPPER_MAGIC 0x51464C50u /* 'QFLP' */
+static RTC_NOINIT_ATTR uint32_t s_resume_qflipper;
+
+static void fw_ota_set_err(char* err, size_t err_size, const char* msg) {
+    if(!err || !err_size) return;
+    strncpy(err, msg, err_size - 1);
+    err[err_size - 1] = '\0';
+}
+
+static void fw_ota_trim(char* s) {
+    size_t n = strlen(s);
+    while(n > 0 && (s[n - 1] == '\n' || s[n - 1] == '\r' || s[n - 1] == ' ' || s[n - 1] == '\t')) {
+        s[--n] = '\0';
+    }
+    size_t start = 0;
+    while(s[start] == ' ' || s[start] == '\t' || s[start] == '\r' || s[start] == '\n') {
+        start++;
+    }
+    if(start) memmove(s, s + start, strlen(s + start) + 1);
+}
+
+#ifdef CONFIG_MOMENTUM_MULTIBOOT
+/* The dual-boot pool owns ota_1..ota_15 and holds the user's other firmwares,
+ * so esp_ota_get_next_update_partition() must never pick the target here: it
+ * round-robins and would overwrite an installed firmware. Updates ping-pong
+ * only between factory (0x20000) and this dedicated `updater` slot. */
+#define FW_OTA_MULTIBOOT_LABEL "updater"
+
+static const esp_partition_t* fw_ota_multiboot_slot(void) {
+    return esp_partition_find_first(
+        ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, FW_OTA_MULTIBOOT_LABEL);
+}
+
+static const esp_partition_t* fw_ota_factory_slot(void) {
+    return esp_partition_find_first(
+        ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_FACTORY, NULL);
+}
+
+/* A/B target = the slot we are NOT running from. Booted from factory ->
+ * `updater` (written via the esp_ota API); booted from `updater` -> factory
+ * (written raw, because FACTORY is not an esp_ota subtype and esp_ota_begin
+ * rejects it). Either way the running image is preserved, so there is no
+ * "boot back to base" step -- updates alternate between the two. */
+static const esp_partition_t* fw_ota_multiboot_target(void) {
+    const esp_partition_t* updater = fw_ota_multiboot_slot();
+    const esp_partition_t* factory = fw_ota_factory_slot();
+    const esp_partition_t* running = esp_ota_get_running_partition();
+    if(!updater || !factory || !running) return NULL;
+    if(running == updater) return factory;
+    if(running == factory) return updater;
+    return NULL; /* running from a pool slot: not an A/B endpoint */
+}
+#endif
+
+bool fw_ota_is_supported(void) {
+    if(launcher_bridge_is_hosted()) return false;
+#ifdef CONFIG_MOMENTUM_MULTIBOOT
+    return fw_ota_multiboot_target() != NULL;
+#else
+    return esp_ota_get_next_update_partition(NULL) != NULL;
+#endif
+}
+
+const char* fw_ota_running_partition_label(void) {
+    const esp_partition_t* running = esp_ota_get_running_partition();
+    return running ? running->label : "?";
+}
+
+const char* fw_ota_image_status_str(FwOtaImageStatus status) {
+    switch(status) {
+    case FwOtaImageOk:
+        return "ok";
+    case FwOtaImageFileNotFound:
+        return "firmware file missing";
+    case FwOtaImageNotAnImage:
+        return "not an ESP32 image";
+    case FwOtaImageChipMismatch:
+        return "image built for another chip";
+    case FwOtaImageWrongProject:
+        return "not a furi_esp32 image";
+    case FwOtaImageReadError:
+    default:
+        return "read error";
+    }
+}
+
+FwOtaImageStatus fw_ota_inspect_image(const char* path, FwOtaImageInfo* out) {
+    if(out) memset(out, 0, sizeof(*out));
+    if(!path || !path[0]) return FwOtaImageFileNotFound;
+
+    Storage* storage = furi_record_open(RECORD_STORAGE);
+    FwOtaImageStatus status = FwOtaImageReadError;
+
+    FileInfo fi;
+    if(storage_common_stat(storage, path, &fi) != FSE_OK || fi.size == 0) {
+        furi_record_close(RECORD_STORAGE);
+        return FwOtaImageFileNotFound;
+    }
+
+    // Image header (24 B) + first segment header (8 B) + app descriptor.
+    uint8_t hdr[sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) +
+                sizeof(esp_app_desc_t)];
+    File* f = storage_file_alloc(storage);
+    do {
+        if(!storage_file_open(f, path, FSAM_READ, FSOM_OPEN_EXISTING)) break;
+        size_t r = storage_file_read(f, hdr, sizeof(hdr));
+        if(r != sizeof(hdr)) {
+            status = (r >= sizeof(esp_image_header_t) && hdr[0] != ESP_IMAGE_HEADER_MAGIC) ?
+                         FwOtaImageNotAnImage :
+                         FwOtaImageReadError;
+            break;
+        }
+
+        const esp_image_header_t* ih = (const esp_image_header_t*)hdr;
+        if(ih->magic != ESP_IMAGE_HEADER_MAGIC) {
+            status = FwOtaImageNotAnImage;
+            break;
+        }
+
+        const esp_app_desc_t* ad =
+            (const esp_app_desc_t*)(hdr + sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t));
+        bool have_desc = ad->magic_word == ESP_APP_DESC_MAGIC_WORD;
+
+        if(out) {
+            out->chip_id = (uint16_t)ih->chip_id;
+            out->size = (uint32_t)fi.size;
+            if(have_desc) {
+                strncpy(out->version, ad->version, sizeof(out->version) - 1);
+                strncpy(out->project_name, ad->project_name, sizeof(out->project_name) - 1);
+                strncpy(out->date, ad->date, sizeof(out->date) - 1);
+                strncpy(out->time, ad->time, sizeof(out->time) - 1);
+            }
+        }
+
+        if(ih->chip_id != CONFIG_IDF_FIRMWARE_CHIP_ID) {
+            status = FwOtaImageChipMismatch;
+            break;
+        }
+        if(!have_desc || strncmp(ad->project_name, FW_OTA_PROJECT_NAME, sizeof(ad->project_name)) != 0) {
+            status = FwOtaImageWrongProject;
+            break;
+        }
+        status = FwOtaImageOk;
+    } while(0);
+
+    storage_file_close(f);
+    storage_file_free(f);
+    furi_record_close(RECORD_STORAGE);
+    return status;
+}
+
+#ifdef CONFIG_MOMENTUM_MULTIBOOT
+/* Raw write path for the factory target. esp_ota_begin() rejects a FACTORY
+ * partition, so this erases + writes it directly (the same technique the
+ * dual-boot installer uses on pool slots) and only re-points the boot
+ * selector after the written image validates. otadata keeps selecting the
+ * running slot until esp_ota_set_boot_partition() succeeds, so an aborted or
+ * corrupt write leaves the device booting the current firmware -- never a
+ * half-written factory. */
+static bool fw_ota_flash_raw(
+    const esp_partition_t* part,
+    const char* path,
+    FwOtaProgressCb progress,
+    void* progress_ctx,
+    char* err,
+    size_t err_size) {
+    Storage* storage = furi_record_open(RECORD_STORAGE);
+    FileInfo fi;
+    if(storage_common_stat(storage, path, &fi) != FSE_OK || fi.size == 0) {
+        furi_record_close(RECORD_STORAGE);
+        fw_ota_set_err(err, err_size, "firmware file missing");
+        return false;
+    }
+    const uint32_t total = (uint32_t)fi.size;
+    if(total > part->size) {
+        furi_record_close(RECORD_STORAGE);
+        fw_ota_set_err(err, err_size, "image too big for base slot");
+        return false;
+    }
+
+    File* f = storage_file_alloc(storage);
+    uint8_t* chunk = NULL;
+    bool ok = false;
+
+    do {
+        if(!storage_file_open(f, path, FSAM_READ, FSOM_OPEN_EXISTING)) {
+            fw_ota_set_err(err, err_size, "open bin failed");
+            break;
+        }
+        chunk = heap_caps_malloc(FW_OTA_CHUNK, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if(!chunk) {
+            fw_ota_set_err(err, err_size, "out of memory");
+            break;
+        }
+
+        // Erase only the span we will write, rounded up to the erase block, in
+        // 64-KB steps with a yield so the WDT survives a multi-MB image.
+        uint32_t erase_size = (total + FW_OTA_ERASE_BLOCK - 1) & ~(FW_OTA_ERASE_BLOCK - 1);
+        if(erase_size > part->size) erase_size = part->size;
+        esp_err_t e = ESP_OK;
+        for(uint32_t off = 0; off < erase_size; off += FW_OTA_ERASE_BLOCK) {
+            uint32_t blk = (erase_size - off) > FW_OTA_ERASE_BLOCK ? FW_OTA_ERASE_BLOCK :
+                                                                     (erase_size - off);
+            e = esp_partition_erase_range(part, off, blk);
+            if(e != ESP_OK) {
+                fw_ota_set_err(err, err_size, "erase base failed");
+                break;
+            }
+            vTaskDelay(1);
+        }
+        if(e != ESP_OK) break;
+
+        ok = true;
+        uint32_t written = 0;
+        if(progress) progress(0, total, progress_ctx);
+        while(written < total) {
+            size_t want = (total - written) > FW_OTA_CHUNK ? FW_OTA_CHUNK : (size_t)(total - written);
+            size_t r = storage_file_read(f, chunk, want);
+            if(r == 0) {
+                fw_ota_set_err(err, err_size, "read error");
+                ok = false;
+                break;
+            }
+            e = esp_partition_write(part, written, chunk, r);
+            if(e != ESP_OK) {
+                fw_ota_set_err(err, err_size, "write base failed");
+                ok = false;
+                break;
+            }
+            written += (uint32_t)r;
+            if(progress) progress(written, total, progress_ctx);
+        }
+    } while(0);
+
+    if(chunk) free(chunk);
+    storage_file_close(f);
+    storage_file_free(f);
+    furi_record_close(RECORD_STORAGE);
+    if(!ok) return false;
+
+    // Validate the written image before touching the boot selector.
+    esp_image_metadata_t meta = {0};
+    const esp_partition_pos_t pos = {.offset = part->address, .size = part->size};
+    if(esp_image_verify(ESP_IMAGE_VERIFY, &pos, &meta) != ESP_OK) {
+        fw_ota_set_err(err, err_size, "image validation failed");
+        return false;
+    }
+    // For a FACTORY partition this just erases otadata, so the bootloader
+    // falls back to factory on the next boot.
+    if(esp_ota_set_boot_partition(part) != ESP_OK) {
+        fw_ota_set_err(err, err_size, "set boot partition failed");
+        return false;
+    }
+    FURI_LOG_I(TAG, "flashed %s to %s (raw), boot set", path, part->label);
+    return true;
+}
+#endif
+
+bool fw_ota_flash_file(
+    const char* path,
+    FwOtaProgressCb progress,
+    void* progress_ctx,
+    char* err,
+    size_t err_size) {
+    if(launcher_bridge_is_hosted()) {
+        fw_ota_set_err(err, err_size, "Update from Launcher > Flipper OTA");
+        return false;
+    }
+#ifdef CONFIG_MOMENTUM_MULTIBOOT
+    const esp_partition_t* next = fw_ota_multiboot_target();
+    if(!next) {
+        fw_ota_set_err(err, err_size, "OTA not supported (no ota slot)");
+        return false;
+    }
+    FwOtaImageInfo info;
+    FwOtaImageStatus image_status = fw_ota_inspect_image(path, &info);
+    if(image_status != FwOtaImageOk) {
+        fw_ota_set_err(err, err_size, fw_ota_image_status_str(image_status));
+        return false;
+    }
+    if(info.size > next->size) {
+        fw_ota_set_err(err, err_size, "image too big for update slot");
+        return false;
+    }
+    /* FACTORY can't go through esp_ota_begin -- write it raw instead. */
+    if(next->subtype == ESP_PARTITION_SUBTYPE_APP_FACTORY) {
+        return fw_ota_flash_raw(next, path, progress, progress_ctx, err, err_size);
+    }
+#else
+    const esp_partition_t* next = esp_ota_get_next_update_partition(NULL);
+    if(!next) {
+        fw_ota_set_err(err, err_size, "OTA not supported (no ota slot)");
+        return false;
+    }
+    FwOtaImageInfo info;
+    FwOtaImageStatus image_status = fw_ota_inspect_image(path, &info);
+    if(image_status != FwOtaImageOk) {
+        fw_ota_set_err(err, err_size, fw_ota_image_status_str(image_status));
+        return false;
+    }
+    if(info.size > next->size) {
+        fw_ota_set_err(err, err_size, "image too big for update slot");
+        return false;
+    }
+#endif
+
+    Storage* storage = furi_record_open(RECORD_STORAGE);
+    FileInfo fi;
+    if(storage_common_stat(storage, path, &fi) != FSE_OK || fi.size == 0) {
+        furi_record_close(RECORD_STORAGE);
+        fw_ota_set_err(err, err_size, "firmware file missing");
+        return false;
+    }
+    const uint32_t total = (uint32_t)fi.size;
+
+    File* f = storage_file_alloc(storage);
+    esp_ota_handle_t handle = 0;
+    uint8_t* chunk = NULL;
+    bool ok = false;
+
+    do {
+        if(!storage_file_open(f, path, FSAM_READ, FSOM_OPEN_EXISTING)) {
+            fw_ota_set_err(err, err_size, "open bin failed");
+            break;
+        }
+        // esp_ota_begin erases the target partition (can take seconds).
+        esp_err_t e = esp_ota_begin(next, fi.size, &handle);
+        if(e != ESP_OK) {
+            fw_ota_set_err(err, err_size, "esp_ota_begin failed");
+            handle = 0;
+            break;
+        }
+        // Source buffer MUST be in internal DRAM: esp_ota_write writes flash
+        // with the MSPI cache briefly disabled -- a PSRAM buffer as the source
+        // goes through the bounce-buffer path, which is fragile on this HW.
+        chunk = heap_caps_malloc(FW_OTA_CHUNK, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if(!chunk) {
+            fw_ota_set_err(err, err_size, "out of memory");
+            break;
+        }
+
+        ok = true;
+        uint32_t written = 0;
+        if(progress) progress(0, total, progress_ctx);
+        while(written < total) {
+            size_t want = (total - written) > FW_OTA_CHUNK ? FW_OTA_CHUNK : (size_t)(total - written);
+            size_t r = storage_file_read(f, chunk, want);
+            if(r == 0) {
+                fw_ota_set_err(err, err_size, "read error");
+                ok = false;
+                break;
+            }
+            e = esp_ota_write(handle, chunk, r);
+            if(e != ESP_OK) {
+                fw_ota_set_err(err, err_size, "esp_ota_write failed");
+                ok = false;
+                break;
+            }
+            written += (uint32_t)r;
+            if(progress) progress(written, total, progress_ctx);
+        }
+    } while(0);
+
+    if(chunk) free(chunk);
+    storage_file_close(f);
+    storage_file_free(f);
+
+    if(ok && handle) {
+        esp_err_t e = esp_ota_end(handle); // validates the image (header, chip, SHA)
+        handle = 0;
+        if(e != ESP_OK) {
+            fw_ota_set_err(err, err_size, "image validation failed");
+            ok = false;
+        } else {
+            e = esp_ota_set_boot_partition(next);
+            if(e != ESP_OK) {
+                fw_ota_set_err(err, err_size, "set boot partition failed");
+                ok = false;
+            }
+        }
+    } else if(handle) {
+        esp_ota_abort(handle);
+        handle = 0;
+    }
+
+    if(ok) {
+        FURI_LOG_I(TAG, "flashed %s to %s, boot set", path, next->label);
+    } else {
+        FURI_LOG_E(TAG, "flash %s failed: %s", path, (err && err[0]) ? err : "?");
+    }
+
+    furi_record_close(RECORD_STORAGE);
+    return ok;
+}
+
+bool fw_ota_marker_read(char* out, size_t out_size) {
+    if(!out || out_size == 0) return false;
+    out[0] = '\0';
+    Storage* storage = furi_record_open(RECORD_STORAGE);
+    File* f = storage_file_alloc(storage);
+    bool ok = false;
+    if(storage_file_open(f, FW_OTA_MARKER, FSAM_READ, FSOM_OPEN_EXISTING)) {
+        size_t r = storage_file_read(f, out, out_size - 1);
+        out[r] = '\0';
+        fw_ota_trim(out);
+        ok = true;
+    }
+    storage_file_close(f);
+    storage_file_free(f);
+    furi_record_close(RECORD_STORAGE);
+    return ok;
+}
+
+void fw_ota_marker_write(const char* version) {
+    if(!version || !version[0]) return;
+    Storage* storage = furi_record_open(RECORD_STORAGE);
+    File* f = storage_file_alloc(storage);
+    if(storage_file_open(f, FW_OTA_MARKER, FSAM_WRITE, FSOM_CREATE_ALWAYS)) {
+        storage_file_write(f, version, strlen(version));
+        storage_file_close(f);
+    }
+    storage_file_free(f);
+    furi_record_close(RECORD_STORAGE);
+}
+
+void fw_ota_marker_sync(void) {
+    const char* version = version_get_version(NULL);
+    if(!version || !version[0]) return;
+    char cur[32] = {0};
+    bool have = fw_ota_marker_read(cur, sizeof(cur));
+    if(have && strcmp(cur, version) == 0) return;
+    fw_ota_marker_write(version);
+}
+
+void fw_ota_set_resume_qflipper(bool set) {
+    s_resume_qflipper = set ? FW_OTA_RESUME_QFLIPPER_MAGIC : 0;
+}
+
+bool fw_ota_take_resume_qflipper(void) {
+    bool set = (s_resume_qflipper == FW_OTA_RESUME_QFLIPPER_MAGIC);
+    s_resume_qflipper = 0;
+    return set;
+}
+
+static void fw_ota_reboot_task(void* arg) {
+    uint32_t delay_ms = (uint32_t)(uintptr_t)arg;
+    if(delay_ms) vTaskDelay(pdMS_TO_TICKS(delay_ms));
+    FURI_LOG_I(TAG, "rebooting");
+    esp_restart();
+}
+
+#if FW_OTA_HAVE_FORCE_DOWNLOAD_BOOT
+static void fw_ota_download_mode_task(void* arg) {
+    uint32_t delay_ms = (uint32_t)(uintptr_t)arg;
+    if(delay_ms) vTaskDelay(pdMS_TO_TICKS(delay_ms));
+    FURI_LOG_I(TAG, "rebooting into ROM download mode");
+    /* The ROM evaluates and clears this bit on the next boot: the chip stays
+     * in the serial bootloader and enumerates over USB-Serial-JTAG
+     * (303a:1001), esptool-compatible. */
+    REG_WRITE(RTC_CNTL_OPTION1_REG, RTC_CNTL_FORCE_DOWNLOAD_BOOT);
+    esp_restart();
+}
+#endif
+
+bool fw_ota_reboot_to_download_mode_async(uint32_t delay_ms) {
+#if FW_OTA_HAVE_FORCE_DOWNLOAD_BOOT
+    if(xTaskCreate(
+           fw_ota_download_mode_task,
+           "FwOtaDlMode",
+           3072,
+           (void*)(uintptr_t)delay_ms,
+           5,
+           NULL) != pdPASS) {
+        FURI_LOG_E(TAG, "download-mode task spawn failed");
+        return false;
+    }
+    return true;
+#else
+    (void)delay_ms;
+    return false;
+#endif
+}
+
+void fw_ota_reboot_async(uint32_t delay_ms) {
+    // Dedicated task with an internal stack: esp_restart() runs with the cache
+    // disabled and must not execute on a PSRAM stack (FuriThread).
+    if(xTaskCreate(
+           fw_ota_reboot_task, "FwOtaReboot", 3072, (void*)(uintptr_t)delay_ms, 5, NULL) !=
+       pdPASS) {
+        FURI_LOG_E(TAG, "reboot task spawn failed, restarting inline");
+        esp_restart();
+    }
+}

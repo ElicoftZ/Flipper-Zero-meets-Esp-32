@@ -1,0 +1,8 @@
+# Public/final T-Embed release overlay: single-boot layout (factory at 0x10000
+# + the 500 KB `updater` at 0x630000) instead of the tester dynamic Dual Boot
+# pool. Append this after the board defaults (see docs/RELEASING.md) to keep
+# single-boot T-Embed builds selectable for release.
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_t_embed.csv"
+CONFIG_PARTITION_TABLE_FILENAME="partitions_t_embed.csv"
+# CONFIG_MOMENTUM_MULTIBOOT is not set

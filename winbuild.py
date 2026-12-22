@@ -122,8 +122,9 @@ def _sdkconfig_arg(board_key: str, flipper_board: str) -> str:
     return ""
 
 
-def _build_updater(esp_idf_dir: Path, target: str) -> int:
-    """Build the minimal updater app for the 500 KB `updater` slot."""
+def _build_updater(esp_idf_dir: Path, target: str, slot_limit: int = 524288,
+                   slot_label: str = "500 KB") -> int:
+    """Build the minimal updater app for the `updater` (ota_0) slot."""
     updater_dir = REPO_ROOT / "updater"
     build_dir = REPO_ROOT / "build_updater"
     if not (updater_dir / "CMakeLists.txt").exists():
@@ -145,8 +146,8 @@ def _build_updater(esp_idf_dir: Path, target: str) -> int:
         print("[updater] build did not produce firmware_updater.bin")
         return 1
     size = binary.stat().st_size
-    if size > 0x80000:
-        print(f"[updater] image is {size} bytes, over the 500 KB slot")
+    if size > slot_limit:
+        print(f"[updater] image is {size} bytes, over the {slot_label} slot")
         return 1
     print(f"[updater] firmware_updater.bin ({size} bytes)")
     return 0
@@ -182,7 +183,10 @@ def _merge_bin(build_dir: str, board_name: str, target: str, include_updater: bo
         if not updater_bin.exists():
             print(f"[merge] WARNING: {updater_bin} not found, skipping merge.")
             return
-        parts.extend(["0x630000", str(updater_bin)])
+        # T-Embed's multiboot table puts the `updater` (ota_0) scratch at
+        # 0x520000; Cardputer keeps its 500 KB updater slot at 0x630000.
+        updater_offset = "0x520000" if board_name == "t_embed" else "0x630000"
+        parts.extend([updater_offset, str(updater_bin)])
     else:
         print(f"[merge] {board_name}: no updater partition; merging firmware only.")
 
@@ -220,8 +224,18 @@ def cmd_build(args):
     rc = run_with_idf_env(esp_idf_dir, f"{common} reconfigure build", extra)
     if rc != 0:
         return rc
+    if args.board == "t_embed":
+        bootloader_elf = REPO_ROOT / build_dir / "bootloader" / "bootloader.elf"
+        if (bootloader_elf.exists() and
+                b"bootloader_after_init" not in bootloader_elf.read_bytes()):
+            print("[bootloader] recovery hook missing from "
+                  f"{bootloader_elf}; check bootloader_components/multiboot_recovery "
+                  "and CONFIG_MOMENTUM_MULTIBOOT")
+            return 1
     include_updater = True
-    rc = _build_updater(esp_idf_dir, target)
+    updater_limit = 4194304 if args.board == "t_embed" else 524288
+    updater_label = "4 MB" if args.board == "t_embed" else "500 KB"
+    rc = _build_updater(esp_idf_dir, target, updater_limit, updater_label)
     if rc != 0:
         return rc
     # Generate merged binary (bootloader + partition-table + app + updater → single .bin)

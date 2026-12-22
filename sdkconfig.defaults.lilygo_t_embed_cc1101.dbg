@@ -5,10 +5,28 @@
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
 
-# Single-boot layout with factory + 500 KB updater (ota_0) + tester crash slots
+# Dynamic Dual Boot 2.0 layout: protected factory at 0x20000 (5 MB), `updater`
+# scratch (ota_0) at 0x520000, installed slots in the 0x920000..0xf20000 pool.
+# See partitions_multiboot_16mb.csv and components/multiboot/layout.c; the
+# recovery bootloader memcmp()s this table, so keep both in sync. Single-boot
+# release builds select partitions_t_embed.csv via
+# sdkconfig.defaults.public.lilygo_t_embed_cc1101.
 CONFIG_PARTITION_TABLE_CUSTOM=y
-CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_t_embed.csv"
-CONFIG_PARTITION_TABLE_FILENAME="partitions_t_embed.csv"
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_multiboot_16mb.csv"
+CONFIG_PARTITION_TABLE_FILENAME="partitions_multiboot_16mb.csv"
+CONFIG_MOMENTUM_MULTIBOOT=y
+
+# Recovery bootloader. Holding the side/Back key (IO06, active low) for 3 s at
+# power-on erases only otadata, so the board boots the protected factory
+# firmware. An installed slot that crashes before confirming a healthy boot
+# rolls back to the previous app/factory.
+CONFIG_BOOTLOADER_FACTORY_RESET=y
+CONFIG_BOOTLOADER_NUM_PIN_FACTORY_RESET=6
+CONFIG_BOOTLOADER_FACTORY_RESET_PIN_LOW=y
+CONFIG_BOOTLOADER_OTA_DATA_ERASE=y
+CONFIG_BOOTLOADER_DATA_FACTORY_RESET=""
+CONFIG_BOOTLOADER_HOLD_TIME_GPIO=3
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 
 # PSRAM: 8 MB octal, 80 MHz
 CONFIG_SPIRAM=y
@@ -150,7 +168,8 @@ CONFIG_ESP_WIFI_MGMT_SBUF_NUM=16
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=4
 
-# Crash evidence: ELF core dump to the `coredump` partition at 0x610000
+# Crash evidence: ELF core dump to the `coredump` partition at 0xf20000
+# (single-boot release: 0x610000)
 CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
 CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y
 CONFIG_ESP_COREDUMP_CHECKSUM_CRC32=y

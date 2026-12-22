@@ -94,6 +94,13 @@ static const char* submenu_names[SetTypeMAX] = {
     [SetTypeSecPlus_v2_315_00] = "Security+2.0 315MHz",
     [SetTypeSecPlus_v2_390_00] = "Security+2.0 390MHz",
     [SetTypeSecPlus_v2_433_00] = "Security+2.0 433MHz",
+    [SetTypeErreka433] = "KL: Erreka 433MHz",
+    [SetTypeErreka868] = "KL: Erreka 868MHz",
+    [SetTypePujol433] = "KL: Pujol 433MHz",
+    [SetTypePujolVario433] = "KL: Pujol Vario 433MHz",
+    [SetTypeAERF433] = "KL: AERF 433MHz",
+    [SetTypeSimpleJCM433] = "KL: Simple JCM 433MHz",
+    [SetTypePecinin433] = "KL: Pecinin 433MHz",
 };
 
 void subghz_scene_set_type_on_enter(void* context) {

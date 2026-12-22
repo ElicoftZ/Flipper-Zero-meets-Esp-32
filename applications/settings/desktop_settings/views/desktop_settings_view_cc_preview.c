@@ -7,13 +7,13 @@
 
 #include "desktop_settings_view_cc_preview.h"
 
-#define CC_PREVIEW_COLS 3
+#define CC_PREVIEW_COLS 4
 #define CC_PREVIEW_ROWS 2
-#define CC_PREVIEW_TILE_W 34
+#define CC_PREVIEW_TILE_W 25
 #define CC_PREVIEW_TILE_H 18
-#define CC_PREVIEW_STEP_X 39
+#define CC_PREVIEW_STEP_X 28
 #define CC_PREVIEW_STEP_Y 20
-#define CC_PREVIEW_X 6
+#define CC_PREVIEW_X 9
 #define CC_PREVIEW_Y 13
 
 typedef struct {
@@ -43,6 +43,9 @@ static const Icon* cc_preview_icon(uint8_t id) {
         return &I_CC_DarkMode_16x16;
     case DesktopControlCenterLock:
         return &I_CC_Lock_16x16;
+    case DesktopControlCenterWebFs:
+    case DesktopControlCenterWifi:
+        return &I_CC_Wifi_16x16;
     default:
         return NULL;
     }
@@ -89,7 +92,12 @@ static void desktop_settings_view_cc_preview_draw(Canvas* canvas, void* model) {
                 y + (CC_PREVIEW_TILE_H - (int32_t)icon_get_height(icon)) / 2,
                 icon);
         } else {
-            const char* text = id == DesktopControlCenterStatusLed ? "LED" : "None";
+            const char* text = "None";
+            if(id == DesktopControlCenterStatusLed) {
+                text = "LED";
+            } else if(id == DesktopControlCenterFavoriteApp) {
+                text = "APP";
+            }
             canvas_draw_str_aligned(
                 canvas,
                 x + CC_PREVIEW_TILE_W / 2,

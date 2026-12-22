@@ -1,5 +1,6 @@
 #include "wlan_hal.h"
 #include "wlan_evil_portal_html.h"
+#include "wlan_webfs.h"
 
 #include <string.h>
 #include <stdlib.h>
@@ -1543,6 +1544,11 @@ bool wlan_hal_evil_portal_start(const WlanHalEvilPortalConfig* cfg) {
     if(!cfg || !cfg->ssid || !cfg->ssid[0]) {
         ESP_LOGE(TAG, "start: invalid config");
         s_last_error = "bad cfg";
+        return false;
+    }
+    if(wlan_webfs_is_running()) {
+        ESP_LOGW(TAG, "start: Web-Filesystem already owns the WiFi server");
+        s_last_error = "webfs busy";
         return false;
     }
     if(s_running) {

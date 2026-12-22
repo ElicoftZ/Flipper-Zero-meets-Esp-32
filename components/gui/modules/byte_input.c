@@ -822,6 +822,9 @@ ByteInput* byte_input_alloc(void) {
     ByteInput* byte_input = malloc(sizeof(ByteInput));
     byte_input->view = view_alloc();
     view_set_context(byte_input->view, byte_input);
+    /* Keep both encoder axes: the keyboard grid uses Up/Down along keys and
+     * Left/Right between rows (OK+rotation on the T-Embed). */
+    view_set_input_mode(byte_input->view, ViewInputModeRaw);
     view_allocate_model(byte_input->view, ViewModelTypeLocking, sizeof(ByteInputModel));
     view_set_draw_callback(byte_input->view, byte_input_view_draw_callback);
     view_set_input_callback(byte_input->view, byte_input_view_input_callback);

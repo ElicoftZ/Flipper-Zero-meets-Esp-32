@@ -1,0 +1,355 @@
+/* Sub-GHz RF spectrum analyzer sweep worker.
+ * Ported from Sor3nt's Flipper-Zero-ESP32-Port v2.0.0
+ * (applications/main/subghz/helpers/subghz_spectrum_worker.c), GPL-3.0.
+ * The sweep programming, calibration and RSSI conversion follow upstream;
+ * the requested bin count and pause flag are this port's additions. */
+
+#include "subghz_spectrum_worker.h"
+
+#include <lib/drivers/cc1101.h>
+#include <furi_hal_subghz.h>
+#include <furi.h>
+
+/* Per-bin RSSI settle time after switching to RX. */
+#define SUBGHZ_SPECTRUM_SETTLE_MS 1
+
+#define SUBGHZ_SPECTRUM_DEFAULT_CENTER 433920000UL
+#define SUBGHZ_SPECTRUM_DEFAULT_SPAN   6000000UL
+#define SUBGHZ_SPECTRUM_DEFAULT_BINS   64
+
+/* CC1101 channel-filter bandwidths and their MDMCFG4 upper nibble
+ * ((CHANBW_E << 2) | CHANBW_M). The lower nibble (DRATE_E) stays 0b0111,
+ * matching the frequency analyzer presets. Sorted ascending so the smallest
+ * filter that still covers a bin's width (BW >= step) can be picked. */
+typedef struct {
+    uint32_t bw;
+    uint8_t nibble;
+} SubGhzSpectrumBw;
+
+static const SubGhzSpectrumBw subghz_spectrum_bw_table[] = {
+    {58000, 0xF},
+    {68000, 0xE},
+    {81000, 0xD},
+    {102000, 0xC},
+    {116000, 0xB},
+    {135000, 0xA},
+    {162000, 0x9},
+    {203000, 0x8},
+    {232000, 0x7},
+    {270000, 0x6},
+    {325000, 0x5},
+    {406000, 0x4},
+    {464000, 0x3},
+    {541000, 0x2},
+    {650000, 0x1},
+    {812000, 0x0},
+};
+
+struct SubGhzSpectrumWorker {
+    FuriThread* thread;
+    FuriMutex* mutex;
+
+    bool worker_running;
+    bool paused;
+
+    uint32_t center;
+    uint32_t span;
+    uint8_t bins;
+    uint32_t window_generation;
+
+    SubGhzSpectrumWorkerSweepCallback callback;
+    void* context;
+
+    float rssi[SUBGHZ_SPECTRUM_MAX_BINS];
+};
+
+SubGhzSpectrumRadioStatus subghz_spectrum_radio_status(void) {
+    if(!furi_hal_subghz_raw_capable()) {
+        return SubGhzSpectrumRadioNotCc1101;
+    }
+    if(!furi_hal_subghz_is_connected()) {
+        return SubGhzSpectrumRadioAbsent;
+    }
+    return SubGhzSpectrumRadioOk;
+}
+
+static bool subghz_spectrum_worker_should_run(SubGhzSpectrumWorker* instance) {
+    furi_mutex_acquire(instance->mutex, FuriWaitForever);
+    const bool running = instance->worker_running;
+    furi_mutex_release(instance->mutex);
+    return running;
+}
+
+static bool subghz_spectrum_worker_sweep_allowed(
+    SubGhzSpectrumWorker* instance,
+    uint32_t generation) {
+    furi_mutex_acquire(instance->mutex, FuriWaitForever);
+    const bool allowed = instance->worker_running && !instance->paused &&
+                         instance->window_generation == generation;
+    furi_mutex_release(instance->mutex);
+    return allowed;
+}
+
+/** Set the RF band switch for boards with an external RF switch (T-Embed). */
+static void subghz_spectrum_worker_set_path(uint32_t freq) {
+    if(freq >= 281000000 && freq <= 361000000) {
+        furi_hal_subghz_set_path(FuriHalSubGhzPath315);
+    } else if(freq >= 378000000 && freq <= 481000000) {
+        furi_hal_subghz_set_path(FuriHalSubGhzPath433);
+    } else if(freq >= 749000000 && freq <= 962000000) {
+        furi_hal_subghz_set_path(FuriHalSubGhzPath868);
+    } else {
+        furi_hal_subghz_set_path(FuriHalSubGhzPathIsolate);
+    }
+}
+
+/** Pick the smallest CC1101 RX filter whose bandwidth still covers `step`. */
+static uint8_t subghz_spectrum_worker_bw_nibble(uint32_t step) {
+    for(size_t i = 0; i < COUNT_OF(subghz_spectrum_bw_table); i++) {
+        if(subghz_spectrum_bw_table[i].bw >= step) {
+            return subghz_spectrum_bw_table[i].nibble;
+        }
+    }
+    return 0x0; // step wider than the widest filter -> use 812 kHz
+}
+
+static void subghz_spectrum_worker_setup_registers(void) {
+    furi_hal_spi_acquire(&furi_hal_spi_bus_handle_subghz);
+    cc1101_flush_rx(&furi_hal_spi_bus_handle_subghz);
+    cc1101_flush_tx(&furi_hal_spi_bus_handle_subghz);
+    cc1101_write_reg(&furi_hal_spi_bus_handle_subghz, CC1101_IOCFG0, CC1101IocfgHW);
+    cc1101_write_reg(&furi_hal_spi_bus_handle_subghz, CC1101_MDMCFG3, 0b01111111); // symbol rate
+    // AGC config identical to the frequency analyzer for comparable RSSI values.
+    cc1101_write_reg(&furi_hal_spi_bus_handle_subghz, CC1101_AGCCTRL2, 0b00000111);
+    cc1101_write_reg(&furi_hal_spi_bus_handle_subghz, CC1101_AGCCTRL1, 0b00001000);
+    cc1101_write_reg(&furi_hal_spi_bus_handle_subghz, CC1101_AGCCTRL0, 0b00110000);
+    furi_hal_spi_release(&furi_hal_spi_bus_handle_subghz);
+}
+
+static int32_t subghz_spectrum_worker_thread(void* context) {
+    SubGhzSpectrumWorker* instance = context;
+
+    bool radio_ready = false;
+    uint8_t last_status = 0xFF;
+
+    while(true) {
+        furi_mutex_acquire(instance->mutex, FuriWaitForever);
+        const bool running = instance->worker_running;
+        const bool paused = instance->paused;
+        const uint32_t center = instance->center;
+        const uint32_t span = instance->span;
+        const uint8_t bins = instance->bins;
+        const uint32_t generation = instance->window_generation;
+        furi_mutex_release(instance->mutex);
+
+        if(!running) break;
+
+        const SubGhzSpectrumRadioStatus status = subghz_spectrum_radio_status();
+        if(status != SubGhzSpectrumRadioOk) {
+            if(radio_ready) {
+                furi_hal_subghz_idle();
+                furi_hal_subghz_sleep();
+                radio_ready = false;
+            }
+            if((uint8_t)status != last_status) {
+                last_status = (uint8_t)status;
+                if(instance->callback) {
+                    instance->callback(instance->context, NULL, 0, center, span, status);
+                }
+            }
+            furi_delay_ms(100);
+            continue;
+        }
+
+        if(paused) {
+            if(radio_ready) {
+                furi_hal_subghz_idle();
+                furi_hal_subghz_sleep();
+                radio_ready = false;
+            }
+            if((uint8_t)status != last_status) {
+                last_status = (uint8_t)status;
+                if(instance->callback) {
+                    instance->callback(instance->context, NULL, 0, center, span, status);
+                }
+            }
+            furi_delay_ms(20);
+            continue;
+        }
+        last_status = (uint8_t)status;
+
+        if(!radio_ready) {
+            furi_hal_subghz_reset();
+            if(!furi_hal_subghz_is_connected()) {
+                /* Dropped between the probe and the reset: report it on the
+                 * next pass instead of sweeping a radio that did not answer. */
+                furi_delay_ms(50);
+                continue;
+            }
+            subghz_spectrum_worker_setup_registers();
+            furi_hal_subghz_set_path(FuriHalSubGhzPathIsolate);
+            radio_ready = true;
+        }
+
+        uint8_t count = bins;
+        if(count < 2) count = 2;
+        if(count > SUBGHZ_SPECTRUM_MAX_BINS) count = SUBGHZ_SPECTRUM_MAX_BINS;
+
+        uint32_t step = 0;
+        uint32_t f_start = 0;
+        subghz_spectrum_window_calc(center, span, count, &step, &f_start, NULL);
+
+        // Match the channel filter to the bin spacing.
+        const uint8_t mdmcfg4 =
+            (uint8_t)((subghz_spectrum_worker_bw_nibble(step) << 4) | 0b0111);
+        furi_hal_spi_acquire(&furi_hal_spi_bus_handle_subghz);
+        cc1101_write_reg(&furi_hal_spi_bus_handle_subghz, CC1101_MDMCFG4, mdmcfg4);
+        furi_hal_spi_release(&furi_hal_spi_bus_handle_subghz);
+
+        for(uint8_t i = 0; i < count; i++) {
+            if(!subghz_spectrum_worker_sweep_allowed(instance, generation)) break;
+
+            const uint32_t freq = f_start + (uint32_t)(step * i) + step / 2;
+            if(!furi_hal_subghz_is_frequency_valid(freq)) {
+                instance->rssi[i] = -127.0f;
+                continue;
+            }
+
+            subghz_spectrum_worker_set_path(freq);
+
+            furi_hal_spi_acquire(&furi_hal_spi_bus_handle_subghz);
+            cc1101_switch_to_idle(&furi_hal_spi_bus_handle_subghz);
+            cc1101_set_frequency(&furi_hal_spi_bus_handle_subghz, freq);
+            cc1101_calibrate(&furi_hal_spi_bus_handle_subghz);
+            const bool settled = cc1101_wait_status_state(
+                &furi_hal_spi_bus_handle_subghz, CC1101StateIDLE, 10000);
+            if(settled) cc1101_switch_to_rx(&furi_hal_spi_bus_handle_subghz);
+            furi_hal_spi_release(&furi_hal_spi_bus_handle_subghz);
+
+            if(!settled) {
+                instance->rssi[i] = -127.0f;
+                continue;
+            }
+
+            furi_delay_ms(SUBGHZ_SPECTRUM_SETTLE_MS);
+            instance->rssi[i] = furi_hal_subghz_get_rssi();
+        }
+
+        if(subghz_spectrum_worker_sweep_allowed(instance, generation) &&
+           instance->callback) {
+            instance->callback(
+                instance->context, instance->rssi, count, center, span, status);
+        }
+
+        furi_delay_ms(1); // let the GUI thread run
+    }
+
+    if(radio_ready) {
+        furi_hal_subghz_idle();
+        furi_hal_subghz_sleep();
+    }
+    return 0;
+}
+
+SubGhzSpectrumWorker* subghz_spectrum_worker_alloc(void) {
+    SubGhzSpectrumWorker* instance = calloc(1, sizeof(SubGhzSpectrumWorker));
+    if(!instance) return NULL;
+
+    instance->mutex = furi_mutex_alloc(FuriMutexTypeNormal);
+    instance->thread = furi_thread_alloc_ex(
+        "SubGhzSpectrumWorker", 4096, subghz_spectrum_worker_thread, instance);
+    if(!instance->mutex || !instance->thread) {
+        if(instance->thread) furi_thread_free(instance->thread);
+        if(instance->mutex) furi_mutex_free(instance->mutex);
+        free(instance);
+        return NULL;
+    }
+
+    instance->center = SUBGHZ_SPECTRUM_DEFAULT_CENTER;
+    instance->span = SUBGHZ_SPECTRUM_DEFAULT_SPAN;
+    instance->bins = SUBGHZ_SPECTRUM_DEFAULT_BINS;
+    instance->window_generation = 0;
+    instance->worker_running = false;
+    instance->paused = false;
+    instance->callback = NULL;
+    instance->context = NULL;
+    return instance;
+}
+
+void subghz_spectrum_worker_free(SubGhzSpectrumWorker* instance) {
+    furi_assert(instance);
+
+    if(subghz_spectrum_worker_is_running(instance)) {
+        subghz_spectrum_worker_stop(instance);
+    }
+    if(instance->thread) furi_thread_free(instance->thread);
+    if(instance->mutex) furi_mutex_free(instance->mutex);
+    free(instance);
+}
+
+void subghz_spectrum_worker_set_callback(
+    SubGhzSpectrumWorker* instance,
+    SubGhzSpectrumWorkerSweepCallback callback,
+    void* context) {
+    furi_assert(instance);
+    instance->callback = callback;
+    instance->context = context;
+}
+
+void subghz_spectrum_worker_set_window(
+    SubGhzSpectrumWorker* instance,
+    uint32_t center,
+    uint32_t span,
+    uint8_t bins) {
+    furi_assert(instance);
+
+    if(bins < 2) bins = 2;
+    if(bins > SUBGHZ_SPECTRUM_MAX_BINS) bins = SUBGHZ_SPECTRUM_MAX_BINS;
+
+    furi_mutex_acquire(instance->mutex, FuriWaitForever);
+    instance->center = center;
+    instance->span = span;
+    instance->bins = bins;
+    instance->window_generation++;
+    furi_mutex_release(instance->mutex);
+}
+
+void subghz_spectrum_worker_set_paused(SubGhzSpectrumWorker* instance, bool paused) {
+    furi_assert(instance);
+    furi_mutex_acquire(instance->mutex, FuriWaitForever);
+    instance->paused = paused;
+    furi_mutex_release(instance->mutex);
+}
+
+bool subghz_spectrum_worker_is_paused(SubGhzSpectrumWorker* instance) {
+    furi_assert(instance);
+    furi_mutex_acquire(instance->mutex, FuriWaitForever);
+    const bool paused = instance->paused;
+    furi_mutex_release(instance->mutex);
+    return paused;
+}
+
+void subghz_spectrum_worker_start(SubGhzSpectrumWorker* instance) {
+    furi_assert(instance);
+    furi_assert(!subghz_spectrum_worker_should_run(instance));
+
+    furi_mutex_acquire(instance->mutex, FuriWaitForever);
+    instance->worker_running = true;
+    furi_mutex_release(instance->mutex);
+    furi_thread_start(instance->thread);
+}
+
+void subghz_spectrum_worker_stop(SubGhzSpectrumWorker* instance) {
+    furi_assert(instance);
+    if(!subghz_spectrum_worker_should_run(instance)) return;
+
+    furi_mutex_acquire(instance->mutex, FuriWaitForever);
+    instance->worker_running = false;
+    furi_mutex_release(instance->mutex);
+    furi_thread_join(instance->thread);
+}
+
+bool subghz_spectrum_worker_is_running(SubGhzSpectrumWorker* instance) {
+    furi_assert(instance);
+    return subghz_spectrum_worker_should_run(instance);
+}

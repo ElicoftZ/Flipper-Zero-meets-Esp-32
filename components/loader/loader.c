@@ -8,6 +8,7 @@
 #include <dialogs/dialogs.h>
 #include <furi_hal_diag.h>
 #include <furi_hal_bt.h>
+#include <furi_hal_memory.h>
 #include <esp_heap_caps.h>
 #include <esp_system.h>
 
@@ -276,11 +277,176 @@ static LoaderStatus loader_start_internal_app(
     return LoaderStatusOk;
 }
 
+static const char* loader_find_external_application_by_name(const char* app_name) {
+    if(!app_name) return NULL;
+    const struct {
+        const FlipperExternalApplication* list;
+        const size_t count;
+    } lists[] = {
+        {FLIPPER_EXTERNAL_APPS, FLIPPER_EXTERNAL_APPS_COUNT},
+        {FLIPPER_INTERNAL_EXTERNAL_APPS, FLIPPER_INTERNAL_EXTERNAL_APPS_COUNT},
+        {FLIPPER_EXTSETTINGS_APPS, FLIPPER_EXTSETTINGS_APPS_COUNT},
+    };
+    for(size_t i = 0; i < COUNT_OF(lists); i++) {
+        for(size_t j = 0; j < lists[i].count; j++) {
+            const char* path = lists[i].list[j].path;
+            if(lists[i].list[j].name && strcmp(app_name, lists[i].list[j].name) == 0) {
+                return path;
+            }
+            /* Callers that launch by appid (lock shortcut, archive history)
+             * still get the unloaded FAP: /ext/apps/<appid>.fap. */
+            if(path) {
+                const char* base = strrchr(path, '/');
+                base = base ? base + 1 : path;
+                const size_t name_len = strlen(app_name);
+                if(name_len && strncmp(base, app_name, name_len) == 0 &&
+                   strcmp(base + name_len, ".fap") == 0) {
+                    return path;
+                }
+            }
+        }
+    }
+    return NULL;
+}
+
 static bool loader_is_external_fap_path(const char* name) {
     furi_check(name);
 
     const char* extension = strrchr(name, '.');
     return extension && (strcmp(extension, ".fap") == 0);
+}
+
+static const FlipperInternalApplication*
+    loader_find_internal_application_for_fap_path(const char* path) {
+    if(!path) return NULL;
+    FuriString* app_name = furi_string_alloc();
+    path_extract_filename_no_ext(path, app_name);
+    const FlipperInternalApplication* app =
+        loader_find_application_by_name(furi_string_get_cstr(app_name));
+    furi_string_free(app_name);
+    return app;
+}
+
+static const char* loader_fap_path_for_name(const char* name) {
+    if(loader_is_external_fap_path(name)) return name;
+    const char* path = loader_find_external_application_by_name(name);
+    if(path && loader_is_external_fap_path(path)) return path;
+    return NULL;
+}
+
+static LoaderStatus loader_start_external_fap(
+    Loader* loader,
+    const char* path,
+    const char* args,
+    FuriString* error_message) {
+    LoaderStatus status = LoaderStatusErrorInternal;
+    Storage* storage = furi_record_open(RECORD_STORAGE);
+    FlipperApplication* app = NULL;
+
+    do {
+        if(!furi_hal_psram_available()) {
+            status = LoaderStatusErrorInternal;
+            if(error_message) {
+                furi_string_set(
+                    error_message,
+                    "SD apps need PSRAM\non this board.");
+            }
+            FURI_LOG_E(TAG, "FAP %s refused: no PSRAM", path);
+            break;
+        }
+
+        app = flipper_application_alloc(storage, firmware_api_interface);
+        if(!app) {
+            if(error_message) {
+                furi_string_set(error_message, "Failed to allocate FAP loader");
+            }
+            FURI_LOG_E(TAG, "Failed to allocate FAP loader");
+            break;
+        }
+
+        FURI_LOG_I(TAG, "Loading FAP %s", path);
+        diag_flash_log(
+            "FAP load %s psram=%u/%u",
+            path,
+            (unsigned)furi_hal_psram_free(),
+            (unsigned)furi_hal_psram_largest());
+        FlipperApplicationPreloadStatus preload_status =
+            flipper_application_preload(app, path);
+        if(preload_status != FlipperApplicationPreloadStatusSuccess) {
+            if(error_message) {
+                furi_string_printf(
+                    error_message,
+                    "FAP preload failed:\n%s",
+                    flipper_application_preload_status_to_string(preload_status));
+            }
+            FURI_LOG_E(
+                TAG,
+                "Preload failed for %s: %s",
+                path,
+                flipper_application_preload_status_to_string(preload_status));
+            if(preload_status == FlipperApplicationPreloadStatusNotEnoughMemory) {
+                status = LoaderStatusErrorInternal;
+            }
+            break;
+        }
+
+        FlipperApplicationLoadStatus load_status =
+            flipper_application_map_to_memory(app);
+        if(load_status != FlipperApplicationLoadStatusSuccess) {
+            if(error_message) {
+                furi_string_printf(
+                    error_message,
+                    "FAP load failed:\n%s",
+                    flipper_application_load_status_to_string(load_status));
+            }
+            FURI_LOG_E(
+                TAG,
+                "Load failed for %s: %s",
+                path,
+                flipper_application_load_status_to_string(load_status));
+            break;
+        }
+
+        if(flipper_application_is_plugin(app)) {
+            if(error_message) {
+                furi_string_printf(error_message, "Plugin %s is not runnable", path);
+            }
+            break;
+        }
+
+        FuriThread* thread = flipper_application_alloc_thread(app, args);
+        if(!thread) {
+            if(error_message) {
+                furi_string_set(error_message, "Out of memory: FAP thread");
+            }
+            FURI_LOG_E(TAG, "Failed to allocate FAP thread for %s", path);
+            break;
+        }
+
+        FuriString* app_name = furi_string_alloc();
+        path_extract_filename_no_ext(path, app_name);
+        furi_thread_set_appid(thread, furi_string_get_cstr(app_name));
+        furi_string_free(app_name);
+
+        loader->app.fap = app;
+        loader->app.thread = thread;
+        loader->app.args = NULL;
+        furi_thread_set_state_context(thread, loader);
+        furi_thread_set_state_callback(thread, loader_thread_state_callback);
+        furi_thread_start(thread);
+        status = LoaderStatusOk;
+    } while(false);
+
+    if(status != LoaderStatusOk) {
+        if(app) {
+            flipper_application_free(app);
+        }
+        loader->app.fap = NULL;
+        loader->app.thread = NULL;
+    }
+
+    furi_record_close(RECORD_STORAGE);
+    return status;
 }
 
 static void loader_do_menu_show(Loader* loader) {
@@ -353,8 +519,43 @@ static LoaderMessageLoaderStatusResult loader_do_start_by_name(
 
         const FlipperInternalApplication* app =
             loader_find_application_by_name(name);
-        diag_flash_log("FIND name=%s app=%p", name, (const void*)app);
+        if(!app && loader_is_external_fap_path(name)) {
+            app = loader_find_internal_application_for_fap_path(name);
+        }
+        const char* fap_path = loader_fap_path_for_name(name);
+        bool fap_exists = false;
+        if(fap_path) {
+            Storage* storage = furi_record_open(RECORD_STORAGE);
+            fap_exists = storage_file_exists(storage, fap_path);
+            furi_record_close(RECORD_STORAGE);
+        }
+        diag_flash_log(
+            "FIND name=%s app=%p fap=%s exists=%d",
+            name,
+            (const void*)app,
+            fap_path ? fap_path : "-",
+            fap_exists ? 1 : 0);
         esp_rom_printf("[LDR] find_app('%s')=%p\r\n", name, (void*)app);
+
+        /* Prefer an unloaded FAP on the T-Embed when it is present and PSRAM
+         * can back its code/data. The built-in copy remains the fallback for
+         * the Cardputer, a missing FAP or a full PSRAM pool. */
+        if(fap_path && fap_exists) {
+            if(furi_hal_psram_available()) {
+                status.value =
+                    loader_start_external_fap(loader, fap_path, args, error_message);
+                diag_flash_log("FAP launch rc=%d", (int)status.value);
+                if(status.value == LoaderStatusOk) break;
+                FURI_LOG_W(
+                    TAG,
+                    "FAP launch failed for %s; falling back to built-in app",
+                    fap_path);
+            } else {
+                diag_flash_log("FAP %s needs PSRAM", fap_path);
+                FURI_LOG_I(TAG, "FAP %s needs PSRAM; using built-in app", fap_path);
+            }
+        }
+
         if(app) {
             esp_rom_printf("[LDR] found name='%s' appid='%s' stack=%u\r\n",
                 app->name, app->appid, (unsigned)app->stack_size);
@@ -364,23 +565,23 @@ static LoaderMessageLoaderStatusResult loader_do_start_by_name(
             break;
         }
 
-        if(loader_is_external_fap_path(name)) {
-            /* Launching a FAP from the SD card is refused by design.
-             *
-             * This board has no PSRAM, and the ELF loader has to map the app
-             * into executable internal RAM, which the firmware, radio stacks
-             * and GUI have already consumed: attempting it crashes the device.
-             * Every path-based launch (Archive, favourites, RPC, JS) reaches
-             * this point, so refusing here makes an SD launch impossible
-             * rather than merely discouraged. All apps shipped with this
-             * firmware are built in and start by name, never by path. */
+        if(fap_path) {
             status.value = LoaderStatusErrorInternal;
             if(error_message) {
-                furi_string_set(
-                    error_message,
-                    "SD apps are disabled:\nthere is no RAM to run\nthem on this firmware.");
+                if(!fap_exists) {
+                    furi_string_printf(error_message, "App file not found:\n%s", fap_path);
+                } else if(!furi_hal_psram_available()) {
+                    furi_string_set(
+                        error_message,
+                        "SD apps need PSRAM\non this board.");
+                }
             }
-            FURI_LOG_E(TAG, "Refused SD app launch: %s", name);
+            FURI_LOG_E(
+                TAG,
+                "Refused SD app launch: %s (exists=%d psram=%d)",
+                fap_path,
+                fap_exists ? 1 : 0,
+                furi_hal_psram_available() ? 1 : 0);
             break;
         }
 

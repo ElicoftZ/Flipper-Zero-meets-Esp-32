@@ -99,6 +99,16 @@ void furi_hal_infrared_async_rx_set_timeout_isr_callback(
  */
 bool furi_hal_infrared_is_busy(void);
 
+/** Check whether the board has any infrared hardware wired.
+ *
+ * Both the transmitter and the receiver are looked at: a board may expose only
+ * one of them, and the pin settings can disable both. Callers can use this to
+ * show a clear reason instead of driving an unconnected RMT channel.
+ *
+ * @return     true if an IR transmitter or receiver is available, false otherwise.
+ */
+bool furi_hal_infrared_is_available(void);
+
 /** Set callback providing new data.
  *
  * This function has to be called before furi_hal_infrared_async_tx_start().

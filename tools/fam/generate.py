@@ -253,12 +253,21 @@ def render_internal_entry(app: FlipperApplication, icon_expression: str) -> str:
     )
 
 
-def render_external_entry(app: FlipperApplication, icon_expression: str) -> str:
+def render_external_entry(
+    app: FlipperApplication,
+    icon_expression: str,
+    fap_apps: Iterable[str] = (),
+) -> str:
+    path = app.appid
+    if app.appid in fap_apps:
+        # The loader prefers this unloaded FAP when it exists and PSRAM is
+        # available; otherwise it falls back to the built-in app by appid.
+        path = f"/ext/apps/{app.appid}.fap"
     return (
         "    {"
         f'.name = "{app.name}", '
         f".icon = {icon_expression}, "
-        f'.path = "{app.appid}"'
+        f'.path = "{path}"'
         "}"
     )
 
@@ -275,7 +284,11 @@ def apps_of_type(apps: Iterable[FlipperApplication], app_type: FlipperAppType) -
     return sorted_unique_apps(app for app in apps if app.apptype == app_type)
 
 
-def generate_registry(buildset: AppBuildset, autorun_app: str) -> str:
+def generate_registry(
+    buildset: AppBuildset,
+    autorun_app: str,
+    fap_apps: Iterable[str] = (),
+) -> str:
     services = buildset.get_apps_of_type(FlipperAppType.SERVICE)
     startup_hooks = buildset.get_apps_of_type(FlipperAppType.STARTUP)
     internal_external_apps = buildset.get_apps_of_type(FlipperAppType.EXTERNAL)
@@ -378,7 +391,7 @@ def generate_registry(buildset: AppBuildset, autorun_app: str) -> str:
     ):
         contents.append(f"const FlipperExternalApplication {entry_name}[] = {{")
         contents.extend(
-            render_external_entry(app, resolved_icons[app.appid]) + "," for app in apps
+            render_external_entry(app, resolved_icons[app.appid], fap_apps) + "," for app in apps
         )
         contents.append("};")
         contents.append(f"const size_t {entry_name}_COUNT = COUNT_OF({entry_name});")
@@ -626,10 +639,11 @@ def main() -> int:
         extra_ext_appnames=list(config["EXTRA_EXT_APPS"]),
     )
 
+    fap_apps = set(config.get("FAP_APPS", []))
     registry_out = Path(args.registry_out)
     registry_out.parent.mkdir(parents=True, exist_ok=True)
     registry_out.write_text(
-        generate_registry(buildset, str(config.get("AUTORUN_APP", ""))),
+        generate_registry(buildset, str(config.get("AUTORUN_APP", "")), fap_apps),
         encoding="utf-8",
     )
 

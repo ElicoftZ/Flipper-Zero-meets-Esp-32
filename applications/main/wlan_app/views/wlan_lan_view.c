@@ -100,6 +100,25 @@ static uint16_t wlan_lan_view_compute_col2_x(Canvas* canvas, const WlanLanViewMo
     return 3 + max_w + 6; // 3 px linker Rand + max col1 + 6 px Spacer
 }
 
+// Draw a single-column device label clipped to the free width without heap
+// allocations (the SMB browser uses this for file/folder rows).
+static void wlan_lan_view_draw_fitted(
+    Canvas* canvas,
+    uint8_t x,
+    uint8_t y,
+    uint8_t max_w,
+    const char* label) {
+    if(max_w == 0 || !label || !label[0]) return;
+    char buf[WLAN_LAN_VIEW_LABEL_MAX];
+    strncpy(buf, label, sizeof(buf) - 1);
+    buf[sizeof(buf) - 1] = '\0';
+    size_t len = strlen(buf);
+    while(len > 0 && canvas_string_width(canvas, buf) > max_w) {
+        buf[--len] = '\0';
+    }
+    canvas_draw_str(canvas, x, y, buf);
+}
+
 static void wlan_lan_view_draw_callback(Canvas* canvas, void* _model) {
     WlanLanViewModel* model = _model;
     canvas_clear(canvas);
@@ -138,6 +157,21 @@ static void wlan_lan_view_draw_callback(Canvas* canvas, void* _model) {
 
         if(it->centered) {
             canvas_draw_str_aligned(canvas, 61, y + 9, AlignCenter, AlignBottom, it->label);
+        } else if(is_device && it->leading_icon) {
+            uint16_t iw = icon_get_width(it->leading_icon);
+            uint16_t ih = icon_get_height(it->leading_icon);
+            canvas_draw_icon(canvas, 2, y + (LINE_HEIGHT - ih) / 2, it->leading_icon);
+            uint8_t label_x = (uint8_t)(2 + iw + 3);
+            uint8_t right = 122;
+            if(it->value_icon) {
+                uint16_t vw = icon_get_width(it->value_icon);
+                right = (uint8_t)(122 - 2 - vw - 3);
+            } else if(it->value_label[0]) {
+                uint16_t vw = canvas_string_width(canvas, it->value_label);
+                right = (uint8_t)(122 - 2 - vw - 3);
+            }
+            uint8_t w = (right > label_x) ? (uint8_t)(right - label_x) : 0;
+            wlan_lan_view_draw_fitted(canvas, label_x, y + 9, w, it->label);
         } else if(is_device && it->col1_small) {
             canvas_set_font(canvas, FontBatteryPercent);
             canvas_draw_str(canvas, 3, y + 9, it->label);
@@ -386,6 +420,7 @@ static void wlan_lan_view_add_device_internal(
     const char* col2,
     const char* value_label,
     const Icon* value_icon,
+    const Icon* leading_icon,
     bool is_default,
     bool col1_small,
     uint16_t user_id) {
@@ -401,6 +436,7 @@ static void wlan_lan_view_add_device_internal(
     it->is_default = is_default;
     it->col1_small = col1_small;
     it->value_icon = value_icon;
+    it->leading_icon = leading_icon;
     strncpy(it->label, col1 ? col1 : "", sizeof(it->label) - 1);
     strncpy(it->label2, col2 ? col2 : "", sizeof(it->label2) - 1);
     if(!value_icon && value_label) {
@@ -418,7 +454,7 @@ void wlan_lan_view_add_device(
     bool is_default,
     uint16_t user_id) {
     wlan_lan_view_add_device_internal(
-        view, col1, col2, value_label, value_icon, is_default, false, user_id);
+        view, col1, col2, value_label, value_icon, NULL, is_default, false, user_id);
 }
 
 void wlan_lan_view_add_device_compact(
@@ -430,7 +466,20 @@ void wlan_lan_view_add_device_compact(
     bool is_default,
     uint16_t user_id) {
     wlan_lan_view_add_device_internal(
-        view, col1, col2, value_label, value_icon, is_default, true, user_id);
+        view, col1, col2, value_label, value_icon, NULL, is_default, true, user_id);
+}
+
+void wlan_lan_view_add_device_icon(
+    View* view,
+    const char* col1,
+    const char* col2,
+    const char* value_label,
+    const Icon* value_icon,
+    const Icon* leading_icon,
+    bool is_default,
+    uint16_t user_id) {
+    wlan_lan_view_add_device_internal(
+        view, col1, col2, value_label, value_icon, leading_icon, is_default, false, user_id);
 }
 
 void wlan_lan_view_add_separator(View* view) {

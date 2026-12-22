@@ -1,6 +1,7 @@
 #include "text_input.h"
 #include "../elements.h"
 #include <assets_icons.h>
+#include <boards/board.h>
 #include <furi.h>
 
 struct TextInput {
@@ -47,7 +48,7 @@ typedef struct {
 static const uint8_t keyboard_origin_x = 1;
 static const uint8_t keyboard_origin_y = 29;
 static const uint8_t keyboard_row_count = 3;
-static const uint8_t keyboard_count = 2;
+static const uint8_t keyboard_count = 3;
 
 #define ENTER_KEY           '\r'
 #define BACKSPACE_KEY       '\b'
@@ -146,6 +147,37 @@ static const TextInputKey symbol_keyboard_keys_row_3[] = {
     {'9', 120, 32},
 };
 
+static const TextInputKey symbol2_keyboard_keys_row_1[] = {
+    {'"', 1, 8},
+    {'/', 19, 8},
+    {'\\', 37, 8},
+    {'|', 55, 8},
+    {'0', 91, 8},
+    {'1', 100, 8},
+    {'2', 110, 8},
+    {'3', 120, 8},
+};
+
+static const TextInputKey symbol2_keyboard_keys_row_2[] = {
+    {'<', 1, 20},
+    {'>', 19, 20},
+    {':', 37, 20},
+    {BACKSPACE_KEY, 82, 12},
+    {'4', 100, 20},
+    {'5', 110, 20},
+    {'6', 120, 20},
+};
+
+static const TextInputKey symbol2_keyboard_keys_row_3[] = {
+    {SWITCH_KEYBOARD_KEY, 0, 23},
+    {'?', 19, 32},
+    {'*', 37, 32},
+    {ENTER_KEY, 74, 23},
+    {'7', 100, 32},
+    {'8', 110, 32},
+    {'9', 120, 32},
+};
+
 static const Keyboard letters_keyboard = {
     .rows = {keyboard_keys_row_1, keyboard_keys_row_2, keyboard_keys_row_3},
     .row_sizes =
@@ -167,9 +199,22 @@ static const Keyboard symbol_keyboard = {
     .keyboard_index = 1,
 };
 
+static const Keyboard symbol2_keyboard = {
+    .rows =
+        {symbol2_keyboard_keys_row_1,
+         symbol2_keyboard_keys_row_2,
+         symbol2_keyboard_keys_row_3},
+    .row_sizes =
+        {COUNT_OF(symbol2_keyboard_keys_row_1),
+         COUNT_OF(symbol2_keyboard_keys_row_2),
+         COUNT_OF(symbol2_keyboard_keys_row_3)},
+    .keyboard_index = 2,
+};
+
 static const Keyboard* keyboards[] = {
     &letters_keyboard,
     &symbol_keyboard,
+    &symbol2_keyboard,
 };
 
 static const Keyboard* get_keyboard(const TextInputModel* model) {
@@ -282,7 +327,7 @@ static void text_input_view_draw_callback(Canvas* canvas, void* _model) {
 
     canvas_set_font(canvas, FontKeyboard);
 
-    bool symbols_active = model->selected_keyboard == symbol_keyboard.keyboard_index;
+    bool symbols_active = model->selected_keyboard != letters_keyboard.keyboard_index;
     bool uppercase = (model->clear_default_text || text_length == 0) && !symbols_active;
     for(uint8_t row = 0; row < keyboard_row_count; row++) {
         const uint8_t column_count = get_row_size(model, row);
@@ -348,7 +393,11 @@ static void text_input_view_draw_callback(Canvas* canvas, void* _model) {
     }
 }
 
-static void text_input_handle_left(TextInput* text_input, TextInputModel* model) {
+/* The handlers are laid out for the T-Embed rotary encoder: Up/Down step
+ * along the keys (wrapping rows) and Left/Right change the row. A D-pad
+ * board (Cardputer) remaps its physical arrows to these keys in the input
+ * callback so Up/Down change row and Left/Right step along it, as before. */
+static void text_input_handle_up(TextInput* text_input, TextInputModel* model) {
     UNUSED(text_input);
     if(model->cursor_select) {
         model->clear_default_text = false;
@@ -363,7 +412,7 @@ static void text_input_handle_left(TextInput* text_input, TextInputModel* model)
     }
 }
 
-static void text_input_handle_right(TextInput* text_input, TextInputModel* model) {
+static void text_input_handle_down(TextInput* text_input, TextInputModel* model) {
     UNUSED(text_input);
     if(model->cursor_select) {
         model->clear_default_text = false;
@@ -376,7 +425,7 @@ static void text_input_handle_right(TextInput* text_input, TextInputModel* model
     }
 }
 
-static void text_input_handle_up(TextInput* text_input, TextInputModel* model) {
+static void text_input_handle_left(TextInput* text_input, TextInputModel* model) {
     UNUSED(text_input);
     if(model->cursor_select) {
         model->cursor_select = false;
@@ -389,7 +438,7 @@ static void text_input_handle_up(TextInput* text_input, TextInputModel* model) {
     }
 }
 
-static void text_input_handle_down(TextInput* text_input, TextInputModel* model) {
+static void text_input_handle_right(TextInput* text_input, TextInputModel* model) {
     UNUSED(text_input);
     if(model->cursor_select) {
         model->cursor_select = false;
@@ -431,7 +480,7 @@ static void text_input_handle_ok(TextInput* text_input, TextInputModel* model, I
                 text_length = 0;
             }
             if(text_length < (model->text_buffer_size - 1)) {
-                bool symbols_active = model->selected_keyboard == symbol_keyboard.keyboard_index;
+                bool symbols_active = model->selected_keyboard != letters_keyboard.keyboard_index;
                 if(!symbols_active && shift != (text_length == 0)) {
                     selected = char_to_uppercase(selected);
                 }
@@ -502,6 +551,25 @@ static bool text_input_view_input_callback(InputEvent* event, void* context) {
         view_commit_model(text_input->view, consumed);
         return consumed;
     }
+
+#if defined(BOARD_INPUT_DPAD) && BOARD_INPUT_DPAD
+    /* D-pad boards (Cardputer): Up/Down change row and Left/Right step along
+     * the keys. Rewrite them into the T-Embed handler layout so the physical
+     * arrow mappings stay unchanged. */
+    static const InputKey dpad_keys[InputKeyMAX] = {
+        [InputKeyUp] = InputKeyLeft,
+        [InputKeyDown] = InputKeyRight,
+        [InputKeyRight] = InputKeyDown,
+        [InputKeyLeft] = InputKeyUp,
+        [InputKeyOk] = InputKeyOk,
+        [InputKeyBack] = InputKeyBack,
+    };
+    InputEvent dpad_event = *event;
+    if(dpad_event.key < InputKeyMAX) {
+        dpad_event.key = dpad_keys[dpad_event.key];
+        event = &dpad_event;
+    }
+#endif
 
     if((!(event->type == InputTypePress) && !(event->type == InputTypeRelease)) &&
        model->validator_message_visible) {
@@ -602,6 +670,9 @@ TextInput* text_input_alloc(void) {
     TextInput* text_input = malloc(sizeof(TextInput));
     text_input->view = view_alloc();
     view_set_context(text_input->view, text_input);
+    /* Keep both encoder axes: Up/Down step along the keys and Left/Right
+     * change the row (OK+rotation on the T-Embed). */
+    view_set_input_mode(text_input->view, ViewInputModeRaw);
     view_allocate_model(text_input->view, ViewModelTypeLocking, sizeof(TextInputModel));
     view_set_draw_callback(text_input->view, text_input_view_draw_callback);
     view_set_input_callback(text_input->view, text_input_view_input_callback);

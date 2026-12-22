@@ -2,6 +2,7 @@
 #include "../wlan_hal.h"
 #include "../wlan_passwords.h"
 #include "../wlan_netcut.h"
+#include "../wifi.h"
 
 typedef enum {
     SsidConnectStateAskPassword = 0,
@@ -123,7 +124,18 @@ bool wlan_app_scene_ssid_connect_on_event(void* context, SceneManagerEvent event
             app->connected = true;
             app->target_selected = false;
             app->lan_scan_complete = false;
-            if(app->update_sd_flow) {
+            /* Persist the network as the last used one for the global WiFi
+             * service auto-reconnect and keep the switch/icon in sync. */
+            Wifi* wifi = furi_record_open(RECORD_WIFI);
+            wifi_mark_connected(wifi, app->target_ap.ssid);
+            furi_record_close(RECORD_WIFI);
+            if(app->webfs_flow) {
+                // Web-Filesystem auf der bestehenden STA-Verbindung starten.
+                app->webfs_flow = false;
+                scene_manager_set_scene_state(
+                    app->scene_manager, WlanAppSceneWebFsInfo, 0 /* STA */);
+                scene_manager_next_scene(app->scene_manager, WlanAppSceneWebFsInfo);
+            } else if(app->update_sd_flow) {
                 // Update-SD-Flow braucht keinen ARP-Scan → direkt zur
                 // Bestätigung/Download-Scene.
                 scene_manager_next_scene(app->scene_manager, WlanAppSceneUpdateSd);
@@ -135,8 +147,13 @@ bool wlan_app_scene_ssid_connect_on_event(void* context, SceneManagerEvent event
             }
             consumed = true;
         } else if(event.event == WlanAppCustomEventConnectFailed) {
-            // Bei Failed: gespeichertes Passwort verwerfen damit der User es erneut eingibt.
-            app->target_ap.has_password = false;
+            /* Only an authentication failure means the saved password is bad:
+             * clear it so the next attempt asks again. A timeout (AP busy or
+             * out of range) keeps the saved password for the next try. */
+            if(wlan_hal_last_fail_is_auth()) {
+                wlan_password_delete(app->target_ap.ssid);
+                app->target_ap.has_password = false;
+            }
             scene_manager_previous_scene(app->scene_manager);
             consumed = true;
         }

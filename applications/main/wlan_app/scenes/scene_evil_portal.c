@@ -2,6 +2,7 @@
 #include "../wlan_hal.h"
 #include "../wlan_evil_portal_html.h"
 #include "../wlan_evil_portal_bridge.h"
+#include "../wifi.h"
 
 #include <storage/storage.h>
 #include <furi_hal_rtc.h>
@@ -402,6 +403,14 @@ void wlan_app_scene_evil_portal_on_exit(void* context) {
     // bridge_stop's napt_disable runs.
     wlan_evil_portal_bridge_stop();
     wlan_hal_evil_portal_stop();
+    if(wlan_hal_is_user_enabled() && !wlan_hal_is_started()) {
+        /* The portal's SoftAP owned the radio while the global WiFi switch
+         * stayed on: hand it back so the WiFi service reconnects its saved
+         * network instead of leaving STA down inside the WiFi app. */
+        Wifi* wifi = furi_record_open(RECORD_WIFI);
+        wifi_enable(wifi);
+        furi_record_close(RECORD_WIFI);
+    }
     ep_drain_cred_queue(app);
     ep_close_cred_file();
     if(s_router_options) {

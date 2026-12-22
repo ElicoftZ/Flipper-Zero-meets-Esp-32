@@ -92,6 +92,10 @@
 #define BOARD_PIN_BUTTON_BOOT   0   /* BOOT/IO0 button (flash mode) */
 #define BOARD_PIN_BATTERY_ADC   10  /* Battery voltage divider */
 
+/* Physical arrow keys: Up/Down change row, Left/Right step along the
+ * on-screen keyboard (the T-Embed uses its 1-axis rotary encoder). */
+#define BOARD_INPUT_DPAD        1
+
 /* ---- Touch Controller — NOT PRESENT ---- */
 #define BOARD_PIN_TOUCH_SCL     UINT16_MAX
 #define BOARD_PIN_TOUCH_SDA     UINT16_MAX

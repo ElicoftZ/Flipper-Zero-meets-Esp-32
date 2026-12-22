@@ -21,6 +21,9 @@ void wlan_mitm_server_start(struct WlanCredSniff* cs);
 /** Stoppt den Server und löst alle Sockets auf. Idempotent. */
 void wlan_mitm_server_stop(void);
 
+/** True solange der Inject-HTTP-Server läuft (Port 80 belegt). */
+bool wlan_mitm_server_is_running(void);
+
 #ifdef __cplusplus
 }
 #endif

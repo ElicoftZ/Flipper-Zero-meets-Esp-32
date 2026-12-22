@@ -65,9 +65,10 @@ idf.py -B build_public -DFLIPPER_BOARD=m5stack_cardputer_adv ^
 The public profile omits the flash `crashlog` partition, records the panic in RTC
 noinit memory, exports the transient flash coredump to `/ext/coredump.bin`, and erases
 the flash coredump after a successful export. Do not use the public profile for test
-images. T-Embed uses `partitions_t_embed.csv` with the same `factory` + 500 KB
-`updater` (ota_0) contract, so its merged image also carries bootloader, partition
-table, ota_data, app and updater at `0x630000`.
+images. The default T-Embed tester build uses the dynamic Dual Boot layout
+(`partitions_multiboot_16mb.csv`); single-boot T-Embed release builds select
+`partitions_t_embed.csv` with `sdkconfig.defaults.public.lilygo_t_embed_cc1101`
+(see the T-Embed section below).
 
 The release publishes five assets:
 
@@ -96,6 +97,62 @@ python -m esptool --chip esp32s3 merge_bin ^
   0x630000 build_updater/firmware_updater.bin
 python tools/make_sdcard_zip.py Flipper-cardputer_adv-sdcard.zip
 ```
+
+### T-Embed CC1101 (16 MB): tester Dual Boot vs single-boot release
+
+The default `t_embed` tester build uses `partitions_multiboot_16mb.csv`: the
+protected `factory` app at `0x20000` (5 MB), the `updater` (ota_0) scratch at
+`0x520000` (4 MB), the dynamic installed-slot pool `0x920000..0xf20000` (64 KB
+aligned, ota_1..ota_15), `partbackup`/`partpending` at `0x12000`/`0x13000`,
+`coredump` at `0xf20000` and `spiffs` at `0xf40000`. The bootloader is built
+with `bootloader_components/multiboot_recovery`; its merged image carries the
+recovery bootloader at `0x0`, partition table at `0x8000`, app at `0x20000` and
+updater at `0x520000`.
+
+For a single-boot T-Embed **release**, append the public overlays plus
+`sdkconfig.defaults.public.lilygo_t_embed_cc1101` so the build uses
+`partitions_t_embed.csv` (`factory` at `0x10000` 6 MB, `updater` at `0x630000`
+500 KB) and does not compile the multiboot pool:
+
+```powershell
+idf.py -B build_t_embed_release -DFLIPPER_BOARD=lilygo_t_embed_cc1101 ^
+  "-DSDKCONFIG=sdkconfig.t_embed_release" ^
+  "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.lilygo_t_embed_cc1101;sdkconfig.defaults.public;sdkconfig.defaults.public.lilygo_t_embed_cc1101" build
+idf.py -B build_updater -C updater set-target esp32s3
+idf.py -B build_updater -C updater build
+python -m esptool --chip esp32s3 merge_bin ^
+  -o Flipper-t_embed-merged.bin ^
+  --flash_mode dio --flash_freq 80m --flash_size 16MB ^
+  0x0 build_t_embed_release/bootloader/bootloader.bin ^
+  0x8000 build_t_embed_release/partition_table/partition-table.bin ^
+  0x10000 build_t_embed_release/furi_esp32.bin ^
+  0x630000 build_updater/firmware_updater.bin
+```
+
+The default tester merged image is built by `./build.sh --board t_embed` or
+`python winbuild.py build --board t_embed` with the app at `0x20000` and the
+updater at `0x520000`. The flash script templates `tools/flash_linux.sh` and
+`tools/flash_windows.bat` accept `__FIRMWARE_OFFSET__` and `__UPDATER_OFFSET__`
+substitutions: use `0x20000` / `0x520000` for the T-Embed multiboot layout and
+`0x10000` / `0x630000` for Cardputer or single-boot T-Embed. The recovery
+bootloader is inside `bootloader.bin`; there is no separate recovery file.
+
+The release assets use the same names with `t_embed`:
+`Flipper-t_embed-bootloader.bin` (`0x0`, contains the recovery bootloader),
+`Flipper-t_embed-partition-table.bin` (`0x8000`),
+`Flipper-t_embed-app.bin` (`0x10000` for the single-boot release),
+`Flipper-t_embed-merged.bin` (`0x0`) and `Flipper-t_embed-sdcard.zip`.
+The multiboot tester assets differ only in the app offset (`0x20000`) and the
+merged image's updater offset (`0x520000`). Switching an existing T-Embed from
+the old single-boot layout to the multiboot layout needs a full merged flash at
+`0x0`, which clears the moved `otadata` region at `0x10000`; an app-only update
+does not.
+
+Single-boot T-Embed builds remain the release profile; the multiboot tester
+build is for bench use until the Dual Boot selector app is released. In both
+layouts the SD-card Firmware Update app still looks up the `ota_0` `updater`
+partition and validates images against the 5 MB factory slot; installed slots
+(`ota_1..`) are never mistaken for `factory` or `updater`.
 
 ## 4. Tag, push, and publish the GitHub release
 

@@ -31,6 +31,11 @@
 #define BOARD_PIN_ENCODER_B     5
 #define BOARD_PIN_ENCODER_BTN   0   /* Same as BOOT button */
 
+/* The T-Embed has one rotary axis: plain rotation emits Up/Down and
+ * OK+rotation emits Left/Right. Views that handle both axes themselves
+ * (text/byte input, archive, selection screens) read those events raw. */
+#define BOARD_INPUT_DPAD        0
+
 /* ---- LCD Pins (ST7789 via SPI2) ---- */
 #define BOARD_PIN_LCD_MOSI      9
 #define BOARD_PIN_LCD_SCLK      11

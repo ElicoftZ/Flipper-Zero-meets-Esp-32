@@ -135,21 +135,34 @@ paints the 240x135 ST7789 directly: it takes the panel through
 the app runs), paints each frame as 16-row RGB565 stripes in one DMA buffer
 (`lora_ui_draw()`) and pushes each stripe with `esp_lcd_panel_draw_bitmap()`
 under `furi_hal_spi_bus_lock()`. `lora_gfx.c` holds the 5x7 pixel font,
-boxes, bubbles and clipped text helpers; the green-accent palette lives in
+boxes, bubbles, range-ring circles and clipped text helpers; the green-accent palette lives in
 `lora_gfx.h`. Every screen has an 18 px header (title, battery shell +
 percentage from `furi_hal_power_get_pct()`, `+` while charging) and a 12 px
 key-hint footer.
 
-**Screens** (`lora_ui.c`). Menu: `Chat`, `Node info`, `Monitor`, `Settings`,
-`About`; the radio-starting rows show `No LoRa radio` if the SX1262 probe
+**Screens** (`lora_ui.c`). Menu: `Chat`, `Node info`, `Map`, `Monitor`,
+`Settings`, `About` in 17 px rows (16 px bubble) so all six fit above the
+footer; the radio-starting rows show `No LoRa radio` if the SX1262 probe
 fails. Chat: frequency/channel strip, own bubbles in the accent colour with
 `ack` / `nak N` once answered, and received bubbles with sender name, hops
 (`hop_start - hop_limit`), RSSI/SNR and word-wrapped text; Up/Down scroll back
-through the log, Enter or any typed letter opens the text field. Node info:
-own NodeInfo card (long name, short name, node id, TX count) and the
-heard-nodes list with name, hops, RSSI/SNR and age
-(`lora_app_peer_snapshot()`); OK sends now, and NodeInfo is broadcast every
-30 s (`LORA_BEACON_MS`) while the radio is up. Monitor: radio state, big
+through the log, Enter or any typed letter opens the text field. The menu's
+Chat row opens the broadcast channel; pressing OK on a heard node in Node
+info opens a direct conversation on the same Chat screen with the header
+`DM -> <short name>` and Back returning to Node info. Node info: own NodeInfo
+card (long name, short name, node id, TX count) and the heard-nodes list with
+name, hops, RSSI/SNR and age (`lora_app_peer_snapshot()`); Up/Down selects a
+node, OK opens its DM (or sends NodeInfo when none are heard), a sender with
+an unread DM is marked `*`, and NodeInfo is broadcast every 30 s
+(`LORA_BEACON_MS`) while the radio is up. Map: opens `furi_hal_gps` and
+releases it on Back or app exit; plots the six newest peers with a position
+from `lora_app_peer_snapshot()` north-up around our own fix, with 250 m / 1 km
+/ 4 km range rings, an accent own triangle at the centre and 4x4 node dots
+(clamped to the 4 km ring beyond range); Up/Down selects a positioned node
+and shows its short name and distance (`K7ABC 340 m`) in a card above the
+footer, OK starts the radio and opens its DM chat, Back returns to the menu;
+shows `No GPS fix`, `No positioned nodes`, `no GPS unit` or `receiver silent`
+(GPS bring-up reason) when there is nothing to plot. Monitor: radio state, big
 RSSI/SNR, signal bar, RX/TX/RLY/FRN/CRC/FAIL counters and the last packet
 port/length. Settings: node name, short name, region, channel, mesh relay and
 Phone BLE (toggles the Meshtastic Phone API transport on and off while the app
@@ -175,7 +188,12 @@ Data protobuf with the default LongFast PSK (`AQ==`, `lora_proto.c`). Decodes
 text messages (`TEXT_MESSAGE_APP`, portnum 1), NodeInfo (`NODEINFO_APP`, 4),
 Position (`POSITION_APP`, 3, lat/lon) and Routing (`ROUTING_APP`, 5), and
 sends our own text and NodeInfo broadcasts with node id, long/short names
-and hardware model (112 on Cardputer ADV, 42 otherwise). The node database
+and hardware model (112 on Cardputer ADV, 42 otherwise). Each log entry
+carries a conversation key (`dst`, `LORA_MT_BROADCAST` for the channel):
+incoming texts addressed to us are filed under the sender, outgoing DMs call
+`lora_radio_send_text_to()` with the destination node id and keep their packet
+id for ACK/routing-error matching, and `lora_app_log_snapshot()` filters by
+the open conversation. The node database
 keeps every heard node's id, long/short names, last heard, hops, RSSI/SNR and
 position (`lora_app_remember_node()`, capped by `LORA_PEER_COUNT`). Mesh relay
 is a setting: heard frames addressed to others are rebroadcast with
@@ -189,8 +207,11 @@ routing error (NodeInfo requests get our NodeInfo instead); an undecodable
 errors and implicit ACKs (hearing a neighbour rebroadcast one of our frames)
 match our pending send ids and mark the own chat bubble `ack` / `nak N`.
 NodeInfo is broadcast on radio start and every 30 s while the radio is up.
-Leaving Chat/Node info/Monitor stops the radio, so settings changes apply on
-the next radio start.
+Leaving the broadcast Chat, Node info or Monitor for the menu stops the radio,
+so settings changes apply on the next radio start; Back from a Node info DM
+returns to Node info with the radio still up, while a DM opened from Map
+returns to the menu and stops the radio. Map releases the GPS receiver on Back
+or app exit.
 
 **Phone BLE** (`lora_ble.c`, `lora_ble.h`). With Phone BLE on, Meshtasic
 brings up the NimBLE host through `furi_ble_stack_start()` and advertises the
@@ -216,9 +237,10 @@ Phone BLE is switched off. The setting is persisted as `ble` and starts BLE at
 app open only when on.
 
 **Limits.** One SX1262 owner: `lora_radio_start()` fails when the probe does
-not answer, and the app reports `No LoRa radio` instead of pretending. Chat is
-broadcast-only and the PacketHeader is unencrypted (the Data payload is
-AES-CTR). The colour UI assumes the 240x135 ST7789 panel; the rest of the
+not answer, and the app reports `No LoRa radio` instead of pretending. Chat
+covers broadcast channels and direct messages, and the PacketHeader is
+unencrypted (the Data payload is AES-CTR). The colour UI assumes the 240x135
+ST7789 panel; the rest of the
 firmware keeps its Flipper 1-bit canvas and orange theme.
 
 **RAM gate.** Before opening, Meshtasic stops WiFi and suspends the BLE stack
@@ -232,6 +254,9 @@ drained (`LORA_RADIO_MIN_FREE_INTERNAL` / `LORA_RADIO_MIN_LARGEST_INTERNAL`).
 Message, peer and input tables are fixed-size (`LORA_LOG_COUNT`,
 `LORA_PEER_COUNT`, `LORA_INPUT_MAX`); the whole app is heap-allocated at
 open and freed on exit (radio, tables, UI, queue), with no static buffers.
+The Map screen reuses the fixed six-peer snapshot and adds only receiver/fix
+scalars, recomputing each position per stripe with no new buffer, and releases
+the GPS receiver on leave or exit.
 The Phone BLE transport checks its own gate before starting (`48 KB` free / `12 KB`
 largest internal, `LORA_BLE_MIN_FREE_INTERNAL` / `LORA_BLE_MIN_LARGEST_INTERNAL`)
 and shows a `Phone BLE` notice when Bluetooth RAM was released for Wi-Fi, the
@@ -512,3 +537,183 @@ the console instead of breaking the firmware build.
 | Grove GPS unit owns GPIO1/GPIO2 while it runs | IR RX (GPIO1) and the Grove I2C bus (NFC cap) are unavailable until `furi_hal_gps_deinit()` parks the pins | board header `:166-174`, `furi_hal_gps.c:314-321`, `furi_hal_infrared.c:37-42` |
 | Cap LoRa GNSS and Grove GPS share one UART | they cannot run together: the SX1262 probe decides, the Grove port is only the fallback | board header `:158-179`, `furi_hal_gps.c:290-312` |
 | No PSRAM | no SD `.fap` execution, BLE and Wi-Fi cannot coexist, spam keeps the BLE stack up between attacks | `docs/AI_HANDOFF.md:82-98`, `ble_spam_hal.c:38-45` |
+
+---
+
+## 12. Streaming (local media player)
+
+**Path:** `Main menu → Streaming` — `applications/main/streaming/application.fam`
+(appid `streaming`, entry `streaming_app`, glyph `I_Streaming_14`). Replaces the
+separate MP3 Player.
+
+**Browse and queue** (`streaming_storage.c`). The browser lists folders plus
+`.mp3` and `.mp4` files on the SD card from `/ext` (folders first, then names),
+Up/Down selects, OK opens a folder or starts a file, Back goes up a folder and
+exits at `/ext`. Starting a file builds a queue from every `.mp3`/`.mp4` in that
+folder; long OK from the player opens `Playlist` (Up/Down selects, OK plays,
+Back returns to the player), and long Left/Right move to the previous/next
+queue item. The queue auto-advances when a track ends.
+
+**Local playback** (`streaming_app.c`, `streaming_audio.c`, `streaming_video.c`).
+Music and MP4s play through the board speaker path (`furi_hal_speaker_pcm_*`):
+I2S on every board, with the ES8311 codec configured on the Cardputer-ADV, and
+I2S on the T-Embed. MP3 frames are decoded by the libhelix decoder reused from
+the old MP3 Player (`lib/helix`) from bounded 8 KB SD reads (4 KB refills). An
+`.mp4` is parsed by `streaming_mp4.c` (moov/trak/mdia/stbl sample tables read on
+demand through a 256-byte cache; no whole-file or per-sample index allocation):
+its H.264 Baseline/CAVLC video is decoded by TinyH264
+(`lib/tinyh264`, GPL-3.0) into the 128x50 monochrome video area of the Flipper
+canvas with a progress bar and time/status strip below, and its MP3 audio track
+plays through the same speaker path. MP4 audio that is MP3 (an `mp3 `/`.mp3`
+sample entry or an `mp4a` esds OTI 0x6B/0x69) plays with the video; an AAC audio
+track plays the video silently with `AAC audio: video is silent`, and an
+unsupported video codec (not H.264) reports `Video is not H.264`. Keys: OK
+play/pause, Up/Down volume, Left/Right seek ±5 s, long Left/Right
+previous/next, long OK playlist, Back returns to the browser, long Back exits.
+
+**Network playback (cast)** (`stream_cast.c`, `streaming_cast_ui.c`,
+`airplay_*.c`, `cast_client.c`, `dlna_*.c`). Long OK on a file in the browser
+opens the cast flow for that `.mp3`/`.mp4`: it uses the global WiFi switch
+(refusing with `WiFi is off` when the switch is off, or `WiFi failed to start`
+when the heap is short, reclaiming the browser queue /
+entry table once if needed), lists nearby networks (`WiFi (n)`; `*` marks a
+saved password), asks for a password on the on-screen keyboard (or reads the
+saved one; the Cardputer keyboard types directly), and after a 10 s connect
+window lists the discovered AirPlay speakers (audio only), Google Cast and DLNA
+renderers under `Devices (n)`. The list shows `No devices` or
+`Discovery timed out` on an empty/failed sweep and `Encrypted PCM audio is not
+supported`, `AirPlay 2 device is not supported`, `WiFi is off`, `Cast connection
+failed`/`lost`, `Cast rejected` or `DLNA rejected` on a refused or dropped
+stream. In `Cast` the player shows the title,
+device, elapsed/total, progress bar and `Playing`/`Paused`/`Connecting...`;
+OK toggles play/pause, Left or Back stops the cast, closes the sockets/HTTP
+server and frees the cast tasks (the WiFi service keeps a sticky connection,
+otherwise the radio is stopped; the same teardown runs on app exit). AirPlay decodes the MP3 through libhelix and streams
+unencrypted PCM over RAOP; Cast (CASTV2 over TLS on port 8009) and DLNA
+(AVTransport SOAP) pull the file from the SD card over the bounded HTTP range
+server (`DLNA_HTTP_PORT` 8973, 206 ranges, 8 KB chunks on Cardputer / 32 KB on
+PSRAM boards). Discovery uses bounded buffers (16 devices, 24 SSDP locations,
+8 KB description, 12 KB scan task) and the RAOP/HTTP/Cast tasks are freed on
+stop; the cast engine releases the WiFi worker on exit.
+
+**Limits and memory.** The app refuses to open with `Streaming Unavailable` /
+`Not enough free RAM or PSRAM…` when internal heap is below 44 KB free or 12 KB
+largest (`STREAMING_APP_MIN_FREE_INTERNAL` / `STREAMING_APP_MIN_LARGEST_INTERNAL`).
+Starting a track checks 40 KB free / 8 KB largest (`STREAMING_PLAY_MIN_*`) and
+shows `Not enough free RAM to play`; video additionally checks PSRAM/free heap
+for two YUV420 frames, the macroblock table, the decoder's 16 KB NAL scratch and
+a 16 KB NAL buffer (`streaming_video_have_ram()`), showing
+`Not enough RAM for video` instead of failing (MP3 audio on the same MP4 still
+plays). All decoder state, read/PCM buffers, video frames, the MP4 metadata and
+the speaker PCM ring are allocated on start and freed on stop/exit; the app
+allocates its browser/queue tables once at open and frees them on exit. No
+static decoder buffers are added to the firmware image. H.264 must be Baseline
+profile with CAVLC and no B-frames (TinyH264's scope); unsupported features
+report `Video format unsupported`.
+
+---
+
+## 13. Wi-Fi app → Android TV Remote (v2)
+
+**Path:** `Main menu → WiFi → Attack (LAN scan) → Attack Network → Android TV`
+— `applications/main/wlan_app/scenes/scene_androidtv_scan.c`, network-actions
+row in `scene_network_actions.c`. Ported from Sor3nt v2.0.0 (GPL-3.0), see
+CREDITS.
+
+**What it does.** TCP-probes port 6466 on the already-scanned LAN devices and
+lists the Android/Google TVs that answer (device name, IP fallback). OK opens
+the remote session; if the TV does not know our certificate yet it routes to
+the Polo pairing screen on port 6467, the TV shows a 6-hex-char PIN, the user
+enters it, and the one-time RSA-2048 client certificate is saved to
+`/ext/wifi/androidtv/cert.pem` + `key.pem` so later sessions connect without
+pairing again. The remote screen is a 128x64 button grid: power, home, back,
+previous / play-pause / next, D-pad with OK, volume up / mute / down. Up/Down
+(and Left/Right) cycle the buttons, OK sends the key.
+
+**Limits and memory.** Scanning probes at most 16 hosts in batches of 4
+(Cardputer, `LWIP_MAX_SOCKETS=8`) or 8 (T-Embed, 16 sockets) with a 2 s
+timeout per batch, closing every socket before the task ends. The result
+table is allocated only while the scan scene is open; the worker task
+(12 KB internal stack on the no-PSRAM Cardputer, 20 KB on T-Embed) and its
+mbedTLS buffers live only while the Android TV feature is in use and are freed
+when backing out to Network Actions or exiting the WiFi app. On-screen reasons:
+`WiFi is off` (no STA link), `No LAN devices` / `No Android TVs`, `Out of
+memory`, and the pairing/remote failure text (`TV unreachable`,
+`TLS handshake failed`, `Wrong PIN`, `TV rejected pairing`, `Connection lost`).
+Back cancels a pending pair / tears down the remote socket before leaving;
+the WiFi app's exit stops WiFi only when the global WiFi switch is off; with
+the switch on the WiFi service keeps the connection across apps.
+
+---
+
+## 14. Global WiFi switch and status icon
+
+**Where.** The Control Centre (desktop lock menu) has a `WiFi` toggle tile in
+both the Momentum 4x2 grid and the OFW-style list, next to the `Bluetooth`
+toggle (`applications/services/desktop/views/desktop_view_lock_menu.c`,
+`desktop_scene_lock_menu.c`, `desktop_settings.c/.h`). The custom Control
+Centre editor (`Settings -> Desktop -> Control Centre`) can move the WiFi tile
+and offers its `WiFi` choice; DesktopSettings v22 migrates a v21 layout and
+adds WiFi to its first free tile. The default grid is qFlipper, USB-Storage,
+Bluetooth, WiFi, Web-Filesystem, Mesh Clients, Lock and Status LED.
+
+**State** (`components/wifi`): a global `wifi` service (appid `wifi`,
+`wifi_srv`, order 46) owns the switch and persists it in NVS namespace `wifi`
+(`enabled`, `last_ssid`, `last_open`). Enabling WiFi switches the BLE stack off
+(the shared radio), brings the STA up, stores the setting and auto-reconnects
+the last network (password from `/ext/wifi/<ssid>.txt`, or open); a successful
+connect or `wifi_mark_connected` saves that network for the next boot. A drop
+reconnects through the STA auto-reconnect, and an authentication failure
+clears the saved password after a ~3 s grace period so the next attempt asks
+again. Disabling stops/deinits WiFi, releases the worker and restores
+Bluetooth. The WiFi HAL (`wlan_hal.c`) refuses to start while the global
+switch is off, so WiFi stays off across apps. The brightness and volume
+sliders stay fixed on the right of the Control Centre; the tile grid uses four
+columns and two rows (8 tile slots, `CC_SLOT_COUNT` 10).
+
+**Status icon.** The service draws an always-visible 8 px WiFi icon in the
+left status bar (`GuiLayerStatusBarLeft`): full fan when connected, inner arc
++ dot while connecting/on, and a small cross when the switch is off. Toggling
+Bluetooth on while WiFi is on disables WiFi first (mutual exclusion).
+
+**Tools.** WLAN (and its WebFS / SMB / Android TV / AirSnitch screens), Streaming casts,
+Dual Boot online and Firmware Update all read the global switch: when it is
+off they keep the radio off and show `WiFi is off` (`Turn WiFi on in the
+Control Centre` in the WLAN app dialog) instead of failing silently; when it
+is on they reuse the service connection, mark a new network on success, clear
+only a bad saved password on auth failure and never stop the WiFi connection
+on exit. The boot-time NTP task yields to the WiFi service while the switch is
+on, and the background Firmware Update check uses that connection without
+bringing the radio up on its own.
+
+---
+
+## 15. Wi-Fi app → AirSnitch reachability test (v2)
+
+**Path:** `Main menu → WiFi → Attack (LAN scan) → Attack Network → AirSnitch`
+— `applications/main/wlan_app/scenes/scene_airsnitch.c`,
+`wlan_airsnitch.c/.h`, network-actions row in `scene_network_actions.c`.
+Ported from Sor3nt v2.0.0 (GPL-3.0), see CREDITS.
+
+**What it does.** A client-isolation/reachability test from the current STA.
+The L2 ARP sweep (`wlan_netscan`) discovers clients on the current AP; the
+L3 gateway-bounce worker probes common foreign /24 subnets (192.168.0/1/2/
+178/179, 10.0.0/1, 172.16.0) through the default gateway on ports 80, 443,
+445 and 22. An open or refused/reset TCP connect counts as reachable. The
+result list has col1 = IP, col2 = hostname (`?` for foreign hosts) and the
+result right-aligned: `reachable` for a client on the current AP, `routed`
+for a host reached through the gateway. `Rerun test` at the top restarts the
+probe; the error/empty notice screens offer `Retry`. Back returns to Network
+Actions and stops the worker.
+
+**Limits and memory.** The client table is bounded to 32 peers
+(`WLAN_AIRSNITCH_MAX_RESULTS`; the LAN scan holds 32 hosts). Each probe batch
+uses 4 parallel sockets on the no-PSRAM Cardputer (`LWIP_MAX_SOCKETS=8`) or 8
+on the T-Embed (16), with a 300 ms connect window, and every socket is closed
+before returning. The sweep scratch (~3.6 KB) is allocated only while the
+6 KB worker runs and freed when it ends; the probe refuses with
+`Not enough RAM` when internal heap is below 14 KB free / 8 KB largest. Other
+on-screen reasons: `WiFi is off` (no STA link), `No clients answer` (nothing
+responded) and `Probe start failed`. Back/scene exit/app exit stop the test,
+close its sockets and free its buffers; with the global WiFi switch off the
+radio is released on exit, with it on the WiFi service keeps the connection.

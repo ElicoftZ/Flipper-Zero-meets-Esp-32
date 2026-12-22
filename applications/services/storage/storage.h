@@ -266,7 +266,7 @@ bool storage_dir_exists(Storage* storage, const char* path);
 /******************* Common Functions *******************/
 
 /**
- * @brief Get the last access time in UNIX format.
+ * @brief Get the last modification time in UNIX format.
  *
  * @param storage pointer to a storage API instance.
  * @param path pointer to a zero-terminated string containing the path of the item in question.

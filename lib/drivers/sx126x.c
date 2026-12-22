@@ -352,7 +352,7 @@ bool sx126x_reset(Sx126x* dev) {
     return true;
 }
 
-static uint8_t sx126x_pick_tcxo(Sx126x* dev) {
+static bool sx126x_pick_tcxo(Sx126x* dev) {
     /* XOSC_START_ERR says the crystal never started: that is exactly what a
      * module with an unpowered TCXO looks like. Try the common rail voltages,
      * then fall back to the crystal/internal oscillator (candidate 0x00 means

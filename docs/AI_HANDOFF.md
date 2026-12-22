@@ -113,7 +113,7 @@ reversible, so the RAM is borrowed per session. The one-way
 latches BLE off until reboot, so it must never be taken speculatively.
 
 Latency work already landed (`components/btshim/btshim.c`,
-`applications/main/wlan_app/wlan_hal.c`):
+`components/wifi/wlan_hal.c`):
 
 - Blind `furi_delay_ms(50/20/20/100)` settle sleeps replaced by bounded status
   polling (`bt_radio_teardown`, `bt_wait_radio_idle`). The teardown cap is a
@@ -128,6 +128,13 @@ Latency work already landed (`components/btshim/btshim.c`,
   `s_bt_was_on`.
 - Heap gates before any bring-up are mandatory: an OOM inside IDF aborts the
   device. Refusals are always on screen, never silent.
+
+The global WiFi switch (`components/wifi/wifi_service.c`, NVS namespace
+`wifi`) now owns the radio across apps: enabled keeps WiFi up (BLE off),
+auto-reconnects `last_ssid` and restores BT on disable; disabled makes
+`wlan_hal_start()` refuse so WiFi stays off. Tools must not stop/deinit WiFi
+while the switch is on, and show `WiFi is off` when it is off. A WiFi-dependent
+app's session teardown only applies when the switch is off.
 
 ## Bluetooth host: NimBLE
 
@@ -174,35 +181,27 @@ redirect. Four independent things were breaking that:
    already used and a failed registration silently degrades a probe to the
    catch-all HTML.
 
-## Hotspot Arcade (hidden from the menu)
+## Hotspot Arcade (T-Embed only)
 
-Port of `tarikbc/hotspot-arcade`: WiFi AP + captive portal + 20 browser games,
-phone as controller. Embedded gzip bundle, hand-rolled HTTP and RFC 6455
-WebSocket (no Arduino/AsyncWebServer here).
+Port of `tarikbc/hotspot-arcade`, moved to the T-Embed port from
+`ElicoftZ/Momuntum_Flipper_For_T_Embed`:
 
-Why it did not run, in the order the fixes landed:
-
-- The engine reserved `sizeof(Engine)` + 40 KB at startup and the 8 pack arrays
-  were compiled in (29,896 B struct), so a session demanded ~70 KB free *before*
-  `esp_wifi_init` — hence `no heap: wifi`. Packs are now heap arrays loaded lazily
-  per selected game; `sizeof(Engine)` is 4,256 B and the gate needs 19,616 B.
-- Init order was backwards: the engine allocated first, fragmenting the heap
-  before WiFi needed a large contiguous block. WiFi comes up **first** now.
-- `send_all()` treated `EAGAIN` on a non-blocking socket as fatal, truncating the
-  63 KB bundle mid-download so no phone could load the page.
-- WebSocket frames capped at 512 B dropped 6+ player lobbies; now 2048 B with
-  RFC 6455 fragmentation.
-- No server-side ping while an idle reaper ejected players after 20 s — browsers
-  never ping. Server pings every 5 s.
-- Frames were written from both the net task and the GUI thread with no lock;
-  now serialised by a FreeRTOS TX mutex.
-
-The dashboard shows `h:<free>/<largest>` so a refusal is diagnosable on-device.
-
-**Known gap** vs the embedded reference port (`esp32/hotspot-arcade-fw/*.ino`
-upstream): upstream identifies a phone by **MAC** (DHCP lease then ARP) so a
-reconnect reclaims the same player. This port has no peer identity, so a phone
-that sleeps and reconnects becomes a ghost player.
+- `components/hotspot_arcade_runtime` and `components/hotspot_arcade_service`
+  are built only for `lilygo_t_embed_cc1101` and linked into that firmware.
+  They own the SoftAP, wildcard DNS/captive portal, HTTP/WebSocket server, game
+  engine and clients.
+- `applications_user/hotspot_arcade` is the thin host UI, listed in
+  `fam_config.py` for the T-Embed profile only. It polls copied snapshots and
+  console text every 500 ms, starts/stops the service synchronously, and exposes
+  session control, all 40 games, roster/scores, SSID and settings.
+- The phone bundle is served from `/ext/apps_assets/hotspot_arcade/web/index.html.gz`
+  with packs in `/ext/apps_assets/hotspot_arcade/packs` and user packs in
+  `/ext/apps_data/hotspot_arcade/packs`. The tracked mirror for the SD pack is
+  `sd_card_build/apps_assets/hotspot_arcade/`, packaged by
+  `tools/make_sdcard_zip.py`.
+- The old in-process Cardputer-ADV port (`applications/main/hotspot_arcade` and
+  its `ha_engine`/`ha_net`/`ha_bundle`) is removed; no Hotspot Arcade is built
+  on Cardputer profiles.
 
 ## Momentum
 
@@ -374,8 +373,9 @@ hit-rate. Do not add transmit paths to it.
    frequency, and only the Sub session writes `_sg.csv`.
 3. Highest NimBLE runtime risks to watch: spam's per-packet `ble_hs_id_set_rnd`
    rotation while advertising; chameleon's CCCD discovery range.
-4. Hotspot Arcade: reconnect dedupe by MAC, then re-test that it opens reliably;
-   unhide it from the menu only once it does.
+4. Hotspot Arcade on T-Embed: verify on hardware that the menu entry opens the
+   service, serves the phone bundle from `/ext/apps_assets/hotspot_arcade/web/`,
+   and stops cleanly back to BLE.
 5. Wardriving BLE mode now lives behind the `wardriving_radio_ble.c` module.
    It cannot run while WiFi is up; All mode falls back to BLE only when WiFi
    cannot start. Wigle BT rows still go to the WiFi CSV (`...,BT`) rather than

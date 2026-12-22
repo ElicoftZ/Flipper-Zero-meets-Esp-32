@@ -1203,7 +1203,12 @@ bool lora_ble_start(LoraApp* app) {
 
     ble->active = true;
     s_ble = ble;
+    /* app->ble is published under the app lock: the radio worker reads it
+     * for lora_ble_rx_packet()/lora_ble_node_info() and can otherwise race
+     * lora_ble_stop() freeing this object. */
+    furi_mutex_acquire(app->lock, FuriWaitForever);
     app->ble = ble;
+    furi_mutex_release(app->lock);
 
     /* Make sure a previous BLE borrower left the controller idle before
      * nimble_port_init() claims it (initialising an already-inited controller
@@ -1213,9 +1218,11 @@ bool lora_ble_start(LoraApp* app) {
 
     if(!furi_ble_stack_start(&lora_ble_stack_hooks, ble)) {
         ESP_LOGE(TAG, "stack start failed");
-        furi_ble_stack_stop();
-        s_ble = NULL;
+        furi_mutex_acquire(app->lock, FuriWaitForever);
         app->ble = NULL;
+        furi_mutex_release(app->lock);
+        furi_ble_stack_stop();
+        if(s_ble == ble) s_ble = NULL;
         furi_mutex_free(ble->lock);
         free(ble);
         lora_app_notice(
@@ -1229,15 +1236,23 @@ bool lora_ble_start(LoraApp* app) {
 
 void lora_ble_stop(LoraApp* app) {
     if(!app) return;
+
+    /* Detach under the app lock: the radio worker holds the same lock while
+     * it uses app->ble in lora_ble_rx_packet()/lora_ble_node_info(), so once
+     * this clears the pointer no worker can still be inside the transport. */
+    furi_mutex_acquire(app->lock, FuriWaitForever);
     LoraBle* ble = app->ble;
+    if(ble) {
+        ble->active = false;
+        ble->connected = false;
+        app->ble = NULL;
+    }
+    furi_mutex_release(app->lock);
+
     if(!ble) {
         if(s_ble && s_ble->app == app) s_ble = NULL;
         return;
     }
-
-    ble->active = false;
-    ble->connected = false;
-    app->ble = NULL;
 
     /* Stop the host task and controller before freeing the transport; s_ble
      * stays valid until the host task has finished. */
@@ -1253,8 +1268,16 @@ bool lora_ble_is_active(LoraApp* app) {
 }
 
 void lora_ble_rx_packet(LoraApp* app, const LoraPacket* packet, int16_t rssi, int8_t snr) {
-    LoraBle* ble = app ? app->ble : NULL;
-    if(!ble || !ble->active || !ble->connected || !packet) return;
+    if(!app || !packet) return;
+
+    /* Runs on the radio worker: app->lock keeps the transport alive across
+     * the build and push while lora_ble_stop() detaches and frees it. */
+    furi_mutex_acquire(app->lock, FuriWaitForever);
+    LoraBle* ble = app->ble;
+    if(!ble || !ble->active || !ble->connected) {
+        furi_mutex_release(app->lock);
+        return;
+    }
 
     switch(packet->portnum) {
     case LORA_MT_PORT_TEXT:
@@ -1263,11 +1286,12 @@ void lora_ble_rx_packet(LoraApp* app, const LoraPacket* packet, int16_t rssi, in
     case LORA_MT_PORT_ROUTING:
         break;
     default:
+        furi_mutex_release(app->lock);
         return;
     }
 
     size_t pos = 0;
-    if(!lora_ble_write_mesh_packet(
+    if(lora_ble_write_mesh_packet(
            ble->tx,
            sizeof(ble->tx),
            &pos,
@@ -1284,9 +1308,9 @@ void lora_ble_rx_packet(LoraApp* app, const LoraPacket* packet, int16_t rssi, in
            packet->hop_start,
            rssi,
            snr)) {
-        return;
+        lora_ble_queue_push(ble, ble->tx, pos);
     }
-    lora_ble_queue_push(ble, ble->tx, pos);
+    furi_mutex_release(app->lock);
 }
 
 void lora_ble_node_info(
@@ -1297,11 +1321,17 @@ void lora_ble_node_info(
     uint8_t hw_model,
     uint8_t hops,
     int8_t snr) {
-    LoraBle* ble = app ? app->ble : NULL;
-    if(!ble || !ble->active || !ble->connected) return;
+    if(!app) return;
+
+    furi_mutex_acquire(app->lock, FuriWaitForever);
+    LoraBle* ble = app->ble;
+    if(!ble || !ble->active || !ble->connected) {
+        furi_mutex_release(app->lock);
+        return;
+    }
 
     size_t pos = 0;
-    if(!lora_ble_write_node_info(
+    if(lora_ble_write_node_info(
            ble->tx,
            sizeof(ble->tx),
            &pos,
@@ -1313,9 +1343,9 @@ void lora_ble_node_info(
            true,
            snr,
            hops)) {
-        return;
+        lora_ble_queue_push(ble, ble->tx, pos);
     }
-    lora_ble_queue_push(ble, ble->tx, pos);
+    furi_mutex_release(app->lock);
 }
 
 bool lora_ble_take_text(LoraApp* app, LoraBleTx* out) {

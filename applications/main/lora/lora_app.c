@@ -6,6 +6,7 @@
 #include <furi_hal_version.h>
 
 #include <dialogs/dialogs.h>
+#include <storage/storage.h>
 #include <btshim/btshim.h>
 #include "wlan_app/wlan_hal.h"
 
@@ -22,11 +23,391 @@
 #define LORA_UI_LIVE_MS        500
 
 /* ------------------------------------------------------------------------- */
+/* Chat history on the SD card                                               */
+/* ------------------------------------------------------------------------- */
+
+#define LORA_HISTORY_DIR      "/ext/apps_data/meshtasic"
+#define LORA_HISTORY_PATH     "/ext/apps_data/meshtasic/messages.txt"
+#define LORA_HISTORY_TMP_PATH "/ext/apps_data/meshtasic/messages.tmp"
+#define LORA_HISTORY_MAX      (32 * 1024)
+#define LORA_HISTORY_LINE_MAX 320
+#define LORA_HISTORY_LOAD_BUF 384
+
+/* One message record per line:
+ *   <dst>\t<own>\t<beacon>\t<src>\t<id>\t<hops>\t<rssi>\t<snr>\t<callsign>\t<text>
+ * and one ack record when an ACK or routing error updates an own message:
+ *   A\t<dst>\t<id>\t<error>
+ * Callsign and text escape backslash, tab, carriage return and newline. */
+static size_t lora_history_escape(const char* text, char* out, size_t out_size) {
+    if(!out || out_size == 0) return 0;
+    if(!text) text = "";
+    size_t pos = 0;
+    for(const char* p = text; *p; p++) {
+        const char c = *p;
+        if(c == '\\' || c == '\t' || c == '\n' || c == '\r') {
+            if(pos + 2 >= out_size) break;
+            out[pos++] = '\\';
+            out[pos++] = (c == '\\') ? '\\' : (c == '\t' ? 't' : (c == '\n' ? 'n' : 'r'));
+        } else {
+            if(pos + 1 >= out_size) break;
+            out[pos++] = c;
+        }
+    }
+    out[pos] = '\0';
+    return pos;
+}
+
+static void lora_history_unescape(const char* text, char* out, size_t out_size) {
+    if(!out || out_size == 0) return;
+    size_t pos = 0;
+    if(text) {
+        for(const char* p = text; *p && pos + 1 < out_size; p++) {
+            if(*p == '\\' && p[1]) {
+                p++;
+                switch(*p) {
+                case 't':
+                    out[pos++] = '\t';
+                    break;
+                case 'n':
+                    out[pos++] = '\n';
+                    break;
+                case 'r':
+                    out[pos++] = '\r';
+                    break;
+                case '\\':
+                    out[pos++] = '\\';
+                    break;
+                default:
+                    out[pos++] = *p;
+                    break;
+                }
+            } else {
+                out[pos++] = *p;
+            }
+        }
+    }
+    out[pos] = '\0';
+}
+
+static size_t lora_history_format_message(char* out, size_t out_size, const LoraLogEntry* entry) {
+    if(!out || out_size == 0 || !entry) return 0;
+    const int written = snprintf(
+        out,
+        out_size,
+        "%lu\t%u\t%u\t%lu\t%lu\t%u\t%d\t%d\t",
+        (unsigned long)entry->dst,
+        entry->own ? 1u : 0u,
+        entry->beacon ? 1u : 0u,
+        (unsigned long)entry->src,
+        (unsigned long)entry->id,
+        (unsigned)entry->hops,
+        (int)entry->rssi,
+        (int)entry->snr);
+    if(written < 0 || (size_t)written >= out_size) return 0;
+    size_t pos = (size_t)written;
+    pos += lora_history_escape(entry->callsign, out + pos, out_size - pos);
+    if(pos + 2 > out_size) return 0;
+    out[pos++] = '\t';
+    pos += lora_history_escape(entry->text, out + pos, out_size - pos);
+    if(pos + 2 > out_size) return 0;
+    out[pos++] = '\n';
+    out[pos] = '\0';
+    return pos;
+}
+
+static size_t lora_history_format_ack(
+    char* out,
+    size_t out_size,
+    uint32_t dst,
+    uint32_t id,
+    uint8_t error) {
+    if(!out || out_size == 0) return 0;
+    const int written = snprintf(
+        out, out_size, "A\t%lu\t%lu\t%u\n", (unsigned long)dst, (unsigned long)id, (unsigned)error);
+    if(written < 0 || (size_t)written >= out_size) return 0;
+    return (size_t)written;
+}
+
+/* Rewrite the most recent entries into a temp file in the same folder and
+ * replace the log with it. Caller holds app->lock (or is loading). */
+static bool lora_history_trim(LoraApp* app, Storage* storage) {
+    if(!app || !storage) return false;
+    File* file = storage_file_alloc(storage);
+    bool ok = false;
+    if(storage_file_open(file, LORA_HISTORY_TMP_PATH, FSAM_WRITE, FSOM_CREATE_ALWAYS)) {
+        ok = true;
+        char line[LORA_HISTORY_LINE_MAX];
+        const uint8_t count = app->log_count;
+        const uint8_t tail =
+            (uint8_t)((app->log_head + LORA_LOG_COUNT - count) % LORA_LOG_COUNT);
+        for(uint8_t i = 0; i < count && ok; i++) {
+            const LoraLogEntry* entry = &app->log[(tail + i) % LORA_LOG_COUNT];
+            if(!entry->used) continue;
+            size_t length = lora_history_format_message(line, sizeof(line), entry);
+            if(length == 0 || storage_file_write(file, line, length) != length) {
+                ok = false;
+                break;
+            }
+            if(entry->own && entry->ack) {
+                length = lora_history_format_ack(
+                    line, sizeof(line), entry->dst, entry->id, entry->ack_error);
+                if(length == 0 || storage_file_write(file, line, length) != length) {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if(ok && !storage_file_sync(file)) ok = false;
+        storage_file_close(file);
+    }
+    storage_file_free(file);
+
+    if(!ok) {
+        FURI_LOG_W(TAG, "history: trim write failed");
+        storage_common_remove(storage, LORA_HISTORY_TMP_PATH);
+        return false;
+    }
+
+    const FS_Error error =
+        storage_common_rename(storage, LORA_HISTORY_TMP_PATH, LORA_HISTORY_PATH);
+    if(error != FSE_OK) {
+        FURI_LOG_W(TAG, "history: trim replace failed (%d)", (int)error);
+        storage_common_remove(storage, LORA_HISTORY_TMP_PATH);
+        return false;
+    }
+    return true;
+}
+
+/* Append one record. Failures are logged as a notice and never stop chat. */
+static void lora_history_append_line(LoraApp* app, const char* line, size_t length) {
+    if(!app || !line || length == 0) return;
+
+    Storage* storage = furi_record_open(RECORD_STORAGE);
+    File* file = storage_file_alloc(storage);
+    bool written = false;
+    uint64_t size = 0;
+    if(storage_file_open(file, LORA_HISTORY_PATH, FSAM_WRITE, FSOM_OPEN_APPEND)) {
+        const size_t result = storage_file_write(file, line, length);
+        if(result == length) {
+            written = true;
+            size = storage_file_size(file);
+        } else {
+            FURI_LOG_W(
+                TAG, "history: write failed (%u/%u)", (unsigned)result, (unsigned)length);
+        }
+        storage_file_close(file);
+    } else {
+        FURI_LOG_W(TAG, "history: open failed");
+    }
+    storage_file_free(file);
+
+    if(written && size > LORA_HISTORY_MAX) lora_history_trim(app, storage);
+    furi_record_close(RECORD_STORAGE);
+}
+
+static void lora_history_append_message(LoraApp* app, const LoraLogEntry* entry) {
+    char line[LORA_HISTORY_LINE_MAX];
+    const size_t length = lora_history_format_message(line, sizeof(line), entry);
+    if(length) lora_history_append_line(app, line, length);
+}
+
+static void lora_history_append_ack(LoraApp* app, uint32_t dst, uint32_t id, uint8_t error) {
+    char line[LORA_HISTORY_LINE_MAX];
+    const size_t length = lora_history_format_ack(line, sizeof(line), dst, id, error);
+    if(length) lora_history_append_line(app, line, length);
+}
+
+static bool lora_history_parse_ulong(const char* text, unsigned long* out) {
+    if(!text || !*text || !out) return false;
+    char* end = NULL;
+    const unsigned long value = strtoul(text, &end, 10);
+    if(end == text || *end != '\0') return false;
+    *out = value;
+    return true;
+}
+
+static bool lora_history_parse_long(const char* text, long* out) {
+    if(!text || !*text || !out) return false;
+    char* end = NULL;
+    const long value = strtol(text, &end, 10);
+    if(end == text || *end != '\0') return false;
+    *out = value;
+    return true;
+}
+
+static uint8_t lora_history_split(char* line, char** fields, uint8_t max_fields) {
+    if(!line || !fields || max_fields == 0) return 0;
+    uint8_t count = 0;
+    char* p = line;
+    fields[count++] = p;
+    while(*p) {
+        if(*p == '\t') {
+            *p = '\0';
+            if(count >= max_fields) return 0;
+            fields[count++] = p + 1;
+        }
+        p++;
+    }
+    return count;
+}
+
+static void lora_history_parse_message(LoraApp* app, char* line) {
+    char* fields[10];
+    if(lora_history_split(line, fields, 10) != 10) return;
+
+    unsigned long dst = 0;
+    unsigned long own = 0;
+    unsigned long beacon = 0;
+    unsigned long src = 0;
+    unsigned long id = 0;
+    unsigned long hops = 0;
+    long rssi = 0;
+    long snr = 0;
+    if(!lora_history_parse_ulong(fields[0], &dst) ||
+       !lora_history_parse_ulong(fields[1], &own) ||
+       !lora_history_parse_ulong(fields[2], &beacon) ||
+       !lora_history_parse_ulong(fields[3], &src) ||
+       !lora_history_parse_ulong(fields[4], &id) ||
+       !lora_history_parse_ulong(fields[5], &hops) ||
+       !lora_history_parse_long(fields[6], &rssi) ||
+       !lora_history_parse_long(fields[7], &snr)) {
+        return;
+    }
+    if(hops > 255 || rssi < -32768 || rssi > 32767 || snr < -128 || snr > 127) return;
+
+    LoraLogEntry entry;
+    memset(&entry, 0, sizeof(entry));
+    entry.used = true;
+    entry.own = own != 0;
+    entry.beacon = beacon != 0;
+    entry.dst = dst ? (uint32_t)dst : LORA_MT_BROADCAST;
+    entry.src = (uint32_t)src;
+    entry.id = (uint32_t)id;
+    entry.hops = (uint8_t)hops;
+    entry.rssi = (int16_t)rssi;
+    entry.snr = (int8_t)snr;
+    entry.tick = furi_get_tick();
+    lora_history_unescape(fields[8], entry.callsign, sizeof(entry.callsign));
+    lora_history_unescape(fields[9], entry.text, sizeof(entry.text));
+    /* An own message still waiting when the app closed has no ACK record
+     * (and the radio no longer knows it): show it as sent after reload. */
+    if(entry.own && entry.id != 0) entry.ack = 1;
+
+    app->log[app->log_head] = entry;
+    app->log_head = (uint8_t)((app->log_head + 1) % LORA_LOG_COUNT);
+    if(app->log_count < LORA_LOG_COUNT) app->log_count++;
+}
+
+static void lora_history_parse_ack(LoraApp* app, char* line) {
+    char* fields[5];
+    if(lora_history_split(line, fields, 5) != 5) return;
+    if(strcmp(fields[0], "A") != 0) return;
+
+    unsigned long dst = 0;
+    unsigned long id = 0;
+    unsigned long error_value = 0;
+    if(!lora_history_parse_ulong(fields[1], &dst) ||
+       !lora_history_parse_ulong(fields[2], &id) ||
+       !lora_history_parse_ulong(fields[3], &error_value)) {
+        return;
+    }
+    if(id == 0 || error_value > 255) return;
+
+    for(uint8_t i = 0; i < LORA_LOG_COUNT; i++) {
+        LoraLogEntry* entry = &app->log[i];
+        if(!entry->used || !entry->own) continue;
+        if(entry->dst != (uint32_t)dst || entry->id != (uint32_t)id) continue;
+        entry->ack = error_value == LORA_MT_ROUTING_NONE ? 1 : 2;
+        entry->ack_error = (uint8_t)error_value;
+        break;
+    }
+}
+
+static void lora_history_parse_line(LoraApp* app, char* line) {
+    if(!line || line[0] == '\0') return;
+    if(line[0] == 'A' && line[1] == '\t') {
+        lora_history_parse_ack(app, line);
+    } else {
+        lora_history_parse_message(app, line);
+    }
+}
+
+/* Stream the saved log through a small temporary buffer so the 24-entry
+ * ring ends up with the newest records; ack records are applied as they
+ * are read. Missing, empty or unreadable files leave a fresh log. */
+static void lora_app_history_load(LoraApp* app) {
+    if(!app) return;
+    Storage* storage = furi_record_open(RECORD_STORAGE);
+    storage_common_mkdir(storage, LORA_HISTORY_DIR);
+
+    char* buffer = malloc(LORA_HISTORY_LOAD_BUF);
+    if(!buffer) {
+        FURI_LOG_W(TAG, "history: no load buffer");
+        furi_record_close(RECORD_STORAGE);
+        return;
+    }
+
+    uint64_t size = 0;
+    File* file = storage_file_alloc(storage);
+    if(storage_file_open(file, LORA_HISTORY_PATH, FSAM_READ, FSOM_OPEN_EXISTING)) {
+        size = storage_file_size(file);
+
+        size_t used = 0;
+        bool dropping = false;
+        for(;;) {
+            if(!dropping && used + 1 >= LORA_HISTORY_LOAD_BUF) {
+                used = 0;
+                dropping = true;
+            }
+            const size_t space = LORA_HISTORY_LOAD_BUF - 1 - used;
+            const size_t read = storage_file_read(file, buffer + used, space);
+            if(read == 0) break;
+            used += read;
+            buffer[used] = '\0';
+
+            size_t start = 0;
+            while(start < used) {
+                char* newline = memchr(buffer + start, '\n', used - start);
+                if(!newline) break;
+                const size_t offset = (size_t)(newline - buffer);
+                *newline = '\0';
+                if(!dropping) {
+                    char* line = buffer + start;
+                    const size_t length = offset - start;
+                    if(length > 0 && line[length - 1] == '\r') line[length - 1] = '\0';
+                    lora_history_parse_line(app, line);
+                }
+                dropping = false;
+                start = offset + 1;
+            }
+            if(start > 0) {
+                const size_t remaining = used - start;
+                if(remaining) memmove(buffer, buffer + start, remaining);
+                used = remaining;
+            }
+            if(dropping) used = 0;
+        }
+        if(used > 0 && !dropping) {
+            buffer[used] = '\0';
+            if(buffer[used - 1] == '\r') buffer[used - 1] = '\0';
+            lora_history_parse_line(app, buffer);
+        }
+        storage_file_close(file);
+    }
+    storage_file_free(file);
+    free(buffer);
+
+    if(size > LORA_HISTORY_MAX) lora_history_trim(app, storage);
+    furi_record_close(RECORD_STORAGE);
+}
+
+/* ------------------------------------------------------------------------- */
 /* Shared state                                                              */
 /* ------------------------------------------------------------------------- */
 
 void lora_app_append_log(
     LoraApp* app,
+    uint32_t dst,
     bool own,
     bool beacon,
     uint32_t src,
@@ -44,6 +425,7 @@ void lora_app_append_log(
     entry->used = true;
     entry->own = own;
     entry->beacon = beacon;
+    entry->dst = dst ? dst : LORA_MT_BROADCAST;
     entry->src = src;
     entry->id = id;
     entry->hops = hops;
@@ -57,6 +439,23 @@ void lora_app_append_log(
     if(app->log_count < LORA_LOG_COUNT) app->log_count++;
     app->dirty = true;
 
+    lora_history_append_message(app, entry);
+
+    furi_mutex_release(app->lock);
+}
+
+static void lora_app_set_dm_unread(LoraApp* app, uint32_t src, bool unread) {
+    if(!app || src == 0) return;
+    furi_mutex_acquire(app->lock, FuriWaitForever);
+    for(uint8_t i = 0; i < app->peer_count; i++) {
+        LoraPeer* peer = &app->peers[i];
+        if(!peer->used || peer->src != src) continue;
+        if(peer->dm_unread != unread) {
+            peer->dm_unread = unread;
+            app->dirty = true;
+        }
+        break;
+    }
     furi_mutex_release(app->lock);
 }
 
@@ -75,6 +474,7 @@ void lora_app_remember_node(
     furi_mutex_acquire(app->lock, FuriWaitForever);
 
     LoraPeer* peer = NULL;
+    bool fresh = false;
     for(uint8_t i = 0; i < app->peer_count; i++) {
         if(app->peers[i].used && app->peers[i].src == src) {
             peer = &app->peers[i];
@@ -83,6 +483,7 @@ void lora_app_remember_node(
     }
     if(!peer && app->peer_count < LORA_PEER_COUNT) {
         peer = &app->peers[app->peer_count++];
+        fresh = true;
     }
     if(!peer) {
         /* Replace the oldest entry so a busy channel keeps learning names
@@ -91,9 +492,11 @@ void lora_app_remember_node(
         for(uint8_t i = 1; i < LORA_PEER_COUNT; i++) {
             if(app->peers[i].tick < peer->tick) peer = &app->peers[i];
         }
+        fresh = true;
     }
 
     peer->used = true;
+    if(fresh) peer->dm_unread = false;
     peer->src = src;
     peer->hops = hops;
     peer->rssi = rssi;
@@ -124,6 +527,7 @@ void lora_app_note_ack(LoraApp* app, uint32_t id, uint8_t error) {
         entry->ack = error == LORA_MT_ROUTING_NONE ? 1 : 2;
         entry->ack_error = error;
         app->dirty = true;
+        lora_history_append_ack(app, entry->dst, entry->id, error);
         break;
     }
     furi_mutex_release(app->lock);
@@ -153,41 +557,79 @@ void lora_app_peer_name(LoraApp* app, uint32_t src, char* out, size_t out_size) 
     }
 }
 
+void lora_app_peer_short(LoraApp* app, uint32_t src, char* out, size_t out_size) {
+    if(!out || out_size == 0) return;
+    furi_check(app);
+    furi_mutex_acquire(app->lock, FuriWaitForever);
+
+    bool found = false;
+    for(uint8_t i = 0; i < app->peer_count; i++) {
+        if(!app->peers[i].used || app->peers[i].src != src) continue;
+        if(app->peers[i].short_name[0]) {
+            snprintf(out, out_size, "%s", app->peers[i].short_name);
+            found = true;
+        }
+        break;
+    }
+    furi_mutex_release(app->lock);
+
+    if(!found || out[0] == '\0') {
+        snprintf(out, out_size, "!%04X", (unsigned)(src & 0xFFFFu));
+    }
+}
+
 uint8_t lora_app_log_snapshot(LoraApp* app, LoraLogEntry* out, uint8_t max, uint32_t scroll) {
     if(!app || !out || !max) return 0;
 
     furi_mutex_acquire(app->lock, FuriWaitForever);
 
-    const uint8_t count = app->log_count;
-    if(count == 0) {
+    const uint32_t dst = app->chat_dst;
+    const uint8_t tail =
+        (uint8_t)((app->log_head + LORA_LOG_COUNT - app->log_count) % LORA_LOG_COUNT);
+    uint8_t total = 0;
+    for(uint8_t i = 0; i < app->log_count; i++) {
+        const uint8_t index = (uint8_t)((tail + i) % LORA_LOG_COUNT);
+        if(app->log[index].used && app->log[index].dst == dst) total++;
+    }
+    if(total == 0) {
         furi_mutex_release(app->lock);
         return 0;
     }
 
     /* scroll counts entries back from the newest (0 = the newest entry ends
-     * the list). It never passes the oldest entry, so the oldest can still be
-     * shown as the newest bubble. */
-    if(scroll >= count) scroll = count - 1;
-    const uint8_t end = (uint8_t)(count - scroll);
+     * the list). It never passes the oldest entry, so the oldest matching
+     * entry can still be shown as the newest bubble. */
+    if(scroll >= total) scroll = total - 1;
+    const uint8_t end = (uint8_t)(total - scroll);
     uint8_t visible = end;
     if(visible > max) visible = max;
     const uint8_t start = (uint8_t)(end - visible);
-    const uint8_t tail =
-        (uint8_t)((app->log_head + LORA_LOG_COUNT - count) % LORA_LOG_COUNT);
 
-    for(uint8_t i = 0; i < visible; i++) {
-        const uint8_t index = (uint8_t)((tail + start + i) % LORA_LOG_COUNT);
-        out[i] = app->log[index];
+    uint8_t match = 0;
+    uint8_t copied = 0;
+    for(uint8_t i = 0; i < app->log_count && copied < visible; i++) {
+        const uint8_t index = (uint8_t)((tail + i) % LORA_LOG_COUNT);
+        const LoraLogEntry* entry = &app->log[index];
+        if(!entry->used || entry->dst != dst) continue;
+        if(match >= start && match < end) out[copied++] = *entry;
+        match++;
     }
 
     furi_mutex_release(app->lock);
-    return visible;
+    return copied;
 }
 
 uint8_t lora_app_log_count(LoraApp* app) {
     if(!app) return 0;
     furi_mutex_acquire(app->lock, FuriWaitForever);
-    const uint8_t count = app->log_count;
+    const uint32_t dst = app->chat_dst;
+    const uint8_t tail =
+        (uint8_t)((app->log_head + LORA_LOG_COUNT - app->log_count) % LORA_LOG_COUNT);
+    uint8_t count = 0;
+    for(uint8_t i = 0; i < app->log_count; i++) {
+        const uint8_t index = (uint8_t)((tail + i) % LORA_LOG_COUNT);
+        if(app->log[index].used && app->log[index].dst == dst) count++;
+    }
     furi_mutex_release(app->lock);
     return count;
 }
@@ -294,8 +736,11 @@ static void lora_app_rx_callback(const LoraRxEvent* event, void* context) {
 
         char name[LORA_CALLSIGN_MAX];
         lora_app_peer_name(app, packet->from, name, sizeof(name));
+        const bool direct = packet->to == app->settings.node_id;
+        const uint32_t dst = direct ? packet->from : LORA_MT_BROADCAST;
         lora_app_append_log(
             app,
+            dst,
             false,
             false,
             packet->from,
@@ -305,6 +750,11 @@ static void lora_app_rx_callback(const LoraRxEvent* event, void* context) {
             hops,
             event->rssi,
             event->snr);
+        if(direct) {
+            const bool viewing =
+                app->screen == LoraScreenChat && app->chat_dst == packet->from;
+            lora_app_set_dm_unread(app, packet->from, !viewing);
+        }
         lora_ble_rx_packet(app, packet, event->rssi, event->snr);
     } else if(packet->portnum == LORA_MT_PORT_NODEINFO) {
         LoraNodeInfo info;
@@ -333,6 +783,7 @@ static void lora_app_rx_callback(const LoraRxEvent* event, void* context) {
             event->snr);
         lora_app_append_log(
             app,
+            LORA_MT_BROADCAST,
             false,
             true,
             packet->from,
@@ -440,11 +891,13 @@ void lora_app_send_chat(LoraApp* app, const char* text) {
     size_t length = strlen(text);
     if(length > LORA_TEXT_MAX) length = LORA_TEXT_MAX;
 
+    const uint32_t to = app->chat_dst ? app->chat_dst : LORA_MT_BROADCAST;
     uint32_t id = 0;
-    if(lora_radio_send_text(app->radio, text, (uint8_t)length, &id)) {
+    if(lora_radio_send_text_to(app->radio, to, text, (uint8_t)length, &id)) {
         app->chat_sent++;
         lora_app_append_log(
             app,
+            to,
             true,
             false,
             app->settings.node_id,
@@ -457,6 +910,7 @@ void lora_app_send_chat(LoraApp* app, const char* text) {
     } else {
         lora_app_append_log(
             app,
+            to,
             true,
             false,
             app->settings.node_id,
@@ -498,6 +952,16 @@ void lora_app_switch(LoraApp* app, LoraScreen screen) {
     if(!app) return;
     app->screen = screen;
     app->dirty = true;
+}
+
+void lora_app_open_chat(LoraApp* app, uint32_t dst, LoraScreen back) {
+    if(!app) return;
+    if(dst == 0) dst = LORA_MT_BROADCAST;
+    app->chat_dst = dst;
+    app->chat_return = back;
+    app->scroll = 0;
+    lora_app_switch(app, LoraScreenChat);
+    if(dst != LORA_MT_BROADCAST) lora_app_set_dm_unread(app, dst, false);
 }
 
 void lora_app_open_input(LoraApp* app, LoraInputField field) {
@@ -569,6 +1033,7 @@ static void lora_app_send_ble_text(LoraApp* app, const LoraBleTx* tx) {
         app->chat_sent++;
         lora_app_append_log(
             app,
+            to,
             true,
             false,
             app->settings.node_id,
@@ -581,6 +1046,7 @@ static void lora_app_send_ble_text(LoraApp* app, const LoraBleTx* tx) {
     } else {
         lora_app_append_log(
             app,
+            to,
             true,
             false,
             app->settings.node_id,
@@ -700,9 +1166,11 @@ int32_t meshtastic_app(void* p) {
     LoraApp* app = malloc(sizeof(LoraApp));
     furi_check(app);
     memset(app, 0, sizeof(LoraApp));
+    app->chat_dst = LORA_MT_BROADCAST;
 
     app->lock = furi_mutex_alloc(FuriMutexTypeNormal);
     lora_settings_load(&app->settings);
+    lora_app_history_load(app);
 
     app->gui = furi_record_open(RECORD_GUI);
     app->events = furi_message_queue_alloc(LORA_INPUT_QUEUE_DEPTH, sizeof(InputEvent));
@@ -733,7 +1201,8 @@ int32_t meshtastic_app(void* p) {
 
         const uint32_t now = furi_get_tick();
         const bool live =
-            app->screen == LoraScreenMonitor || app->screen == LoraScreenBeacon;
+            app->screen == LoraScreenMonitor || app->screen == LoraScreenBeacon ||
+            app->screen == LoraScreenMap;
         if(app->dirty ||
            (live && (now - last_live) >= furi_ms_to_ticks(LORA_UI_LIVE_MS))) {
             app->dirty = false;

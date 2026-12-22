@@ -18,19 +18,27 @@
 #include "wlan_mitm_payloads.h"
 #include "wlan_evil_portal_templates.h"
 #include "wlan_sd_update.h"
+#include "wlan_androidtv.h"
+#include "wlan_webfs.h"
 #include "views/wlan_lan_view.h"
 #include "views/wlan_connect_view.h"
 #include "views/wlan_portscan_view.h"
 #include "views/wlan_handshake_view.h"
 #include "views/wlan_handshake_channel_view.h"
 #include "views/wlan_deauther_view.h"
+#include "views/wlan_smart_deauth_view.h"
 #include "views/wlan_sniffer_view.h"
 #include "views/wlan_evil_portal_view.h"
 #include "views/wlan_evil_portal_captured_view.h"
 #include "views/wlan_live_creds_view.h"
 #include "views/wlan_sd_update_view.h"
+#include "views/wlan_webfs_view.h"
 #include "views/wlan_wardrive_view.h"
+#include "views/wlan_androidtv_remote_view.h"
 #include "wlan_wardrive.h"
+#include "wlan_smart_deauth.h"
+#include "wlan_smb.h"
+#include "views/wlan_smb_download_view.h"
 
 #define WLAN_APP_TAG "WlanApp"
 #define WLAN_APP_MAX_APS 32
@@ -52,12 +60,16 @@ typedef enum {
     WlanAppViewHandshake,
     WlanAppViewHandshakeChannel,
     WlanAppViewDeauther,
+    WlanAppViewSmartDeauth,
     WlanAppViewSniffer,
     WlanAppViewEvilPortal,
     WlanAppViewEvilPortalCaptured,
     WlanAppViewLiveCreds,
     WlanAppViewSdUpdate,
     WlanAppViewWardrive,
+    WlanAppViewSmbDownload,
+    WlanAppViewAndroidTvRemote,
+    WlanAppViewWebFs,
 } WlanAppView;
 
 typedef struct {
@@ -126,6 +138,7 @@ struct WlanApp {
     View* view_handshake;
     View* view_handshake_channel;
     View* view_deauther;
+    View* view_smart_deauth;
     View* view_sniffer;
     WlanSnifferView* sniffer_view_obj;
     View* view_evil_portal;
@@ -203,6 +216,7 @@ struct WlanApp {
     WlanDeauthClient deauth_clients[WLAN_APP_MAX_DEAUTH_CLIENTS];
     uint8_t deauth_client_count;
     bool deauth_auto;             // Auto-Mode in Deauther-Scene
+    WlanSmartDeauthConfig smart_deauth;
     char picker_associated_ssid[WLAN_APP_SSID_MAX]; // SSID/Channel-Key der Picker-Liste
 
     // Attack-Targets-Settings (live)
@@ -247,6 +261,37 @@ struct WlanApp {
     // track buffer), the view lives with the app.
     View* view_wardrive;
     WlanWardrive* wardrive;
+
+    // SMB browser: the worker/context is lazy, allocated on first login and
+    // freed when leaving the SMB flow.  The progress view is small and lives
+    // with the app like the other feature views.
+    WlanSmb* smb;
+    View* view_smb_download;
+    char smb_server_ip[64];                    // selected server ("a.b.c.d")
+    char smb_server_name[WLAN_APP_HOSTNAME_MAX]; // NetBIOS/host label
+    char smb_user[WLAN_SMB_USER_MAX];
+    char smb_pass[WLAN_SMB_PASS_MAX];
+    char smb_share[WLAN_SMB_SHARE_MAX]; // current share, "" = share list
+    char smb_path[WLAN_SMB_PATH_MAX];   // current path within the share
+    // Pending download target (set from the browser's long-OK menu).
+    char smb_dl_share[WLAN_SMB_SHARE_MAX];
+    char smb_dl_path[WLAN_SMB_PATH_MAX];
+    bool smb_dl_is_dir;
+
+    // Android TV remote: lazily allocated on first use, freed when the
+    // feature is left or in wlan_app_free.
+    WlanAndroidTv* androidtv;
+    View* view_androidtv_remote;
+    char androidtv_ip[64]; // selected TV ("a.b.c.d")
+    char androidtv_name[WLAN_ATV_NAME_MAX]; // hostname from the scan
+    char androidtv_pin[8]; // 6-hex PIN entered during pairing
+
+    // Web-Filesystem: browser file server settings + view (server state lives
+    // in wlan_webfs.c).
+    View* view_webfs;
+    char webfs_ssid[WLAN_WEBFS_SSID_MAX + 1];
+    char webfs_pw[WLAN_WEBFS_PW_MAX + 1];
+    bool webfs_flow;
 };
 
 /** Lazily allocate the ~15 KB credential sniffer (deferred at app start so

@@ -156,6 +156,13 @@ typedef enum {
     SetTypeSecPlus_v2_315_00,
     SetTypeSecPlus_v2_390_00,
     SetTypeSecPlus_v2_433_00,
+    SetTypeErreka433,
+    SetTypeErreka868,
+    SetTypePujol433,
+    SetTypePujolVario433,
+    SetTypeAERF433,
+    SetTypeSimpleJCM433,
+    SetTypePecinin433,
 
     SetTypeMAX,
 } SetType;

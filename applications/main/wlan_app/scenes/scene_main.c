@@ -15,6 +15,8 @@ enum MainIndex {
     MainIndexChannelPcap = 16,
     MainIndexChannelJammer = 17,
     MainIndexWardriving = 18,
+    MainIndexChannelSmartDeauth = 19,
+    MainIndexWebFs = 20,
 };
 
 static void wlan_app_scene_main_submenu_cb(void* context, uint32_t index) {
@@ -31,6 +33,7 @@ void wlan_app_scene_main_on_enter(void* context) {
     app->channel_mode_active = false;
     // Hub-Scene: ein evtl. abgebrochener Update-SD-Flow wird hier zurückgesetzt.
     app->update_sd_flow = false;
+    app->webfs_flow = false;
 
     if(!app->connected && !app->target_selected) {
         submenu_add_item_centered(
@@ -62,6 +65,9 @@ void wlan_app_scene_main_on_enter(void* context) {
         app->submenu, "Deauth", MainIndexChannelDeauth,
         wlan_app_scene_main_submenu_cb, app);
     submenu_add_item(
+        app->submenu, "Smart Deauth", MainIndexChannelSmartDeauth,
+        wlan_app_scene_main_submenu_cb, app);
+    submenu_add_item(
         app->submenu, "Sniffer", MainIndexChannelSniffer,
         wlan_app_scene_main_submenu_cb, app);
     submenu_add_item(
@@ -78,6 +84,9 @@ void wlan_app_scene_main_on_enter(void* context) {
         wlan_app_scene_main_submenu_cb, app);
     submenu_add_item(
         app->submenu, "Wardriving", MainIndexWardriving,
+        wlan_app_scene_main_submenu_cb, app);
+    submenu_add_item(
+        app->submenu, "Web-Filesystem", MainIndexWebFs,
         wlan_app_scene_main_submenu_cb, app);
     submenu_add_item(
         app->submenu, "Update SD", MainIndexUpdateSd,
@@ -133,6 +142,11 @@ bool wlan_app_scene_main_on_event(void* context, SceneManagerEvent event) {
             scene_manager_next_scene(app->scene_manager, WlanAppSceneNetworkDeauth);
             consumed = true;
             break;
+        case MainIndexChannelSmartDeauth:
+            app->channel_mode_active = false;
+            scene_manager_next_scene(app->scene_manager, WlanAppSceneSmartDeauth);
+            consumed = true;
+            break;
         case MainIndexChannelSniffer:
             app->channel_mode_active = true;
             app->sniffer_capture_mode = false;
@@ -168,6 +182,12 @@ bool wlan_app_scene_main_on_event(void* context, SceneManagerEvent event) {
             // no target and no channel mode are involved.
             app->channel_mode_active = false;
             scene_manager_next_scene(app->scene_manager, WlanAppSceneWardriving);
+            consumed = true;
+            break;
+        case MainIndexWebFs:
+            // Browser file server: connected WiFi or built-in SoftAP.
+            app->channel_mode_active = false;
+            scene_manager_next_scene(app->scene_manager, WlanAppSceneWebFsMenu);
             consumed = true;
             break;
         case MainIndexUpdateSd:

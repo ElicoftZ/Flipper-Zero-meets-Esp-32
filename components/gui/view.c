@@ -180,6 +180,8 @@ void view_remap_encoder_input(View* view, InputEvent* event) {
     const bool rotated = view->orientation == ViewOrientationVertical ||
                          view->orientation == ViewOrientationVerticalFlip;
 
+    if(mode == ViewInputModeRaw) return;
+
     if(mode == ViewInputModeLeftRight) {
         if(rotated) {
             /* Plain rotation is already horizontal after viewport rotation. */

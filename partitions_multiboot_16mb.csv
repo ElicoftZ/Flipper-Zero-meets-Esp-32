@@ -1,0 +1,26 @@
+# Dynamic Dual Boot 2.0 layout for the 16 MB LilyGo T-Embed CC1101.
+#
+#   factory     = protected Flipper/Momentum firmware (5 MB at 0x20000)
+#   updater     = ota_0 scratch slot (4 MB at 0x520000), never a boot tile
+#   otadata     = bootloader-selected app slot
+#   partbackup  = recovery bootloader backup of the last valid table
+#   partpending = recovery bootloader staged table (applied on next boot)
+#   pool        = installed firmware slots allocated at runtime in the aligned
+#                 0x920000..0xf20000 gap (64 KB alignment, ota_1..ota_15)
+#
+# Keep this table and components/multiboot/layout.c in sync: the recovery
+# bootloader memcmp()s its hardcoded system entries against this table.
+#
+# Single-boot release builds use partitions_t_embed.csv instead (see
+# sdkconfig.defaults.public.lilygo_t_embed_cc1101 and docs/RELEASING.md).
+#
+# Name,       Type, SubType, Offset,   Size,      Flags
+nvs,          data, nvs,     0x9000,   0x6000,
+phy_init,     data, phy,     0xf000,   0x1000,
+otadata,      data, ota,     0x10000,  0x2000,
+partbackup,   data, 0x40,    0x12000,  0x1000,
+partpending,  data, 0x40,    0x13000,  0x1000,
+factory,      app,  factory, 0x20000,  0x500000,
+updater,      app,  ota_0,   0x520000, 0x400000,
+coredump,     data, coredump,0xf20000, 0x20000,
+spiffs,       data, spiffs,  0xf40000, 0xc0000,

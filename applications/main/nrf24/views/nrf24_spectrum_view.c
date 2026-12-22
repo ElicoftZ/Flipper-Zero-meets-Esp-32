@@ -24,6 +24,12 @@ static void nrf24_spectrum_draw_callback(Canvas* canvas, void* _model) {
     canvas_set_font(canvas, FontSecondary);
     canvas_draw_str_aligned(canvas, 64, 0, AlignCenter, AlignTop, "NRF24 Spectrum");
 
+    if(model->no_ram) {
+        canvas_set_font(canvas, FontPrimary);
+        canvas_draw_str_aligned(canvas, 64, 38, AlignCenter, AlignCenter, "Not enough RAM");
+        return;
+    }
+
     if(!model->hardware_ok) {
         canvas_draw_icon(canvas, 60, 22, &I_Quest_7x8);
         canvas_set_font(canvas, FontPrimary);

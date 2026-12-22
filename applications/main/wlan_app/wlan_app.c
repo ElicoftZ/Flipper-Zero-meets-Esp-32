@@ -3,9 +3,13 @@
 #include "wlan_cred_sniff.h"
 #include "wlan_hal.h"
 #include "wlan_netcut.h"
+#include "wlan_airsnitch.h"
+#include "wlan_netscan.h"
+#include "wifi.h"
 
 #include <esp_heap_caps.h>
 #include <esp_system.h>
+#include <furi_hal_memory.h>
 #include <dialogs/dialogs.h>
 #include <storage/storage.h>
 
@@ -35,7 +39,13 @@ static void wlan_app_tick_event_callback(void* context) {
 }
 
 static WlanApp* wlan_app_alloc(void) {
-    WlanApp* app = malloc(sizeof(WlanApp));
+    FuriHalPsramStatus psram_status = FuriHalPsramNoPsram;
+    bool used_psram = false;
+    size_t actual_bytes = 0;
+    WlanApp* app = furi_hal_psram_calloc_gate(
+        1, sizeof(WlanApp), 1, &used_psram, &actual_bytes, &psram_status);
+    if(!app) app = calloc(1, sizeof(WlanApp));
+    if(!app) return NULL;
 
     /* The jammer is inspected on every free path (stop/deinit); zero it before
      * anything can fail so it never acts on uninitialised source flags. */
@@ -97,6 +107,11 @@ static WlanApp* wlan_app_alloc(void) {
     view_set_context(app->view_deauther, app->view_dispatcher);
     view_dispatcher_add_view(app->view_dispatcher, WlanAppViewDeauther, app->view_deauther);
 
+    app->view_smart_deauth = wlan_smart_deauth_view_alloc();
+    view_set_context(app->view_smart_deauth, app->view_dispatcher);
+    view_dispatcher_add_view(
+        app->view_dispatcher, WlanAppViewSmartDeauth, app->view_smart_deauth);
+
     app->sniffer_view_obj = wlan_sniffer_view_alloc();
     app->view_sniffer = wlan_sniffer_view_get_view(app->sniffer_view_obj);
     view_dispatcher_add_view(app->view_dispatcher, WlanAppViewSniffer, app->view_sniffer);
@@ -124,12 +139,55 @@ static WlanApp* wlan_app_alloc(void) {
     view_dispatcher_add_view(app->view_dispatcher, WlanAppViewWardrive, app->view_wardrive);
     app->wardrive = NULL;
 
+    app->view_smb_download = wlan_smb_download_view_alloc();
+    view_dispatcher_add_view(
+        app->view_dispatcher, WlanAppViewSmbDownload, app->view_smb_download);
+    app->smb = NULL;
+    app->smb_server_ip[0] = '\0';
+    app->smb_server_name[0] = '\0';
+    app->smb_user[0] = '\0';
+    app->smb_pass[0] = '\0';
+    app->smb_share[0] = '\0';
+    app->smb_path[0] = '\0';
+    app->smb_dl_share[0] = '\0';
+    app->smb_dl_path[0] = '\0';
+    app->smb_dl_is_dir = false;
 
-    app->ap_records = malloc(sizeof(WlanApRecord) * WLAN_APP_MAX_APS);
+    app->view_androidtv_remote = wlan_androidtv_remote_view_alloc();
+    view_dispatcher_add_view(
+        app->view_dispatcher, WlanAppViewAndroidTvRemote, app->view_androidtv_remote);
+    app->androidtv = NULL;
+    app->androidtv_ip[0] = '\0';
+    app->androidtv_name[0] = '\0';
+    app->androidtv_pin[0] = '\0';
+
+    app->view_webfs = wlan_webfs_view_alloc();
+    view_dispatcher_add_view(app->view_dispatcher, WlanAppViewWebFs, app->view_webfs);
+    app->webfs_ssid[0] = '\0';
+    app->webfs_pw[0] = '\0';
+    app->webfs_flow = false;
+
+    bool ap_psram = false;
+    size_t ap_actual = 0;
+    app->ap_records = furi_hal_psram_alloc_gate(
+        sizeof(WlanApRecord) * WLAN_APP_MAX_APS,
+        sizeof(WlanApRecord) * WLAN_APP_MAX_APS,
+        &ap_psram,
+        &ap_actual,
+        &psram_status);
+    if(!app->ap_records) app->ap_records = calloc(WLAN_APP_MAX_APS, sizeof(WlanApRecord));
     app->ap_count = 0;
     app->ap_selected_index = 0;
 
-    app->devices = malloc(sizeof(WlanDeviceRecord) * WLAN_APP_MAX_DEVICES);
+    bool dev_psram = false;
+    size_t dev_actual = 0;
+    app->devices = furi_hal_psram_alloc_gate(
+        sizeof(WlanDeviceRecord) * WLAN_APP_MAX_DEVICES,
+        sizeof(WlanDeviceRecord) * WLAN_APP_MAX_DEVICES,
+        &dev_psram,
+        &dev_actual,
+        &psram_status);
+    if(!app->devices) app->devices = calloc(WLAN_APP_MAX_DEVICES, sizeof(WlanDeviceRecord));
     app->device_count = 0;
     app->device_selected_index = 0;
     app->lan_menu_device_idx = -1;
@@ -139,6 +197,10 @@ static WlanApp* wlan_app_alloc(void) {
     memset(app->deauth_clients, 0, sizeof(app->deauth_clients));
     app->deauth_client_count = 0;
     app->deauth_auto = false;
+    memset(&app->smart_deauth, 0, sizeof(app->smart_deauth));
+    app->smart_deauth.mode = WlanSmartDeauthModeBroadcast;
+    app->smart_deauth.reason_index = 0;
+    app->smart_deauth.timing = WlanSmartDeauthTimingBurst;
 
     strcpy(app->evil_portal_ssid, "Free WiFi");
     app->evil_portal_channel = 6;
@@ -152,6 +214,28 @@ static WlanApp* wlan_app_alloc(void) {
     memset(&app->connected_ap, 0, sizeof(app->connected_ap));
     memset(&app->target_ap, 0, sizeof(app->target_ap));
     memset(app->password_input, 0, sizeof(app->password_input));
+
+    /* The global WiFi switch keeps the STA up across apps: if it is already
+     * connected, rebuild the connected state so the WebFS/SMB/Android TV entry
+     * points (launched with an argument) and the attack targets see it. */
+    if(wlan_hal_is_user_enabled() && wlan_hal_is_connected()) {
+        wifi_ap_record_t ap;
+        memset(&ap, 0, sizeof(ap));
+        if(wlan_hal_get_connected_ap(&ap)) {
+            strncpy(
+                app->connected_ap.ssid,
+                (const char*)ap.ssid,
+                sizeof(app->connected_ap.ssid) - 1);
+            app->connected_ap.ssid[sizeof(app->connected_ap.ssid) - 1] = '\0';
+            memcpy(app->connected_ap.bssid, ap.bssid, sizeof(app->connected_ap.bssid));
+            app->connected_ap.rssi = ap.rssi;
+            app->connected_ap.channel = ap.primary;
+            app->connected_ap.authmode = (uint8_t)ap.authmode;
+            app->connected_ap.is_open = ap.authmode == WIFI_AUTH_OPEN;
+            app->connected = true;
+            FURI_LOG_I("WlanApp", "Reusing global WiFi connection to '%s'", app->connected_ap.ssid);
+        }
+    }
 
     app->attack_block_internet = false;
     app->attack_throttle = WlanAppThrottleOff;
@@ -219,11 +303,28 @@ static void wlan_app_free(WlanApp* app) {
         wlan_wardrive_free(app->wardrive);
         app->wardrive = NULL;
     }
+    if(app->smb) {
+        wlan_smb_free(app->smb);
+        app->smb = NULL;
+    }
+    if(app->androidtv) {
+        wlan_androidtv_free(app->androidtv);
+        app->androidtv = NULL;
+    }
     /* Stop the jammer before the radio goes away, then release the Grove bus
      * only if this app was the one that installed it. */
+    wlan_airsnitch_stop();
+    wlan_netscan_stop_hostname_resolve();
+    wlan_airsnitch_reset();
     wlan_jammer_stop(&app->jammer);
+    wlan_smart_deauth_reset();
+    wlan_webfs_stop();
     wj_c5_deinit();
-    wlan_hal_stop();
+    /* Global WiFi on: the service keeps the radio (and its auto-reconnect)
+     * across apps, so only a Wi-Fi-off session would tear it down here. */
+    if(!wlan_hal_is_user_enabled()) {
+        wlan_hal_stop();
+    }
 
     view_dispatcher_remove_view(app->view_dispatcher, WlanAppViewSubmenu);
     view_dispatcher_remove_view(app->view_dispatcher, WlanAppViewWidget);
@@ -237,12 +338,16 @@ static void wlan_app_free(WlanApp* app) {
     view_dispatcher_remove_view(app->view_dispatcher, WlanAppViewHandshake);
     view_dispatcher_remove_view(app->view_dispatcher, WlanAppViewHandshakeChannel);
     view_dispatcher_remove_view(app->view_dispatcher, WlanAppViewDeauther);
+    view_dispatcher_remove_view(app->view_dispatcher, WlanAppViewSmartDeauth);
     view_dispatcher_remove_view(app->view_dispatcher, WlanAppViewSniffer);
     view_dispatcher_remove_view(app->view_dispatcher, WlanAppViewEvilPortal);
     view_dispatcher_remove_view(app->view_dispatcher, WlanAppViewEvilPortalCaptured);
     view_dispatcher_remove_view(app->view_dispatcher, WlanAppViewLiveCreds);
     view_dispatcher_remove_view(app->view_dispatcher, WlanAppViewSdUpdate);
     view_dispatcher_remove_view(app->view_dispatcher, WlanAppViewWardrive);
+    view_dispatcher_remove_view(app->view_dispatcher, WlanAppViewSmbDownload);
+    view_dispatcher_remove_view(app->view_dispatcher, WlanAppViewAndroidTvRemote);
+    view_dispatcher_remove_view(app->view_dispatcher, WlanAppViewWebFs);
 
     submenu_free(app->submenu);
     widget_free(app->widget);
@@ -256,23 +361,28 @@ static void wlan_app_free(WlanApp* app) {
     wlan_handshake_view_free(app->view_handshake);
     wlan_handshake_channel_view_free(app->view_handshake_channel);
     wlan_deauther_view_free(app->view_deauther);
+    wlan_smart_deauth_view_free(app->view_smart_deauth);
     wlan_sniffer_view_free(app->sniffer_view_obj);
     wlan_evil_portal_view_free(app->evil_portal_view_obj);
     wlan_evil_portal_captured_view_free(app->evil_portal_captured_view_obj);
     wlan_live_creds_view_free(app->live_creds_view_obj);
     wlan_sd_update_view_free(app->view_sd_update);
     wlan_wardrive_view_free(app->view_wardrive);
+    wlan_smb_download_view_free(app->view_smb_download);
+    wlan_androidtv_remote_view_free(app->view_androidtv_remote);
+    wlan_webfs_view_free(app->view_webfs);
+    app->view_webfs = NULL;
 
     scene_manager_free(app->scene_manager);
     view_dispatcher_free(app->view_dispatcher);
 
-    free(app->ap_records);
-    free(app->devices);
+    furi_hal_psram_free(app->ap_records);
+    furi_hal_psram_free(app->devices);
     furi_string_free(app->text_buf);
 
     furi_record_close(RECORD_GUI);
     app->gui = NULL;
-    free(app);
+    furi_hal_psram_free(app);
 }
 
 /* --- Evil Portal RAM headroom -------------------------------------------------
@@ -282,6 +392,15 @@ static void wlan_app_free(WlanApp* app) {
  * before the user can navigate back to those features. Keep this list in sync
  * with wlan_app_alloc()/wlan_app_free(). */
 void wlan_app_portal_views_free(WlanApp* app) {
+    // The SMB worker stack is large; reclaim it if it is still around.
+    if(app->smb) {
+        wlan_smb_free(app->smb);
+        app->smb = NULL;
+    }
+    if(app->androidtv) {
+        wlan_androidtv_free(app->androidtv);
+        app->androidtv = NULL;
+    }
     if(!app->view_lan) return; // already freed
 
     view_dispatcher_remove_view(app->view_dispatcher, WlanAppViewLan);
@@ -302,6 +421,9 @@ void wlan_app_portal_views_free(WlanApp* app) {
     view_dispatcher_remove_view(app->view_dispatcher, WlanAppViewDeauther);
     wlan_deauther_view_free(app->view_deauther);
     app->view_deauther = NULL;
+    view_dispatcher_remove_view(app->view_dispatcher, WlanAppViewSmartDeauth);
+    wlan_smart_deauth_view_free(app->view_smart_deauth);
+    app->view_smart_deauth = NULL;
     view_dispatcher_remove_view(app->view_dispatcher, WlanAppViewSniffer);
     wlan_sniffer_view_free(app->sniffer_view_obj);
     app->sniffer_view_obj = NULL;
@@ -316,6 +438,15 @@ void wlan_app_portal_views_free(WlanApp* app) {
     view_dispatcher_remove_view(app->view_dispatcher, WlanAppViewWardrive);
     wlan_wardrive_view_free(app->view_wardrive);
     app->view_wardrive = NULL;
+    view_dispatcher_remove_view(app->view_dispatcher, WlanAppViewSmbDownload);
+    wlan_smb_download_view_free(app->view_smb_download);
+    app->view_smb_download = NULL;
+    view_dispatcher_remove_view(app->view_dispatcher, WlanAppViewAndroidTvRemote);
+    wlan_androidtv_remote_view_free(app->view_androidtv_remote);
+    app->view_androidtv_remote = NULL;
+    view_dispatcher_remove_view(app->view_dispatcher, WlanAppViewWebFs);
+    wlan_webfs_view_free(app->view_webfs);
+    app->view_webfs = NULL;
 }
 
 void wlan_app_portal_views_restore(WlanApp* app) {
@@ -340,6 +471,10 @@ void wlan_app_portal_views_restore(WlanApp* app) {
     app->view_deauther = wlan_deauther_view_alloc();
     view_set_context(app->view_deauther, app->view_dispatcher);
     view_dispatcher_add_view(app->view_dispatcher, WlanAppViewDeauther, app->view_deauther);
+    app->view_smart_deauth = wlan_smart_deauth_view_alloc();
+    view_set_context(app->view_smart_deauth, app->view_dispatcher);
+    view_dispatcher_add_view(
+        app->view_dispatcher, WlanAppViewSmartDeauth, app->view_smart_deauth);
     app->sniffer_view_obj = wlan_sniffer_view_alloc();
     app->view_sniffer = wlan_sniffer_view_get_view(app->sniffer_view_obj);
     view_dispatcher_add_view(app->view_dispatcher, WlanAppViewSniffer, app->view_sniffer);
@@ -352,6 +487,14 @@ void wlan_app_portal_views_restore(WlanApp* app) {
     app->view_wardrive = wlan_wardrive_view_alloc();
     view_set_context(app->view_wardrive, app->view_dispatcher);
     view_dispatcher_add_view(app->view_dispatcher, WlanAppViewWardrive, app->view_wardrive);
+    app->view_smb_download = wlan_smb_download_view_alloc();
+    view_dispatcher_add_view(
+        app->view_dispatcher, WlanAppViewSmbDownload, app->view_smb_download);
+    app->view_androidtv_remote = wlan_androidtv_remote_view_alloc();
+    view_dispatcher_add_view(
+        app->view_dispatcher, WlanAppViewAndroidTvRemote, app->view_androidtv_remote);
+    app->view_webfs = wlan_webfs_view_alloc();
+    view_dispatcher_add_view(app->view_dispatcher, WlanAppViewWebFs, app->view_webfs);
 }
 
 /* Last-resort reset, used ONLY when Bluetooth can no longer be restarted in this
@@ -367,12 +510,33 @@ static void wlan_app_flush_and_reset(void) {
 }
 
 int32_t wlan_app(void* args) {
-    UNUSED(args);
+    /* The global WiFi switch owns the radio: when it is off, every
+     * WiFi-dependent tool explains why instead of failing silently. */
+    if(!wlan_hal_is_user_enabled()) {
+        DialogsApp* dialogs = furi_record_open(RECORD_DIALOGS);
+        DialogMessage* msg = dialog_message_alloc();
+        dialog_message_set_header(msg, "WiFi is off", 64, 8, AlignCenter, AlignTop);
+        dialog_message_set_text(
+            msg,
+            "Turn WiFi on in the\nControl Centre",
+            64,
+            34,
+            AlignCenter,
+            AlignCenter);
+        dialog_message_set_buttons(msg, NULL, NULL, "OK");
+        dialog_message_show(dialogs, msg);
+        dialog_message_free(msg);
+        furi_record_close(RECORD_DIALOGS);
+        return 0;
+    }
 
-    /* Release Bluetooth for WiFi. This is the reversible teardown now, so it is
-     * safe to do before the gate: bailing out here leaves BLE restartable and
-     * must NOT reboot the device. */
-    wlan_hal_release_bt();
+    /* Release Bluetooth for WiFi only if the global WiFi service has not
+     * already brought the radio up. With global WiFi on the BT stack is
+     * already down and the HAL keeps the handover flags; bailing out at the
+     * heap gate below leaves BLE restartable and must NOT reboot. */
+    if(!wlan_hal_is_started()) {
+        wlan_hal_release_bt();
+    }
 
     /* Bail cleanly if the heap is too depleted to allocate the app safely
      * (e.g. right after a radio app like BLE Spam leaked memory) — otherwise a
@@ -400,9 +564,50 @@ int32_t wlan_app(void* args) {
     }
 
     WlanApp* app = wlan_app_alloc();
-    scene_manager_next_scene(app->scene_manager, WlanAppSceneMain);
+    const char* arg = args;
+    if(arg && strcmp(arg, "webfs") == 0) {
+        /* Launched from the desktop menu: open the Web-Filesystem flow directly
+         * (info scene if a global WiFi connection is already live, else the
+         * Select Wifi / Built-in SoftAP menu). Reconstruct the connected AP so
+         * the info scene shows its real SSID, not a generic label. */
+        const bool sta_connected = wlan_hal_is_connected();
+        wifi_ap_record_t ap = {0};
+        if(sta_connected && wlan_hal_get_connected_ap(&ap)) {
+            strncpy(
+                app->connected_ap.ssid,
+                (const char*)ap.ssid,
+                sizeof(app->connected_ap.ssid) - 1);
+            memcpy(app->connected_ap.bssid, ap.bssid, sizeof(app->connected_ap.bssid));
+            app->connected_ap.rssi = ap.rssi;
+            app->connected_ap.channel = ap.primary;
+            app->connected_ap.authmode = ap.authmode;
+            app->connected_ap.is_open = (ap.authmode == WIFI_AUTH_OPEN);
+            app->connected = true;
+        }
+        if(sta_connected) {
+            scene_manager_set_scene_state(
+                app->scene_manager, WlanAppSceneWebFsInfo, 0 /* STA */);
+            scene_manager_next_scene(app->scene_manager, WlanAppSceneWebFsInfo);
+        } else {
+            scene_manager_next_scene(app->scene_manager, WlanAppSceneWebFsMenu);
+        }
+    } else {
+        scene_manager_next_scene(app->scene_manager, WlanAppSceneMain);
+    }
     view_dispatcher_run(app->view_dispatcher);
     wlan_app_free(app);
+
+    if(wlan_hal_is_user_enabled()) {
+        if(!wlan_hal_is_connected()) {
+            /* A monitor-mode scene left the STA down: let the WiFi service
+             * reconnect its saved network while the global switch stays on. */
+            Wifi* wifi = furi_record_open(RECORD_WIFI);
+            wifi_enable(wifi);
+            furi_record_close(RECORD_WIFI);
+        }
+        FURI_LOG_I("WlanApp", "WiFi closed — global WiFi stays on");
+        return 0;
+    }
 
     /* WiFi is fully deinitialised by wlan_hal_stop() inside wlan_app_free(), so
      * its driver RAM is already back in the heap. Bluetooth only needs a reboot

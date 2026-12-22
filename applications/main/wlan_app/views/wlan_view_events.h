@@ -62,4 +62,24 @@ typedef enum {
     WlanAppCustomEventUpdateSdFinished = 202,
 
     WlanAppCustomEventWardriveStop = 210,
+
+    WlanAppCustomEventSmartDeauthToggle = 220,
+
+    WlanAppCustomEventSmbInputDone = 230,
+    WlanAppCustomEventSmbRetry = 231,
+    WlanAppCustomEventSmbDownloadConfirm = 232,
+    WlanAppCustomEventSmbDownloadCancel = 233,
+
+    WlanAppCustomEventAndroidTvPinDone = 260,
+    WlanAppCustomEventAndroidTvRetry = 261,
+
+    WlanAppCustomEventAirSnitchRetry = 270,
+
+    WlanAppCustomEventWebFsSelectWifi = 300,
+    WlanAppCustomEventWebFsDedicatedAp = 301,
+    WlanAppCustomEventWebFsApSsid = 302,
+    WlanAppCustomEventWebFsApPassword = 303,
+    WlanAppCustomEventWebFsApAddress = 304,
+    WlanAppCustomEventWebFsApStart = 305,
+    WlanAppCustomEventWebFsInputDone = 306,
 } WlanAppCustomEvent;

@@ -295,9 +295,14 @@ static int32_t subghz_frequency_analyzer_worker_thread(void* context) {
 SubGhzFrequencyAnalyzerWorker* subghz_frequency_analyzer_worker_alloc(void* context) {
     furi_assert(context);
     SubGhzFrequencyAnalyzerWorker* instance = malloc(sizeof(SubGhzFrequencyAnalyzerWorker));
+    if(!instance) return NULL;
 
     instance->thread = furi_thread_alloc_ex(
         "SubGhzFAWorker", 4096, subghz_frequency_analyzer_worker_thread, instance);
+    if(!instance->thread) {
+        free(instance);
+        return NULL;
+    }
     SubGhz* subghz = context;
     instance->setting = subghz_txrx_get_setting(subghz->txrx);
     instance->trigger_level = subghz->last_settings->frequency_analyzer_trigger;

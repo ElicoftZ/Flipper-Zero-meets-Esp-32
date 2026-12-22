@@ -2,6 +2,7 @@
 #include <gui/scene_manager.h>
 
 #include <btshim.h>
+#include <wifi/wifi.h>
 #include <furi_hal_big_fap.h>
 #include <loader/loader.h>
 #include <momentum/settings.h>
@@ -33,7 +34,29 @@ static bool desktop_lock_menu_bt_enabled(void) {
     return settings.enabled;
 }
 
+static bool desktop_lock_menu_wifi_enabled(void) {
+    Wifi* wifi = furi_record_open(RECORD_WIFI);
+    const bool enabled = wifi_is_enabled(wifi);
+    furi_record_close(RECORD_WIFI);
+    return enabled;
+}
+
+/* Saved Hold-OK app path; NULL/empty/`?` means no app is configured. */
+static const char* desktop_lock_menu_favorite_app_path(const Desktop* desktop) {
+    const FavoriteApp* app = &desktop->settings.favorite_apps[FavoriteAppOkLong];
+    if(app->name_or_path[0] == '\0') return NULL;
+    if(app->name_or_path[0] == '?' && app->name_or_path[1] == '\0') return NULL;
+    return app->name_or_path;
+}
+
 static void desktop_lock_menu_set_bt_enabled(bool enabled) {
+    if(enabled) {
+        /* Shared radio: enabling Bluetooth switches the global WiFi off first
+         * (the WiFi service also restores Bluetooth itself when disabled). */
+        Wifi* wifi = furi_record_open(RECORD_WIFI);
+        if(wifi_is_enabled(wifi)) wifi_disable(wifi);
+        furi_record_close(RECORD_WIFI);
+    }
     Bt* bt = furi_record_open(RECORD_BT);
     BtSettings settings;
     bt_get_settings(bt, &settings);
@@ -54,6 +77,7 @@ static void desktop_scene_lock_menu_refresh(Desktop* desktop) {
         LOCK_MENU_USB_AVAILABLE,
         qflipper_bridge_is_active(),
         desktop_lock_menu_bt_enabled(),
+        desktop_lock_menu_wifi_enabled(),
         furi_hal_big_fap_is_active(),
         notification_status_led_get(desktop->notification),
         momentum_settings.dark_mode,
@@ -106,6 +130,22 @@ bool desktop_scene_lock_menu_on_event(void* context, SceneManagerEvent event) {
             consumed = true;
             break;
 
+        case DesktopLockMenuEventWifiToggle: {
+            /* Global WiFi switch: enabling shuts Bluetooth down in the WiFi
+             * service and auto-reconnects the saved network; disabling drops
+             * the radio and hands Bluetooth back. */
+            Wifi* wifi = furi_record_open(RECORD_WIFI);
+            if(wifi_is_enabled(wifi)) {
+                wifi_disable(wifi);
+            } else {
+                wifi_enable(wifi);
+            }
+            furi_record_close(RECORD_WIFI);
+            desktop_scene_lock_menu_refresh(desktop);
+            consumed = true;
+            break;
+        }
+
         case DesktopLockMenuEventMeshClients:
             /* T-Embed ist immer Master; der Master-Mesh-Service läuft on-demand in
              * der Mesh-Clients-Scene. */
@@ -145,6 +185,22 @@ bool desktop_scene_lock_menu_on_event(void* context, SceneManagerEvent event) {
             momentum_settings.dark_mode = !momentum_settings.dark_mode;
             momentum_settings_save();
             desktop_scene_lock_menu_refresh(desktop);
+            consumed = true;
+            break;
+
+        case DesktopLockMenuEventFavoriteApp: {
+            const char* path = desktop_lock_menu_favorite_app_path(desktop);
+            if(path) {
+                scene_manager_previous_scene(desktop->scene_manager);
+                loader_start_detached_with_gui_error(desktop->loader, path, NULL);
+            }
+            consumed = true;
+            break;
+        }
+
+        case DesktopLockMenuEventWebFs:
+            /* Web-Filesystem lives in the WiFi app; launch it into that flow. */
+            loader_start_detached_with_gui_error(desktop->loader, "wlan", "webfs");
             consumed = true;
             break;
 

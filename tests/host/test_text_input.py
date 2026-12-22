@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Host regression: compile actual model, layouts, handlers and event callback.
 Usage: python3 tests/host/test_text_input.py [path/to/text_input.c]
-Rendering, model lifecycle and hardware are outside this harness.
+
+Compiles and runs the real handlers twice: once with BOARD_INPUT_DPAD=1
+(Cardputer physical arrow keys) and once with BOARD_INPUT_DPAD=0 (T-Embed
+single-axis rotary encoder). Rendering, model lifecycle and hardware are
+outside this harness.
 """
 import os
 from pathlib import Path
@@ -31,7 +35,7 @@ typedef void FuriString;
 typedef struct TextInput TextInput;
 typedef void (*TextInputCallback)(void*);
 typedef bool (*TextInputValidatorCallback)(const char*, FuriString*, void*);
-typedef enum {InputKeyUp, InputKeyDown, InputKeyRight, InputKeyLeft, InputKeyOk, InputKeyBack} InputKey;
+typedef enum {InputKeyUp, InputKeyDown, InputKeyRight, InputKeyLeft, InputKeyOk, InputKeyBack, InputKeyMAX} InputKey;
 typedef enum {InputTypePress, InputTypeRelease, InputTypeShort, InputTypeLong, InputTypeRepeat, InputTypeText} InputType;
 typedef struct {InputKey key; InputType type;} InputEvent;
 static void* view_get_model(View* view) { return view; }
@@ -58,29 +62,71 @@ static void save(void* ctx) { assert(ctx == &saves); saves++; }
 static bool reject(const char* s, FuriString* msg, void* ctx) {
     (void)s; (void)msg; (void)ctx; return false;
 }
+static void expect_nav(
+    TextInputModel* layout,
+    unsigned row,
+    unsigned col,
+    InputKey key,
+    unsigned* er,
+    unsigned* ec) {
+    unsigned r = row, c = col;
+#if defined(BOARD_INPUT_DPAD) && BOARD_INPUT_DPAD
+    /* Cardputer physical arrow keys: Up/Down change row, Left/Right step
+     * along the keys and wrap across rows. */
+    if(key == InputKeyUp) {
+        if(r > 0) r--;
+        unsigned last = get_row_size(layout, r) - 1;
+        if(c > last) c = last;
+    } else if(key == InputKeyDown) {
+        if(r < 2) r++;
+        unsigned last = get_row_size(layout, r) - 1;
+        if(c > last) c = last;
+    } else if(key == InputKeyLeft) {
+        if(c) c--;
+        else { r = (r + 2) % 3; c = get_row_size(layout, r) - 1; }
+    } else {
+        if(c + 1 < get_row_size(layout, r)) c++;
+        else { r = (r + 1) % 3; c = 0; }
+    }
+#else
+    /* T-Embed rotary encoder: plain rotation (Up/Down) steps along the keys
+     * and wraps rows; OK+rotation (Left/Right) changes row. */
+    if(key == InputKeyUp) {
+        if(c) c--;
+        else { r = (r + 2) % 3; c = get_row_size(layout, r) - 1; }
+    } else if(key == InputKeyDown) {
+        if(c + 1 < get_row_size(layout, r)) c++;
+        else { r = (r + 1) % 3; c = 0; }
+    } else if(key == InputKeyLeft) {
+        if(r > 0) {
+            r--;
+            unsigned last = get_row_size(layout, r) - 1;
+            if(c > last) c = last;
+        }
+    } else {
+        if(r < 2) {
+            r++;
+            unsigned last = get_row_size(layout, r) - 1;
+            if(c > last) c = last;
+        }
+    }
+#endif
+    *er = r;
+    *ec = c;
+}
 int main(void) {
     char buf[32] = "abc";
     const InputKey keys[] = {InputKeyUp, InputKeyDown, InputKeyLeft, InputKeyRight};
     const InputType types[] = {InputTypeShort, InputTypeLong, InputTypeRepeat};
-    // Exhaust every valid key position in both keyboards and all navigation event types.
-    for(unsigned kb = 0; kb < 2; kb++) for(unsigned t = 0; t < 3; t++)
+    // Exhaust every valid key position in all three keyboards and navigation event types.
+    for(unsigned kb = 0; kb < 3; kb++) for(unsigned t = 0; t < 3; t++)
     for(unsigned row = 0; row < 3; row++) {
         TextInputModel layout = fresh(buf, sizeof(buf)); layout.selected_keyboard = kb;
         for(unsigned col = 0; col < get_row_size(&layout, row); col++)
         for(unsigned k = 0; k < 4; k++) {
             TextInputModel m = layout; m.selected_row = row; m.selected_column = col;
-            unsigned er = row, ec = col;
-            if(keys[k] == InputKeyUp && row > 0) er--;
-            if(keys[k] == InputKeyDown && row < 2) er++;
-            if(keys[k] == InputKeyUp || keys[k] == InputKeyDown) {
-                unsigned last = get_row_size(&layout, er) - 1;
-                if(ec > last) ec = last;
-            } else if(keys[k] == InputKeyLeft) {
-                if(col) ec--; else { er = (row + 2) % 3; ec = get_row_size(&layout, er) - 1; }
-            } else {
-                if(col + 1 < get_row_size(&layout, row)) ec++;
-                else { er = (row + 1) % 3; ec = 0; }
-            }
+            unsigned er, ec;
+            expect_nav(&layout, row, col, keys[k], &er, &ec);
             CHECK(send(&m, keys[k], types[t]));
             CHECK(m.selected_row == er && m.selected_column == ec);
             CHECK(!m.cursor_select && m.cursor_pos == 3 && strcmp(buf, "abc") == 0);
@@ -92,8 +138,16 @@ int main(void) {
         TextInputModel m = fresh(buf, sizeof(buf)); m.cursor_select = true;
         m.cursor_pos = pos; m.clear_default_text = true;
         CHECK(send(&m, keys[k], types[t]));
-        if(keys[k] == InputKeyLeft || keys[k] == InputKeyRight) {
-            unsigned expected = keys[k] == InputKeyLeft ? (pos ? pos - 1 : 0) : (pos < 3 ? pos + 1 : 3);
+        bool moves, left;
+#if defined(BOARD_INPUT_DPAD) && BOARD_INPUT_DPAD
+        moves = (keys[k] == InputKeyLeft || keys[k] == InputKeyRight);
+        left = (keys[k] == InputKeyLeft);
+#else
+        moves = (keys[k] == InputKeyUp || keys[k] == InputKeyDown);
+        left = (keys[k] == InputKeyUp);
+#endif
+        if(moves) {
+            unsigned expected = left ? (pos ? pos - 1 : 0) : (pos < 3 ? pos + 1 : 3);
             CHECK(m.cursor_pos == expected && m.cursor_select && !m.clear_default_text);
         } else CHECK(m.cursor_pos == pos && !m.cursor_select && m.clear_default_text);
         CHECK(m.selected_row == 0 && m.selected_column == 0 && strcmp(buf, "abc") == 0);
@@ -119,11 +173,18 @@ int main(void) {
     CHECK(send(&m, InputKeyOk, InputTypeLong)); CHECK(strcmp(buf, "aqQbc") == 0);
     m.selected_row = 1; m.selected_column = 9;
     CHECK(send(&m, InputKeyOk, InputTypeShort)); CHECK(strcmp(buf, "aqbc") == 0);
+    // Switch cycles through letters, symbols and the extra punctuation sheet.
     m.selected_row = 2; m.selected_column = 0;
     CHECK(send(&m, InputKeyOk, InputTypeShort)); CHECK(m.selected_keyboard == 1);
+    m.selected_row = 2; m.selected_column = 0;
+    CHECK(send(&m, InputKeyOk, InputTypeShort)); CHECK(m.selected_keyboard == 2);
+    m.selected_row = 2; m.selected_column = 0;
     CHECK(send(&m, InputKeyOk, InputTypeShort)); CHECK(m.selected_keyboard == 0);
     m.selected_column = 12; switch_keyboard(&m); CHECK(m.selected_column == 9);
-    m.selected_column = 6; m.callback = save; m.callback_context = &saves;
+    m.selected_keyboard = 2; m.selected_row = 1; m.selected_column = 6;
+    switch_keyboard(&m); CHECK(m.selected_keyboard == 0 && m.selected_column == 6);
+    m.selected_row = 2; m.selected_column = 6; m.selected_keyboard = 1;
+    m.callback = save; m.callback_context = &saves;
     m.minimum_length = 31; CHECK(send(&m, InputKeyOk, InputTypeShort)); CHECK(saves == 0);
     m.minimum_length = 1; m.validator_callback = reject;
     CHECK(send(&m, InputKeyOk, InputTypeShort)); CHECK(m.validator_message_visible && timer_starts == 1 && saves == 0);
@@ -133,10 +194,41 @@ int main(void) {
     CHECK(send(&m, (InputKey)'X', InputTypeText)); CHECK(strcmp(full, "abc") == 0);
     CHECK(send(&m, InputKeyOk, InputTypeShort)); CHECK(strcmp(full, "abc") == 0);
     char empty[4] = ""; m = fresh(empty, sizeof(empty)); m.cursor_select = true;
-    CHECK(send(&m, InputKeyLeft, InputTypeShort)); CHECK(m.cursor_pos == 0);
-    CHECK(send(&m, InputKeyRight, InputTypeShort)); CHECK(m.cursor_pos == 0);
+#if defined(BOARD_INPUT_DPAD) && BOARD_INPUT_DPAD
+    const InputKey cursor_left = InputKeyLeft, cursor_right = InputKeyRight;
+#else
+    const InputKey cursor_left = InputKeyUp, cursor_right = InputKeyDown;
+#endif
+    CHECK(send(&m, cursor_left, InputTypeShort)); CHECK(m.cursor_pos == 0);
+    CHECK(send(&m, cursor_right, InputTypeShort)); CHECK(m.cursor_pos == 0);
     CHECK(send(&m, InputKeyOk, InputTypeShort)); CHECK(m.clear_default_text);
-    for(unsigned kb = 0; kb < 2; kb++) {
+    // Extra punctuation keyboard emits the missing printable characters.
+    char sym[8] = ""; m = fresh(sym, sizeof(sym)); m.selected_keyboard = 2;
+    m.selected_row = 0; m.selected_column = 0;
+    CHECK(send(&m, InputKeyOk, InputTypeShort)); CHECK(strcmp(sym, "\"") == 0 && m.cursor_pos == 1);
+    m.clear_default_text = true; m.selected_row = 0; m.selected_column = 1;
+    CHECK(send(&m, InputKeyOk, InputTypeShort)); CHECK(strcmp(sym, "/") == 0);
+    m.clear_default_text = true; m.selected_row = 0; m.selected_column = 2;
+    CHECK(send(&m, InputKeyOk, InputTypeShort)); CHECK(strcmp(sym, "\\") == 0);
+    m.clear_default_text = true; m.selected_row = 0; m.selected_column = 3;
+    CHECK(send(&m, InputKeyOk, InputTypeShort)); CHECK(strcmp(sym, "|") == 0);
+    m.clear_default_text = true; m.selected_row = 1; m.selected_column = 0;
+    CHECK(send(&m, InputKeyOk, InputTypeShort)); CHECK(strcmp(sym, "<") == 0);
+    m.clear_default_text = true; m.selected_row = 1; m.selected_column = 1;
+    CHECK(send(&m, InputKeyOk, InputTypeShort)); CHECK(strcmp(sym, ">") == 0);
+    m.clear_default_text = true; m.selected_row = 1; m.selected_column = 2;
+    CHECK(send(&m, InputKeyOk, InputTypeShort)); CHECK(strcmp(sym, ":") == 0);
+    m.clear_default_text = true; m.selected_row = 2; m.selected_column = 1;
+    CHECK(send(&m, InputKeyOk, InputTypeShort)); CHECK(strcmp(sym, "?") == 0);
+    m.clear_default_text = true; m.selected_row = 2; m.selected_column = 2;
+    CHECK(send(&m, InputKeyOk, InputTypeShort)); CHECK(strcmp(sym, "*") == 0);
+    // Leaving the symbol sheet returns to lowercase letters when text exists.
+    char mixed[8] = ""; m = fresh(mixed, sizeof(mixed)); m.selected_keyboard = 2;
+    m.selected_row = 0; m.selected_column = 0;
+    CHECK(send(&m, InputKeyOk, InputTypeShort)); CHECK(strcmp(mixed, "\"") == 0);
+    m.selected_keyboard = 0; m.selected_row = 0; m.selected_column = 0;
+    CHECK(send(&m, InputKeyOk, InputTypeShort)); CHECK(strcmp(mixed, "\"q") == 0);
+    for(unsigned kb = 0; kb < 3; kb++) {
         char credential[12] = "";
         m = fresh(credential, sizeof(credential));
         m.masked = true;
@@ -151,14 +243,17 @@ int main(void) {
         CHECK(get_selected_char(&m) == ENTER_KEY);
         CHECK(send(&m, InputKeyOk, InputTypeShort)); CHECK(saves == 2 + kb);
     }
-    printf("PASS: %u assertions (real production handlers and input callback)\n", checks);
+    printf("PASS: %u assertions (real production handlers and input callback, BOARD_INPUT_DPAD=%u)\n",
+           checks, (unsigned)(BOARD_INPUT_DPAD));
 }
 '''
 with tempfile.TemporaryDirectory(prefix='text-input-test-') as tmp:
-    cfile = Path(tmp) / 'test.c'
-    exe = Path(tmp) / 'test'
-    cfile.write_text(shim + model + handlers + cases)
-    subprocess.run([os.environ.get('CC', 'cc'), '-std=c11', '-g', '-O1',
-                    '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
-                    str(cfile), '-o', str(exe)], check=True)
-    subprocess.run([str(exe)], check=True)
+    for dpad in (0, 1):
+        cfile = Path(tmp) / f'test_dpad{dpad}.c'
+        exe = Path(tmp) / f'test_dpad{dpad}'
+        cfile.write_text(shim + model + handlers + cases)
+        subprocess.run([os.environ.get('CC', 'cc'), '-std=c11', '-g', '-O1',
+                        f'-DBOARD_INPUT_DPAD={dpad}',
+                        '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
+                        str(cfile), '-o', str(exe)], check=True)
+        subprocess.run([str(exe)], check=True)

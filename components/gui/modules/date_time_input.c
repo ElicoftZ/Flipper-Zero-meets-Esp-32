@@ -406,6 +406,9 @@ DateTimeInput* date_time_input_alloc(void) {
     date_time_input->view = view_alloc();
     view_allocate_model(date_time_input->view, ViewModelTypeLocking, sizeof(DateTimeInputModel));
     view_set_context(date_time_input->view, date_time_input);
+    /* Keep both encoder axes: Up/Down select the row and Left/Right the
+     * date/time column (OK+rotation on the T-Embed). */
+    view_set_input_mode(date_time_input->view, ViewInputModeRaw);
     view_set_draw_callback(date_time_input->view, date_time_input_view_draw_callback);
     view_set_input_callback(date_time_input->view, date_time_input_view_input_callback);
 

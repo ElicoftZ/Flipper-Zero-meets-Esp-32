@@ -54,11 +54,11 @@ typedef enum {
     DesktopControlCenterStyleCount,
 } DesktopControlCenterStyle;
 
-/* One tile slot in the Momentum Control Centre grid (slots 0..5; brightness
+/* One tile slot in the Momentum Control Centre grid (slots 0..7; brightness
  * and volume keep the two fixed slider slots). Values are stored in
  * DesktopSettings.control_center_layout and must stay in step with the CcId
  * order in desktop_view_lock_menu.c. */
-#define DESKTOP_CONTROL_CENTER_TILE_COUNT 6
+#define DESKTOP_CONTROL_CENTER_TILE_COUNT 8
 typedef enum {
     DesktopControlCenterNone = 0,
     DesktopControlCenterQflipper,
@@ -69,6 +69,9 @@ typedef enum {
     DesktopControlCenterStatusLed,
     DesktopControlCenterDarkMode,
     DesktopControlCenterLock,
+    DesktopControlCenterFavoriteApp,
+    DesktopControlCenterWebFs,
+    DesktopControlCenterWifi,
     DesktopControlCenterChoiceCount,
 } DesktopControlCenterTile;
 

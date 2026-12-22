@@ -60,6 +60,8 @@ void lora_gfx_clear(LoraGfx* gfx, uint16_t color);
 
 void lora_gfx_fill(LoraGfx* gfx, int x, int y, int w, int h, uint16_t color);
 void lora_gfx_frame(LoraGfx* gfx, int x, int y, int w, int h, uint16_t color);
+/* One-pixel outline circle (range rings on the Map screen). */
+void lora_gfx_circle(LoraGfx* gfx, int cx, int cy, int r, uint16_t color);
 /* Filled rectangle with 2 px stepped corners: chat bubble / list highlight. */
 void lora_gfx_bubble(LoraGfx* gfx, int x, int y, int w, int h, uint16_t color);
 

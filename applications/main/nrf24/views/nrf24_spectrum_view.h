@@ -9,6 +9,7 @@ typedef struct {
     uint16_t sweep_count;
     bool running;
     bool hardware_ok;
+    bool no_ram;
 } Nrf24SpectrumModel;
 
 View* nrf24_spectrum_view_alloc(void);

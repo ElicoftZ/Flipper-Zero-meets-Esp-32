@@ -480,38 +480,38 @@ static bool is_file_list_load_required(ArchiveBrowserViewModel* model) {
 
 static inline void
     archive_view_menu_input_processing(ArchiveBrowserView* browser, InputEvent* event) {
-    // only InputShort type
-    if(event->key == InputKeyUp || event->key == InputKeyDown) {
+    // only InputShort/Long type
+    if(event->key == InputKeyUp || event->key == InputKeyDown || event->key == InputKeyLeft ||
+       event->key == InputKeyRight) {
         with_view_model(
             browser->view,
             ArchiveBrowserViewModel * model,
             {
                 size_t size_menu = menu_array_size(model->context_menu);
-                if(event->key == InputKeyUp) {
+                if(event->key == InputKeyUp || event->key == InputKeyLeft) {
                     model->menu_idx = ((model->menu_idx - 1) + size_menu) % size_menu;
-                } else if(event->key == InputKeyDown) {
+                } else {
                     model->menu_idx = (model->menu_idx + 1) % size_menu;
                 }
             },
             true);
-    } else if(event->key == InputKeyLeft || event->key == InputKeyRight) {
-        with_view_model(
-            browser->view,
-            ArchiveBrowserViewModel * model,
-            {
-                ArchiveFile_t* selected =
-                    files_array_get(model->files, model->item_idx - model->array_offset);
-
-                if(model->tab_idx != ArchiveTabFavorites) {
-                    model->menu_file_manage = !model->menu_file_manage;
-                    model->menu_idx = 0;
-                    menu_array_reset(model->context_menu);
-                    selected->fav =
-                        archive_is_favorite("%s", furi_string_get_cstr(selected->path));
-                }
-            },
-            true);
     } else if(event->key == InputKeyOk) {
+        if(event->type == InputTypeLong) {
+            /* Long-press Ok inside the menu switches between the item-action
+             * list and the file-manage list (folders/non-app files). */
+            with_view_model(
+                browser->view,
+                ArchiveBrowserViewModel * model,
+                {
+                    if(model->menu_can_switch) {
+                        model->menu_file_manage = !model->menu_file_manage;
+                        model->menu_idx = 0;
+                        menu_array_reset(model->context_menu);
+                    }
+                },
+                true);
+            return;
+        }
         uint32_t idx;
         with_view_model(
             browser->view,
@@ -547,11 +547,32 @@ static bool archive_view_input(InputEvent* event, void* context) {
         },
         false);
 
+    /* Track whether Ok is physically held (the T-Embed emits Ok Press before
+     * each OK+rotation Left/Right while opening the item menu). Updated even
+     * inside the menu or while loading so releasing Ok cannot leave the flag
+     * stuck. */
+    if(event->key == InputKeyOk) {
+        if(event->type == InputTypePress) {
+            with_view_model(
+                browser->view,
+                ArchiveBrowserViewModel * model,
+                { model->ok_held = true; },
+                true);
+        } else if(event->type == InputTypeRelease) {
+            with_view_model(
+                browser->view,
+                ArchiveBrowserViewModel * model,
+                { model->ok_held = false; },
+                true);
+        }
+    }
+
     if(is_loading) {
         return false;
     }
+
     if(in_menu) {
-        if(event->type != InputTypeShort) {
+        if(event->type != InputTypeShort && event->type != InputTypeLong) {
             return true; // RETURN
         }
         archive_view_menu_input_processing(browser, event);
@@ -559,6 +580,15 @@ static bool archive_view_input(InputEvent* event, void* context) {
         if(event->type == InputTypeShort) {
             if(event->key == InputKeyLeft || event->key == InputKeyRight) {
                 if(move_fav_mode) return false;
+                // While OK is held (opening the item menu), Left/Right must
+                // not switch tabs — that would kick the user out of a folder.
+                bool ok_held;
+                with_view_model(
+                    browser->view,
+                    ArchiveBrowserViewModel * model,
+                    { ok_held = model->ok_held; },
+                    false);
+                if(ok_held) return true;
                 with_view_model(
                     browser->view,
                     ArchiveBrowserViewModel * model,
@@ -655,9 +685,12 @@ static bool archive_view_input(InputEvent* event, void* context) {
                         browser->callback(ArchiveBrowserEventFileMenuOpen, browser->context);
                     }
                 } else if(event->type == InputTypeLong) {
+                    /* Long-press Ok opens the item menu for any file type
+                     * (folder, app, regular file) — this is the shortcut
+                     * reached while holding Ok and rotating the encoder. */
                     if(move_fav_mode) {
                         browser->callback(ArchiveBrowserEventSaveFavMove, browser->context);
-                    } else if(folder || favorites) {
+                    } else {
                         browser->callback(ArchiveBrowserEventFileMenuOpen, browser->context);
                     }
                 }
@@ -702,8 +735,9 @@ static void browser_view_exit(void* context) {
 ArchiveBrowserView* browser_alloc(void) {
     ArchiveBrowserView* browser = malloc(sizeof(ArchiveBrowserView));
     browser->view = view_alloc();
-    view_allocate_model(browser->view, ViewModelTypeLocking, sizeof(ArchiveBrowserViewModel));
     view_set_context(browser->view, browser);
+    view_set_input_mode(browser->view, ViewInputModeRaw);
+    view_allocate_model(browser->view, ViewModelTypeLocking, sizeof(ArchiveBrowserViewModel));
     view_set_draw_callback(browser->view, archive_view_render);
     view_set_input_callback(browser->view, archive_view_input);
     view_set_enter_callback(browser->view, browser_view_enter);
@@ -721,6 +755,7 @@ ArchiveBrowserView* browser_alloc(void) {
             menu_array_init(model->context_menu);
             model->tab_idx = TAB_DEFAULT;
             model->clipboard_mode = CLIPBOARD_MODE_OFF;
+            model->ok_held = false;
         },
         true);
 

@@ -87,7 +87,7 @@ External CC1101 receiver/transmitter for 433–868 MHz signals.
 - **LoRa** *(Cap LoRa / SX1262)* — raw LoRa PHY: 915 / 868 / 433.920 MHz, SF7–12, BW 125/250/500 kHz, CR 4/5–4/8, preamble 8/12/16, CRC on/off, sync 0x12/0x34 and PWR −9/+5/+14/+22 dBm. **RANGE** presets Short/Medium/Long/Max (plus `custom`) and a link-budget reach row marked `est`. OK sends a 16-byte frame, a long OK opens a single 5 s RX window (RSSI/SNR + hex head). Raw PHY only — no LoRaWAN join, no encryption
 - **Jammer** — one channel at a time over 300–348 / 387–464 / 779–928 MHz or all three, strategies CW / Flood / Sweep, and a **PWR** field (−9/+5/+14/+22 dBm on the SX1262, −15/0/7/12 dBm on the CC1101) shown next to its own reach `est` and the measured hop rate
 - **Limitation:** OOK presets show `unsupported on Cap LoRa` on that radio, and the jammer's `CW` refuses with `no OOK on Cap LoRa` — the SX1262 has no OOK modulator and no constant carrier
-- **Limitation:** AES-encrypted manufacturer keystores (`keeloq_mfcodes`, `nice_flor_s`, `alutech_at_4n`) are not decryptable on this port — only the plain-text `keeloq_mfcodes_user` works for Keeloq decoding.
+- **Limitation:** AES-encrypted manufacturer keystores (`keeloq_mfcodes`, `nice_flor_s`, `alutech_at_4n`) are not decryptable on this port — only the plain-text `keeloq_mfcodes_user` works for Keeloq decoding. KeeLoq ERREKA (type 12), PUJOL (13), AERF (14) and SIMPLE_JCM (15) are supported; add their manufacturer keys to `keeloq_mfcodes_user` with the matching learning type. Pecinin signals (no button in Fix) are handled.
 
 #### Sub-GHz Remote
 Multi-button remote layouts that batch saved `.sub` files. Map Up/Down/Left/Right/OK to individual transmit signals; switch between persistent remote profiles.
@@ -97,11 +97,15 @@ Full WiFi pentest toolkit.
 - **Scanner** — SSID, BSSID, channel, RSSI, auth mode
 - **Connect** — auto-detect WPA/WPA2/WPA3, password input or saved password lookup (`/ext/wifi/<ssid>.txt`)
 - **Deauther** — SSID-mode (single AP) or Channel-mode (all on channel)
+- **Smart Deauth** — pick a target AP and clients, choose targeted or broadcast deauth, reason code and burst/continuous timing; **OK** starts/stops, **BACK** exits, shows frames sent and live status (`WiFi is off`, `AP is gone`, `Radio busy`), and restores the previous WiFi connection on exit
 - **Sniffer** — capture packets to PCAP
 - **Handshake capture** — record EAPOL 4-way handshakes, optionally with deauth trigger
 - **AirSnitch** — auto-bruteforce target with password list
 - **Beacon Spam** — Funny SSIDs / Rickroll / Random / Custom
 - **Network Scan / Port Scan** — host discovery + 19 common-port probe on the connected network
+- **Android TV** — scan for Android/Google TV devices, pair once with the 6-hex PIN shown on the TV, then use an on-screen remote (D-pad, OK, Back/Home, volume, media and power); the pairing certificate is kept in `/ext/wifi/androidtv/`
+- **SMB Browser** — connect to SMB2/3 hosts and shares with guest or username/password login, browse folders, and download files or whole folders to `/ext/wifi/smb/<server-ip>/<share>/` with live progress and cancel; shows the destination, confirms before overwriting, reports DNS/login/share/RAM failures clearly, and releases the SMB session and sockets on exit
+- **Web-Filesystem** — HTTP file server for the SD card (Sor3nt v2.0.0 port): launch from **WiFi → Web-Filesystem** or the desktop menu (Control Centre), choose the connected WiFi network or the built-in SoftAP (`Flipper32` / `esp32ftw`, address `192.168.4.1`), and manage `/ext` in the browser — upload, download, rename, delete, create folders, and drag & drop files and whole folders. Chunked transfers with live on-screen progress and SD/HTTP failure reasons; stops cleanly and refuses to run alongside Evil Portal or another WiFi server; the browser UI lives at `/ext/webfs/index.html` and the AP settings at `/ext/webfs/config.txt`
 - **Web Crawler** — domain-based web crawler
 - **Evil Portal** — captive portal with credential harvesting
   - Built-in templates: Google login, Router firmware update
@@ -172,7 +176,7 @@ RMT-based TX + RX.
 #### Bad USB
 HID payload runner for Ducky-script (`.txt`) files from `/ext/badusb/`.
 - 16+ Ducky commands (DELAY, STRING, REPEAT, HOLD/RELEASE, MEDIA keys, mouse, ALT-CHAR/ALT-STRING, SYSRQ)
-- Layouts under `/ext/badusb/assets/layouts/*.kl` (~30 included)
+- Layouts under `/ext/badusb/assets/layouts/*.kl` (~30 included, including Japanese `ja-JP`)
 - Configurable USB VID/PID + device name
 - BLE bonding with custom MAC and PIN-verify pairing
 - Mouse movement, scroll, button emulation; per-character typing delay
@@ -193,10 +197,19 @@ The desktop lock menu doubles as the central system control panel (board-depende
 - **qFlipper** — enable the qFlipper desktop bridge (VID/PID spoof + CDC RPC) so the official qFlipper app can connect *(USB-OTG boards)*
 - **USB Storage** — expose the SD card as a USB mass-storage device *(USB-OTG boards)*
 - **Bluetooth** — toggle BLE on/off
+- **Web-Filesystem** — start the SD-card web file server *(see WiFi above)*
 - **Mesh Clients** — buddy discovery & control *(see Mesh / Buddy above)*
 - **BIG FAP Mode** — Forces disable Bluetooth and Wifi to give enough Sram to run FAP
 #### Archive
 SD-card file browser with tabs per media type: Favorites, Sub-GHz, NFC, LF-RFID, Infrared, iButton, Bad USB, U2F, Apps, Internal, Browser. Pin/unpin favorites; copy, paste, rename, delete, create folder.
+
+#### Dual Boot *(T-Embed CC1101)*
+**Main menu → Dual Boot** manages firmware installed alongside the protected Momentum factory image (the multiboot flash layout is T-Embed only).
+- The home screen lists **Momentum (protected)** first, then every installed slot (`Boot <project>`), then **+ Install from SD** and **+ Online search**. **OK** on a slot opens its actions; pick **Boot firmware** to select that slot and reboot into it.
+- **Install from SD** (or **Add from SD**) lists validated `.bin` files in `/ext/firmware/`. Install checks the ESP32-S3 image header, app descriptor and free flash space, shows progress in KiB and keeps the SD file in place.
+- **Online search** asks the LauncherHub catalogue (`api.launcherhub.net/firmwares?category=t-embed-cc1101`) over the saved WLAN network, hides CC1101 Plus / BBOINK entries, fetches the selected release's version and file URL, downloads to `/ext/firmware/<name>-<version>.bin.part` with progress (9 MB max), validates the image, then renames it to `.bin` and offers Install. Wi-Fi, TLS/HTTP and empty-catalogue failures show the reason on screen, and a failed download leaves no `.bin` in the boot catalogue.
+- **Delete firmware** removes an installed slot's partition without touching the factory image; **Recovery 2.0 info** shows the power-on recovery instructions.
+- Bad, corrupt or wrong-chip files are refused with the reason on screen, and the factory image stays the boot target when an install, delete or slot selection fails.
 
 #### Crash record
 A panic is captured before the chip reboots: reason, fault PC, exception cause, app/thread and up to 8 backtrace PCs go to RTC noinit and (tester builds) the `crashlog` partition, the next boot mirrors them to `/ext/crashlog.txt`, exports IDF's coredump to `/ext/coredump.bin`, adds one line to the diag ring and shows a **CRASH** screen (**OK** clear, **ESC** keep, auto-dismiss after 30 s).
@@ -229,6 +242,11 @@ After building, a single merged binary is automatically generated in the project
 # Flash the merged binary (using esptool)
 esptool.py --chip esp32s3 -b 460800 write_flash 0x0 Flipper-cardputer_adv-merged.bin
 ```
+
+For the **T-Embed CC1101**, flash the merged image at `0x0`. The multiboot tester
+layout places the app at `0x20000` and the `updater` at `0x520000`; the single-boot
+release layout keeps `0x10000` and `0x630000`. See `docs/RELEASING.md` for the
+T-Embed build and single-boot release commands.
 
 ---
 
@@ -270,6 +288,9 @@ python winbuild.py build --board cardputer_adv
 
 # Build Standard Cardputer
 python winbuild.py build --board cardputer
+
+# Build T-Embed CC1101 (16 MB, dynamic Dual Boot layout)
+python winbuild.py build --board t_embed
 ```
 
 ### Building on Linux / macOS
@@ -280,6 +301,9 @@ python winbuild.py build --board cardputer
 
 # Build Standard Cardputer
 ./build.sh --board cardputer --build-only
+
+# Build T-Embed CC1101 (16 MB, dynamic Dual Boot layout)
+./build.sh --board t_embed --build-only
 ```
 
 The merged image is written automatically (`Flipper-<board>-merged.bin`); no manual
@@ -350,6 +374,7 @@ The firmware requires specific asset files to run Flipper Zero apps:
 * **[Next-Flip](https://github.com/Next-Flip/Momentum-Firmware)
 * **[Sor3nt](https://github.com/Sor3nt/Flipper-Zero-ESP32-Port)** for the original Flipper Zero port for ESP32.
 * **[0xhalloween](https://github.com/0xhalloween/Flipper-Zero-ESP32-ADV)** for adding the M5Stack Cardputer support.
+* **[ElicoftZ](https://github.com/ElicoftZ) / [Momuntum Flipper for T-Embed](https://github.com/ElicoftZ/Momuntum_Flipper_For_T_Embed)** for the T-Embed CC1101 port, Dual Boot core/recovery bootloader and Dual Boot manager app (GPLv3).
 * **Flipper Devices Inc.** for the original firmware and application framework.
 
 For the full attribution list — project lineage, ported projects, per-app authors and

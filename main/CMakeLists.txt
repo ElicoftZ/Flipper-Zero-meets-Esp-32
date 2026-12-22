@@ -37,7 +37,7 @@ endif()
 idf_component_register(
     SRCS "app_main.c" "firmware_update_boot.c" "${ESP32_FAM_REGISTRY_C}"
     INCLUDE_DIRS "."
-    REQUIRES furi furi_hal input notification gui locale storage loader desktop btshim app_update momentum crashlog nvs_flash esp_app_format esp_http_client esp_wifi esp_netif esp_event lwip
+    REQUIRES furi furi_hal input notification gui locale storage loader desktop btshim app_update momentum crashlog nvs_flash esp_app_format esp_http_client esp_wifi esp_netif esp_event lwip libsmb2 wifi
     LDFRAGMENTS "main.lf"
     EMBED_FILES "${ESP32_DIR}/sdcard/dolphin/firstboot.bin"
 )
@@ -76,10 +76,12 @@ if(NOT CMAKE_SCRIPT_MODE_FILE)
         idf::flipper_application
         idf::furi
         idf::furi_hal
+        idf::fw_ota
         idf::gui
         idf::input
         idf::loader
         idf::locale
+        idf::mbedtls
         idf::notification
         idf::storage
         idf::nfc
@@ -90,12 +92,20 @@ if(NOT CMAKE_SCRIPT_MODE_FILE)
         idf::esp_http_client
         idf::esp_http_server
         idf::lfrfid
+        idf::libsmb2
         idf::mjs
         idf::micropython_embed
         idf::momentum
+        idf::multiboot
         idf::nvs_flash
         idf::esp_app_format
+        idf::wifi
     )
+
+    # Hotspot Arcade service/runtime are T-Embed-only components.
+    if(FLIPPER_BOARD STREQUAL "lilygo_t_embed_cc1101")
+        list(APPEND ESP32_FAM_PORTED_COMPONENT_LIBS idf::hotspot_arcade_service)
+    endif()
 
     foreach(esp32_fam_target IN LISTS ESP32_FAM_PORTED_OBJECT_TARGETS)
         target_link_libraries(${esp32_fam_target} PRIVATE ${ESP32_FAM_PORTED_COMPONENT_LIBS})

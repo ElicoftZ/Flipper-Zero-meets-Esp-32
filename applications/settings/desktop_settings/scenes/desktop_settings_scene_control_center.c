@@ -7,10 +7,10 @@
 #include "desktop_settings_scene.h"
 #include "desktop_settings_scene_i.h"
 
-#define CC_EDITOR_LIST_PREVIEW 6
-#define CC_EDITOR_LIST_SAVE    7
-#define CC_EDITOR_LIST_CANCEL  8
-#define CC_EDITOR_LIST_RESET   9
+#define CC_EDITOR_LIST_PREVIEW (DESKTOP_CONTROL_CENTER_TILE_COUNT)
+#define CC_EDITOR_LIST_SAVE    (DESKTOP_CONTROL_CENTER_TILE_COUNT + 1)
+#define CC_EDITOR_LIST_CANCEL  (DESKTOP_CONTROL_CENTER_TILE_COUNT + 2)
+#define CC_EDITOR_LIST_RESET   (DESKTOP_CONTROL_CENTER_TILE_COUNT + 3)
 #define CC_EDITOR_MOVE_BASE    DesktopControlCenterChoiceCount
 
 static void desktop_settings_scene_control_center_list_callback(

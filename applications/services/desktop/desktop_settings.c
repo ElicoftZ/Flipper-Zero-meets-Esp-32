@@ -12,7 +12,8 @@
 #define DESKTOP_SETTINGS_VER_18 (18)
 #define DESKTOP_SETTINGS_VER_19 (19)
 #define DESKTOP_SETTINGS_VER_20 (20)
-#define DESKTOP_SETTINGS_VER    (21)
+#define DESKTOP_SETTINGS_VER_21 (21)
+#define DESKTOP_SETTINGS_VER    (22)
 
 #define DESKTOP_SETTINGS_PATH  INT_PATH(DESKTOP_SETTINGS_FILE_NAME)
 #define DESKTOP_SETTINGS_MAGIC (0x17)
@@ -58,6 +59,58 @@ typedef struct {
     uint8_t hold_ok_action;
     uint8_t control_center_style;
 } DesktopSettingsV20;
+
+typedef struct {
+    uint32_t auto_lock_delay_ms;
+    uint8_t usb_inhibit_auto_lock;
+    uint8_t displayBatteryPercentage;
+    uint8_t dummy_mode;
+    uint8_t display_clock;
+    FavoriteApp favorite_apps[FavoriteAppNumber];
+    FavoriteApp dummy_apps[DummyAppNumber];
+    uint8_t hold_ok_action;
+    uint8_t control_center_style;
+    uint8_t control_center_custom;
+    uint8_t control_center_layout[6];
+} DesktopSettingsV21;
+
+static void desktop_settings_migrate_v21(
+    DesktopSettings* settings,
+    const DesktopSettingsV21* settings_v21) {
+    settings->auto_lock_delay_ms = settings_v21->auto_lock_delay_ms;
+    settings->usb_inhibit_auto_lock = settings_v21->usb_inhibit_auto_lock;
+    settings->displayBatteryPercentage = settings_v21->displayBatteryPercentage;
+    settings->dummy_mode = settings_v21->dummy_mode;
+    settings->display_clock = settings_v21->display_clock;
+    memcpy(
+        settings->favorite_apps,
+        settings_v21->favorite_apps,
+        sizeof(settings->favorite_apps));
+    memcpy(settings->dummy_apps, settings_v21->dummy_apps, sizeof(settings->dummy_apps));
+    settings->hold_ok_action = settings_v21->hold_ok_action < DesktopHoldOkActionCount ?
+                                   settings_v21->hold_ok_action :
+                                   DesktopHoldOkActionFavoriteApp;
+    settings->control_center_style =
+        settings_v21->control_center_style < DesktopControlCenterStyleCount ?
+            settings_v21->control_center_style :
+            DesktopControlCenterStyleMomentum;
+    settings->control_center_custom =
+        settings_v21->control_center_custom <= 1 ? settings_v21->control_center_custom : 0;
+    memset(settings->control_center_layout, 0, sizeof(settings->control_center_layout));
+    for(size_t i = 0; i < 6 && i < DESKTOP_CONTROL_CENTER_TILE_COUNT; i++) {
+        const uint8_t id = settings_v21->control_center_layout[i];
+        settings->control_center_layout[i] =
+            id < DesktopControlCenterChoiceCount ? id : DesktopControlCenterNone;
+    }
+    /* The global WiFi toggle is new in the 8-slot grid: give it the first
+     * free slot so existing custom layouts pick it up too. */
+    for(size_t i = 0; i < DESKTOP_CONTROL_CENTER_TILE_COUNT; i++) {
+        if(settings->control_center_layout[i] == DesktopControlCenterNone) {
+            settings->control_center_layout[i] = DesktopControlCenterWifi;
+            break;
+        }
+    }
+}
 
 static void desktop_settings_migrate_v20(
     DesktopSettings* settings,
@@ -160,6 +213,22 @@ void desktop_settings_load(DesktopSettings* settings) {
                     }
                 }
             }
+
+        } else if(version == DESKTOP_SETTINGS_VER_21) {
+            DesktopSettingsV21* settings_v21 = malloc(sizeof(DesktopSettingsV21));
+
+            success = saved_struct_load(
+                DESKTOP_SETTINGS_PATH,
+                settings_v21,
+                sizeof(DesktopSettingsV21),
+                DESKTOP_SETTINGS_MAGIC,
+                DESKTOP_SETTINGS_VER_21);
+
+            if(success) {
+                desktop_settings_migrate_v21(settings, settings_v21);
+            }
+
+            free(settings_v21);
 
         } else if(version == DESKTOP_SETTINGS_VER_20) {
             DesktopSettingsV20* settings_v20 = malloc(sizeof(DesktopSettingsV20));
@@ -291,6 +360,12 @@ const char* desktop_control_center_tile_name(uint8_t tile) {
         return "Dark Mode";
     case DesktopControlCenterLock:
         return "Lock";
+    case DesktopControlCenterFavoriteApp:
+        return "Favourite app (Hold OK)";
+    case DesktopControlCenterWebFs:
+        return "Web-Filesystem";
+    case DesktopControlCenterWifi:
+        return "WiFi";
     default:
         return "None";
     }
@@ -303,9 +378,11 @@ void desktop_control_center_default_layout(
         DesktopControlCenterQflipper,
         DesktopControlCenterUsbStorage,
         DesktopControlCenterBluetooth,
+        DesktopControlCenterWifi,
+        DesktopControlCenterWebFs,
         DesktopControlCenterMeshClients,
-        DesktopControlCenterStatusLed,
         DesktopControlCenterLock,
+        DesktopControlCenterStatusLed,
     };
     memcpy(layout, defaults, sizeof(defaults));
 }

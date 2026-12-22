@@ -602,6 +602,34 @@ static bool storage_ext_dir_rewind(void* ctx, File* file) {
 }
 /******************* Common FS Functions *******************/
 
+/* Convert a FAT directory entry's packed date/time into a Unix-style
+ * timestamp (treated as UTC). FAT timestamps have 2-second resolution and a
+ * 1980 epoch; the result is only used for change detection and display. */
+static uint32_t storage_ext_fat_timestamp(uint32_t fdate, uint32_t ftime) {
+    if(fdate == 0) return 0;
+
+    const int32_t year = (int32_t)(1980u + ((fdate >> 9) & 0x7Fu));
+    const int32_t month = (int32_t)((fdate >> 5) & 0x0Fu);
+    const int32_t day = (int32_t)(fdate & 0x1Fu);
+    const int32_t hour = (int32_t)((ftime >> 11) & 0x1Fu);
+    const int32_t minute = (int32_t)((ftime >> 5) & 0x3Fu);
+    const int32_t second = (int32_t)((ftime & 0x1Fu) * 2u);
+    if(month < 1 || month > 12 || day < 1 || day > 31) return 0;
+
+    /* Days from 1970-01-01 (Howard Hinnant's days_from_civil). */
+    const int32_t y = year - (month <= 2 ? 1 : 0);
+    const int32_t era = (y >= 0 ? y : y - 399) / 400;
+    const uint32_t yoe = (uint32_t)(y - era * 400);
+    const uint32_t doy =
+        (uint32_t)((153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1);
+    const uint32_t doe = yoe * 365u + yoe / 4u - yoe / 100u + doy;
+    const int32_t days = era * 146097 + (int32_t)doe - 719468;
+    if(days < 0) return 0;
+
+    return (uint32_t)days * 86400u + (uint32_t)hour * 3600u + (uint32_t)minute * 60u +
+           (uint32_t)second;
+}
+
 static FS_Error storage_ext_common_stat(void* ctx, const char* path, FileInfo* fileinfo) {
     UNUSED(ctx);
     SDFileInfo _fileinfo;
@@ -612,6 +640,19 @@ static FS_Error storage_ext_common_stat(void* ctx, const char* path, FileInfo* f
         fileinfo->flags = 0;
 
         if(_fileinfo.fattrib & AM_DIR) fileinfo->flags |= FSF_DIRECTORY;
+    }
+
+    return storage_ext_parse_error(result);
+}
+
+static FS_Error
+    storage_ext_common_timestamp(void* ctx, const char* path, uint32_t* timestamp) {
+    UNUSED(ctx);
+    SDFileInfo _fileinfo;
+    SDError result = f_stat(path, &_fileinfo);
+
+    if(result == FR_OK && timestamp != NULL) {
+        *timestamp = storage_ext_fat_timestamp(_fileinfo.fdate, _fileinfo.ftime);
     }
 
     return storage_ext_parse_error(result);
@@ -715,6 +756,7 @@ static const FS_Api fs_api = {
     .common =
         {
             .stat = storage_ext_common_stat,
+            .timestamp = storage_ext_common_timestamp,
             .mkdir = storage_ext_common_mkdir,
             .remove = storage_ext_common_remove,
             .fs_info = storage_ext_common_fs_info,
