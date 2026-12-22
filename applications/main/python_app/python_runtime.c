@@ -34,6 +34,8 @@ struct PythonRuntime {
     volatile uint32_t heartbeat;
 
     char path[PYTHON_PATH_MAX];
+    /* Non-NULL when running an embedded script; points at static storage. */
+    const char* source;
     char output[PYTHON_OUTPUT_SIZE];
     size_t output_head;
     size_t output_count;
@@ -85,10 +87,10 @@ uintptr_t mp_hal_stdio_poll(uintptr_t poll_flags) {
     return 0;
 }
 
-static bool python_exec_source(PythonRuntime* runtime, const char* src) {
+static bool python_exec_source(PythonRuntime* runtime, const char* src, size_t src_len) {
     nlr_buf_t nlr;
     if(nlr_push(&nlr) == 0) {
-        mp_lexer_t* lex = mp_lexer_new_from_str_len(MP_QSTR__lt_stdin_gt_, src, strlen(src), 0);
+        mp_lexer_t* lex = mp_lexer_new_from_str_len(MP_QSTR__lt_stdin_gt_, src, src_len, 0);
         qstr source_name = lex->source_name;
         mp_parse_tree_t parse_tree = mp_parse(lex, MP_PARSE_FILE_INPUT);
         mp_obj_t module_fun = mp_compile(&parse_tree, source_name, true);
@@ -112,7 +114,7 @@ static bool python_read_file(const char* path, char** out_src, size_t* out_size,
 
     do {
         if(!storage_file_open(file, path, FSAM_READ, FSOM_OPEN_EXISTING)) {
-            snprintf(err, err_size, "cannot open %s", path);
+            snprintf(err, err_size, "cannot open %.64s", path);
             break;
         }
         opened = true;
@@ -161,10 +163,15 @@ static int32_t python_worker(void* context) {
 
 #if PYTHON_HAVE_MICROPYTHON
     char error[80] = {0};
-    char* src = NULL;
+    char* file_src = NULL;
     size_t src_size = 0;
+    const char* src = runtime->source;
 
-    if(!python_read_file(runtime->path, &src, &src_size, error, sizeof(error))) {
+    if(src) {
+        src_size = strlen(src);
+    } else if(python_read_file(runtime->path, &file_src, &src_size, error, sizeof(error))) {
+        src = file_src;
+    } else {
         python_runtime_output_push(runtime, error, strlen(error));
         python_runtime_output_push(runtime, "\n", 1);
         runtime->state = PythonRunError;
@@ -172,25 +179,61 @@ static int32_t python_worker(void* context) {
         return 0;
     }
 
-    void* heap = heap_caps_malloc(PYTHON_HEAP_SIZE, MALLOC_CAP_INTERNAL);
+    /* MicroPython needs one contiguous GC heap, and on this no-PSRAM board the
+     * largest free block is often well under the preferred 48 KB once the
+     * worker stack and source buffer are live. Step down through fixed sizes
+     * rather than failing outright; a smaller heap still runs small scripts
+     * and MemoryError is reported through the normal script exception path. */
+    static const size_t heap_candidates[] = {
+        48 * 1024,
+        40 * 1024,
+        32 * 1024,
+        24 * 1024,
+        16 * 1024,
+        12 * 1024,
+    };
+    void* heap = NULL;
+    size_t heap_size = 0;
+    const size_t largest_before = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    for(size_t i = 0; i < sizeof(heap_candidates) / sizeof(heap_candidates[0]); i++) {
+        if(heap_candidates[i] > largest_before) continue;
+        heap = heap_caps_malloc(heap_candidates[i], MALLOC_CAP_INTERNAL);
+        if(heap) {
+            heap_size = heap_candidates[i];
+            break;
+        }
+    }
     if(!heap) {
-        free(src);
-        const char* msg = "not enough internal heap for MicroPython\n";
+        free(file_src);
+        char msg[160];
+        snprintf(
+            msg,
+            sizeof(msg),
+            "not enough contiguous RAM for MicroPython\n"
+            "need %u KB heap, largest free block %u KB\n",
+            (unsigned)(PYTHON_HEAP_MIN / 1024),
+            (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024));
         python_runtime_output_push(runtime, msg, strlen(msg));
         runtime->state = PythonRunError;
         runtime->heartbeat = furi_get_tick();
         return 0;
     }
 
+    FURI_LOG_I(
+        TAG,
+        "MicroPython heap %u KB (largest block before alloc %u KB)",
+        (unsigned)(heap_size / 1024),
+        (unsigned)(largest_before / 1024));
+
     volatile uint32_t stack_marker = 0;
-    mp_embed_init(heap, PYTHON_HEAP_SIZE, (void*)&stack_marker);
+    mp_embed_init(heap, heap_size, (void*)&stack_marker);
     s_output_runtime = runtime;
 
-    const bool ok = python_exec_source(runtime, src);
+    const bool ok = python_exec_source(runtime, src, src_size);
 
     s_output_runtime = NULL;
     mp_embed_deinit();
-    free(src);
+    free(file_src);
     heap_caps_free(heap);
 
     if(runtime->stop_requested) {
@@ -211,20 +254,35 @@ static int32_t python_worker(void* context) {
 
 PythonRuntime* python_runtime_alloc(void) {
     PythonRuntime* runtime = malloc(sizeof(PythonRuntime));
-    furi_check(runtime);
+    if(!runtime) return NULL;
     memset(runtime, 0, sizeof(PythonRuntime));
     runtime->lock = furi_mutex_alloc(FuriMutexTypeNormal);
+    if(!runtime->lock) {
+        free(runtime);
+        return NULL;
+    }
     runtime->state = PythonRunIdle;
     return runtime;
 }
 
-void python_runtime_free(PythonRuntime* runtime) {
+void python_runtime_reset(PythonRuntime* runtime) {
     if(!runtime) return;
     if(runtime->thread) {
         furi_thread_join(runtime->thread);
         furi_thread_free(runtime->thread);
         runtime->thread = NULL;
     }
+    runtime->stop_requested = false;
+    runtime->source = NULL;
+    runtime->output_head = 0;
+    runtime->output_count = 0;
+    runtime->heartbeat = furi_get_tick();
+    runtime->state = PythonRunIdle;
+}
+
+void python_runtime_free(PythonRuntime* runtime) {
+    if(!runtime) return;
+    python_runtime_reset(runtime);
     if(runtime->lock) {
         furi_mutex_free(runtime->lock);
         runtime->lock = NULL;
@@ -232,22 +290,23 @@ void python_runtime_free(PythonRuntime* runtime) {
     free(runtime);
 }
 
-bool python_runtime_start(PythonRuntime* runtime, const char* path) {
-    if(!runtime || !path) return false;
-    if(runtime->thread) {
-        furi_thread_join(runtime->thread);
-        furi_thread_free(runtime->thread);
-        runtime->thread = NULL;
-    }
+static bool python_runtime_launch(
+    PythonRuntime* runtime,
+    const char* path,
+    const char* source) {
+    if(!runtime) return false;
+    python_runtime_reset(runtime);
 
-    snprintf(runtime->path, sizeof(runtime->path), "%s", path);
-    runtime->stop_requested = false;
-    runtime->output_head = 0;
-    runtime->output_count = 0;
-    runtime->heartbeat = furi_get_tick();
+    if(path) {
+        snprintf(runtime->path, sizeof(runtime->path), "%s", path);
+    } else {
+        runtime->path[0] = '\0';
+    }
+    runtime->source = source;
 
     runtime->thread = furi_thread_alloc_ex("PythonWorker", 12 * 1024, python_worker, runtime);
     if(!runtime->thread) {
+        runtime->source = NULL;
         runtime->state = PythonRunError;
         return false;
     }
@@ -255,6 +314,16 @@ bool python_runtime_start(PythonRuntime* runtime, const char* path) {
     runtime->state = PythonRunRunning;
     furi_thread_start(runtime->thread);
     return true;
+}
+
+bool python_runtime_start(PythonRuntime* runtime, const char* path) {
+    if(!path) return false;
+    return python_runtime_launch(runtime, path, NULL);
+}
+
+bool python_runtime_start_source(PythonRuntime* runtime, const char* name, const char* source) {
+    if(!source) return false;
+    return python_runtime_launch(runtime, name, source);
 }
 
 void python_runtime_stop(PythonRuntime* runtime) {

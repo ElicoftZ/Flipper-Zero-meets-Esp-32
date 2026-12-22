@@ -43,6 +43,7 @@ set(FURI_HAL_SRCS
     "furi_hal_rfid.c"
     "furi_hal_bq27220.c"
     "furi_hal_bq25896.c"
+    "furi_hal_i2c_shared.c"
     "furi_hal_big_fap.c"
     "fatfs_compat.c"
     "furi_hal_serial.c"

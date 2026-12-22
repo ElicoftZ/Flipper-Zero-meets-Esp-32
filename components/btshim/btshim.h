@@ -11,6 +11,7 @@
 #include <stdint.h>
 
 #include <furi.h>
+#include <sdkconfig.h>
 #include "../furi_ble/profile_interface.h"
 #include "bt_settings.h"
 
@@ -37,8 +38,16 @@ extern "C" {
  * Every enable path checks this and refuses gracefully instead. Starting
  * below the free threshold OOM-aborts *inside* ESP-IDF and reboots the
  * firmware. Tune on hardware. */
+#if defined(CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL)
+/* T-Embed / PSRAM boards: NimBLE host buffers live in PSRAM and only the
+ * controller DMA pool needs internal RAM (~22 KB measured after boot). The
+ * no-PSRAM Bluedroid-era 56 KB guard would refuse every restart here. */
+#define BT_MIN_FREE_INTERNAL (24 * 1024)
+#define BT_MIN_LARGEST_INTERNAL (12 * 1024)
+#else
 #define BT_MIN_FREE_INTERNAL (56 * 1024)
 #define BT_MIN_LARGEST_INTERNAL (12 * 1024)
+#endif
 
 typedef struct Bt Bt;
 

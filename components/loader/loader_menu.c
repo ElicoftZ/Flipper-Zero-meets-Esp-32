@@ -529,6 +529,8 @@ enum {
     LoaderMenuEventRefresh = 2,
 };
 
+static void loader_menu_build_submenu(LoaderMenuApp* app, LoaderMenu* loader_menu);
+
 static void loader_menu_refresh_submenu_now(LoaderMenuApp* app, LoaderMenu* loader_menu) {
     const uint32_t selected = submenu_get_selected_item(app->settings_menu);
     submenu_reset(app->settings_menu);
@@ -590,16 +592,63 @@ static bool loader_menu_firmware_update_newer(void) {
     nvs_close(nvs);
     if(err != ESP_OK || tag[0] == '\0') return false;
 
+    /* version_get_version() returns the original pointer (also stored by the
+     * caller); advance a local copy, never the returned pointer itself. */
     const char* running = version_get_version(NULL);
     if(!running) return false;
-    while(*tag == 'v' || *tag == 'V' || *tag == ' ') tag++;
+    const char* tag_ptr = tag;
+    while(*tag_ptr == 'v' || *tag_ptr == 'V' || *tag_ptr == ' ') tag_ptr++;
     while(*running == 'v' || *running == 'V' || *running == ' ') running++;
 
-    return strcmp(tag, running) != 0;
+    return strcmp(tag_ptr, running) != 0;
+}
+
+static void loader_menu_add_internal_setting(
+    LoaderMenuApp* app,
+    LoaderMenu* loader_menu,
+    const FlipperInternalApplication* entry) {
+    const bool is_fw_update = strcmp(entry->appid, "firmware_update") == 0;
+    const bool locked = is_fw_update && !loader_menu_firmware_update_available();
+    char label[48];
+    const char* name = entry->name;
+    if(is_fw_update && loader_menu_firmware_update_newer()) {
+        snprintf(label, sizeof(label), "%s *", name);
+        name = label;
+    }
+    if(locked) {
+        submenu_add_lockable_item_ex(
+            app->settings_menu,
+            name,
+            (uint32_t)entry->name,
+            loader_menu_settings_menu_callback,
+            loader_menu,
+            true,
+            "M5Launcher / dualboot slot");
+    } else {
+        submenu_add_item_ex(
+            app->settings_menu,
+            name,
+            (uint32_t)entry->name,
+            loader_menu_settings_menu_callback,
+            loader_menu);
+    }
+}
+
+static bool loader_menu_extsetting_hidden(const char* path) {
+    return strcmp(path, "animation_customize") == 0 || strcmp(path, "spoofing_settings") == 0;
 }
 
 static void loader_menu_build_submenu(LoaderMenuApp* app, LoaderMenu* loader_menu) {
+    /* Firmware Update sits at the top of Settings. */
+    for(size_t i = 0; i < FLIPPER_SETTINGS_APPS_COUNT; i++) {
+        if(strcmp(FLIPPER_SETTINGS_APPS[i].appid, "firmware_update") == 0) {
+            loader_menu_add_internal_setting(app, loader_menu, &FLIPPER_SETTINGS_APPS[i]);
+            break;
+        }
+    }
+
     for(size_t i = 0; i < FLIPPER_EXTSETTINGS_APPS_COUNT; i++) {
+        if(loader_menu_extsetting_hidden(FLIPPER_EXTSETTINGS_APPS[i].path)) continue;
         submenu_add_item_ex(
             app->settings_menu,
             FLIPPER_EXTSETTINGS_APPS[i].name,
@@ -608,32 +657,8 @@ static void loader_menu_build_submenu(LoaderMenuApp* app, LoaderMenu* loader_men
             loader_menu);
     }
     for(size_t i = 0; i < FLIPPER_SETTINGS_APPS_COUNT; i++) {
-        const bool is_fw_update =
-            strcmp(FLIPPER_SETTINGS_APPS[i].appid, "firmware_update") == 0;
-        const bool locked = is_fw_update && !loader_menu_firmware_update_available();
-        char label[48];
-        const char* name = FLIPPER_SETTINGS_APPS[i].name;
-        if(is_fw_update && loader_menu_firmware_update_newer()) {
-            snprintf(label, sizeof(label), "%s *", name);
-            name = label;
-        }
-        if(locked) {
-            submenu_add_lockable_item_ex(
-                app->settings_menu,
-                name,
-                (uint32_t)FLIPPER_SETTINGS_APPS[i].name,
-                loader_menu_settings_menu_callback,
-                loader_menu,
-                true,
-                "M5Launcher / dualboot slot");
-        } else {
-            submenu_add_item_ex(
-                app->settings_menu,
-                name,
-                (uint32_t)FLIPPER_SETTINGS_APPS[i].name,
-                loader_menu_settings_menu_callback,
-                loader_menu);
-        }
+        if(strcmp(FLIPPER_SETTINGS_APPS[i].appid, "firmware_update") == 0) continue;
+        loader_menu_add_internal_setting(app, loader_menu, &FLIPPER_SETTINGS_APPS[i]);
     }
 }
 

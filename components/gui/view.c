@@ -165,6 +165,83 @@ bool view_input(View* view, InputEvent* event) {
     }
 }
 
+/* Reorient a one-axis hardware encoder event for the active view's input mode.
+ * view_port_map_input() has already applied the view orientation, so in
+ * vertical orientations a plain wheel rotation arrives as Left/Right while a
+ * held-rotation arrives as Up/Down. Horizontal views receive the raw encoder
+ * axis and need the axis swap here. Only the HARDWARE source is remapped:
+ * keyboards (Cardputer-ADV) and touch panels are genuine 2-axis sources. */
+void view_remap_encoder_input(View* view, InputEvent* event) {
+    furi_check(view);
+    furi_check(event);
+    if(event->sequence_source != INPUT_SEQUENCE_SOURCE_HARDWARE) return;
+
+    const ViewInputMode mode = view->input_mode;
+    const bool rotated = view->orientation == ViewOrientationVertical ||
+                         view->orientation == ViewOrientationVerticalFlip;
+
+    if(mode == ViewInputModeLeftRight) {
+        if(rotated) {
+            /* Plain rotation is already horizontal after viewport rotation. */
+            if(event->key == InputKeyUp) event->key = InputKeyLeft;
+            else if(event->key == InputKeyDown) event->key = InputKeyRight;
+            return;
+        }
+        if(event->key == InputKeyUp) event->key = InputKeyLeft;
+        else if(event->key == InputKeyDown) event->key = InputKeyRight;
+        else if(event->key == InputKeyLeft) event->key = InputKeyDown;
+        else if(event->key == InputKeyRight) event->key = InputKeyUp;
+    } else if(mode == ViewInputModeUpDown) {
+        /* Fold held-rotation and rotated encoder output back onto Up/Down. */
+        if(event->key == InputKeyLeft) event->key = InputKeyDown;
+        else if(event->key == InputKeyRight) event->key = InputKeyUp;
+    }
+}
+
+static bool view_encoder_alternate_key(InputKey source, InputKey mapped, InputKey* alternate) {
+    InputKey candidate;
+    switch(source) {
+    case InputKeyUp:
+        candidate = InputKeyLeft;
+        break;
+    case InputKeyDown:
+        candidate = InputKeyRight;
+        break;
+    case InputKeyLeft:
+        /* Held CCW rotation is already Left for horizontal-only views; if the
+         * view ignored the mapped vertical key, retry Left (or Up if Left was
+         * already the mapped key). */
+        candidate = (mapped == InputKeyLeft) ? InputKeyUp : InputKeyLeft;
+        break;
+    case InputKeyRight:
+        candidate = (mapped == InputKeyRight) ? InputKeyDown : InputKeyRight;
+        break;
+    default:
+        return false;
+    }
+    if(candidate == mapped) return false;
+    *alternate = candidate;
+    return true;
+}
+
+bool view_input_with_encoder_fallback(View* view, InputEvent* event, InputKey source_key) {
+    furi_check(view);
+    furi_check(event);
+    if(view_input(view, event)) return true;
+    if(event->sequence_source != INPUT_SEQUENCE_SOURCE_HARDWARE) return false;
+    if(event->type != InputTypeShort && event->type != InputTypeRepeat &&
+       event->type != InputTypeLong) {
+        return false;
+    }
+    InputKey alternate = InputKeyMAX;
+    if(!view_encoder_alternate_key(source_key, event->key, &alternate)) return false;
+    const InputKey original = event->key;
+    event->key = alternate;
+    const bool consumed = view_input(view, event);
+    event->key = original;
+    return consumed;
+}
+
 bool view_custom(View* view, uint32_t event) {
     furi_check(view);
     if(view->custom_callback) {

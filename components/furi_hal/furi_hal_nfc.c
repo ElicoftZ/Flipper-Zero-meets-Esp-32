@@ -29,6 +29,7 @@
 #include <esp_timer.h>
 #include <furi_hal_spi.h>
 #include <furi_hal_resources.h>
+#include "furi_hal_i2c_shared.h"
 /* fw_diag_log() was being called without this header, so every diag record in
  * this file relied on an implicit declaration. */
 #include <furi_hal_diag.h>
@@ -2045,7 +2046,11 @@ static FuriHalNfcError nfc_probe_and_init_impl(void) {
         }
     }
 
-    /* 4. ST25R3916 on EXT SPI3 (CS=GPIO6, IRQ=GPIO4, M5Stack U219 Cap) */
+#if !defined(BOARD_CC1101_SPI_SHARED) || !BOARD_CC1101_SPI_SHARED
+    /* 4. ST25R3916 on EXT SPI3 (CS=GPIO6, IRQ=GPIO4, M5Stack U219 Cap).
+     * Only on boards where the subghz SPI host is not the shared LCD/SD bus:
+     * on T-Embed this probe would drive CC1101 CSN (GPIO12) and clock bytes
+     * across the shared SPI2 bus with only one chip select parked. */
     gpio_set_level(GPIO_NUM_12, 1);
     gpio_set_direction(GPIO_NUM_12, GPIO_MODE_OUTPUT);
     furi_hal_spi_bus_handle_init(&st25r_spi_handle);
@@ -2080,6 +2085,7 @@ static FuriHalNfcError nfc_probe_and_init_impl(void) {
         nfc_backend = NfcBackendNone;
     }
     furi_hal_spi_bus_handle_deinit(&st25r_spi_handle);
+#endif /* !BOARD_CC1101_SPI_SHARED */
 
     /* Nothing recognised at the three known addresses. Sweep the bus a
      * couple of times after boot so an unlabelled PN532/RFID2 clone that
@@ -2126,6 +2132,7 @@ static FuriHalNfcError nfc_probe_and_init_impl(void) {
 }
 
 static FuriHalNfcError nfc_probe_and_init(void) {
+    furi_hal_shared_i2c_lock();
     FuriHalNfcError err = nfc_probe_and_init_impl();
     /* Tier 2 (chip identity) for the M5 unit registry: report what actually
      * answered on the Grove/external bus - PN532 GetFirmwareVersion, WS1850S
@@ -2142,6 +2149,7 @@ static FuriHalNfcError nfc_probe_and_init(void) {
             fw_diag_log("NFC backend=%d", logged_backend);
         }
     }
+    furi_hal_shared_i2c_unlock();
     return err;
 }
 
@@ -2227,6 +2235,9 @@ const char* furi_hal_nfc_get_backend_name(void) {
 }
 
 FuriHalNfcError furi_hal_nfc_acquire(void) {
+    /* Hold the shared Qwiic/NFC bus for the whole session: the battery and
+     * charger drivers poll the same I2C_NUM_0 pins from another task. */
+    furi_hal_shared_i2c_lock();
     if(nfc_hal_ready) {
         uint8_t probe_addr = 0;
         if(nfc_backend == NfcBackendPn532I2c) {
@@ -2244,7 +2255,10 @@ FuriHalNfcError furi_hal_nfc_acquire(void) {
     }
     if(!nfc_hal_ready) {
         nfc_probe_and_init();
-        if(!nfc_hal_ready) return FuriHalNfcErrorCommunication;
+        if(!nfc_hal_ready) {
+            furi_hal_shared_i2c_unlock();
+            return FuriHalNfcErrorCommunication;
+        }
     }
     furi_check(furi_mutex_acquire(nfc_mutex, FuriWaitForever) == FuriStatusOk);
     nfc_session_active = true;
@@ -2254,6 +2268,7 @@ FuriHalNfcError furi_hal_nfc_acquire(void) {
 FuriHalNfcError furi_hal_nfc_release(void) {
     nfc_session_active = false;
     furi_check(furi_mutex_release(nfc_mutex) == FuriStatusOk);
+    furi_hal_shared_i2c_unlock();
     return FuriHalNfcErrorNone;
 }
 

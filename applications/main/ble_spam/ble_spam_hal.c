@@ -1,5 +1,6 @@
 #include "ble_spam_hal.h"
 
+#include <sdkconfig.h>
 #include <esp_bt.h>
 #include <esp_log.h>
 #include <esp_heap_caps.h>
@@ -30,8 +31,17 @@
  * not reclaim, plus ~7 KB per further init/deinit cycle -- so back-to-back
  * handovers (e.g. BLE Detector -> BLE Spam) still start. The old 54 KB
  * threshold sat exactly on that post-session floor and made the reverse
- * handover flaky. */
+ * handover flaky.
+ *
+ * PSRAM boards (T-Embed) run NimBLE host buffers from external SPIRAM, so only
+ * the controller DMA pool (~22 KB measured) needs internal RAM. A 48 KB gate
+ * would refuse BLE Spam on the T-Embed with WiFi/other services active even
+ * though the stack fits; 32 KB leaves ~10 KB headroom for the running app. */
+#if defined(CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL)
+#define BLE_SPAM_MIN_FREE_INTERNAL (32 * 1024)
+#else
 #define BLE_SPAM_MIN_FREE_INTERNAL (48 * 1024)
+#endif
 
 #define TAG "BleSpamHal"
 
@@ -66,10 +76,14 @@ static bool s_deed_claimed = false;
  * rotates a random static address per packet. */
 #define SPAM_ADV_ITVL 0x20
 #define SPAM_ADV_CHANNEL_MAP 0x07
-/* One retry per start attempt for a busy connection slot, then give up and
- * report: a refused start must not turn into a retry loop. */
-#define SPAM_ADV_START_ATTEMPTS 3
-#define SPAM_ADV_RETRY_DELAY_MS 5
+/* A peer can briefly hold the single connection slot while NimBLE finishes
+ * tearing it down. On the T-Embed the host runs from PSRAM and that teardown
+ * takes longer than on Cardputer's internal-RAM host: the old 3 x 5 ms window
+ * expired and killed the spam thread, which is why T-Embed produced fewer
+ * popups. Wait up to ~200 ms for the slot, bounded so a real refusal still
+ * reports instead of spinning forever. */
+#define SPAM_ADV_START_ATTEMPTS 20
+#define SPAM_ADV_RETRY_DELAY_MS 10
 
 /* Stack bring-up hooks: spam only advertises, it registers no GATT services. */
 static const FuriBleStackHooks spam_stack_hooks = {0};

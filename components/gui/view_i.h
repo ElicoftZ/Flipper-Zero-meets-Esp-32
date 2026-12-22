@@ -47,6 +47,15 @@ void view_draw(View* view, Canvas* canvas);
 /** Input Callback for View dispatcher */
 bool view_input(View* view, InputEvent* event);
 
+/** Remap a one-axis encoder event according to view orientation and input mode */
+void view_remap_encoder_input(View* view, InputEvent* event);
+
+/** Deliver an encoder event, retrying on the perpendicular axis if the view
+ * ignored it (lets horizontal-only views consume the Up/Down wheel and
+ * vertical-only views consume held Left/Right). source_key is the unremapped
+ * hardware key before view_remap_encoder_input(). */
+bool view_input_with_encoder_fallback(View* view, InputEvent* event, InputKey source_key);
+
 /** Custom Callback for View dispatcher */
 bool view_custom(View* view, uint32_t event);
 

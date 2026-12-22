@@ -34,6 +34,9 @@ typedef enum {
     // Same rotation restricted to the Apple payload families in
     // ble_spam_payloads.h.
     BleSpamAttackAppleSink,
+    // Samsung Buds + Samsung Watch rotation (the Samsung all-in-one mode).
+    // Appended last so every existing mode value stays unchanged.
+    BleSpamAttackSamsungSink,
     BleSpamAttackCount,
 } BleSpamAttackType;
 

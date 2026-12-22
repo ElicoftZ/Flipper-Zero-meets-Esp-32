@@ -52,6 +52,7 @@ typedef enum {
     DesktopViewIdPasswordInput,
     DesktopViewIdPinTimeout,
     DesktopViewIdSlideshow,
+    DesktopViewIdDisplayMode,
     DesktopViewIdTotal,
 } DesktopViewId;
 
@@ -70,6 +71,7 @@ struct Desktop {
 
     Popup* popup;
     DialogEx* mesh_pair_dialog;
+    DialogEx* display_mode_dialog;
     DesktopLockMenuView* lock_menu;
     DesktopUsbStorageView* usb_storage_view;
     DesktopMeshClientsView* mesh_clients_view;

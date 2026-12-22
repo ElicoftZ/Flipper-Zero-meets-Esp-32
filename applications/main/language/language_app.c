@@ -10,7 +10,15 @@ extern const uint8_t u8g2_font_wqy12_t_gb2312[];
 
 typedef struct {
     uint8_t selected;
+    bool confirming;
 } LanguageModel;
+
+static const char* const language_labels[LANGUAGE_COUNT] = {
+    "English",
+    "\xE4\xB8\xAD\xE6\x96\x87",
+    "\xD0\xA0\xD1\x83\xD1\x81\xD1\x81\xD0\xBA\xD0\xB8\xD0\xB9",
+    "Deutsch",
+};
 
 typedef struct {
     Gui* gui;
@@ -36,15 +44,23 @@ static void language_draw_callback(Canvas* canvas, void* _model) {
     canvas_clear(canvas);
     canvas_set_color(canvas, ColorBlack);
     canvas_set_font(canvas, FontPrimary);
+    if(model->confirming) {
+        canvas_draw_str_aligned(canvas, 64, 1, AlignCenter, AlignTop, "Are you sure?");
+        canvas_draw_line(canvas, 0, 13, 127, 13);
+        canvas_set_font(canvas, FontSecondary);
+        if(model->selected == 1) {
+            canvas_set_custom_u8g2_font(canvas, u8g2_font_wqy12_t_gb2312);
+        }
+        canvas_draw_str_aligned(
+            canvas, 64, 34, AlignCenter, AlignCenter, language_labels[model->selected]);
+        canvas_set_font(canvas, FontSecondary);
+        canvas_draw_str_aligned(canvas, 64, 63, AlignCenter, AlignBottom, "ok confirm  back cancel");
+        return;
+    }
     canvas_draw_str_aligned(canvas, 64, 1, AlignCenter, AlignTop, "Language");
     canvas_draw_line(canvas, 0, 13, 127, 13);
 
-    const char* const labels[LANGUAGE_COUNT] = {
-        "English",
-        "\xE4\xB8\xAD\xE6\x96\x87",
-        "\xD0\xA0\xD1\x83\xD1\x81\xD1\x81\xD0\xBA\xD0\xB8\xD0\xB9",
-        "Deutsch",
-    };
+    const char* const* labels = language_labels;
     for(uint8_t i = 0; i < LANGUAGE_COUNT; i++) {
         int32_t top = 15 + (int32_t)i * 10;
         if(model->selected == i) {
@@ -71,6 +87,27 @@ static bool language_input_callback(InputEvent* event, void* context) {
     LanguageApp* app = context;
     if(event->type != InputTypePress && event->type != InputTypeRepeat) return false;
 
+    bool confirming = false;
+    with_view_model(
+        app->view, LanguageModel * model, { confirming = model->confirming; }, false);
+
+    if(confirming) {
+        if(event->key == InputKeyBack) {
+            with_view_model(
+                app->view, LanguageModel * model, { model->confirming = false; }, true);
+            return true;
+        }
+        if(event->key == InputKeyOk) {
+            uint8_t selected = 0;
+            with_view_model(
+                app->view, LanguageModel * model, { selected = model->selected; }, false);
+            language_store(selected);
+            view_dispatcher_stop(app->view_dispatcher);
+            return true;
+        }
+        return event->key == InputKeyUp || event->key == InputKeyDown;
+    }
+
     if(event->key == InputKeyUp || event->key == InputKeyDown) {
         with_view_model(
             app->view,
@@ -87,16 +124,8 @@ static bool language_input_callback(InputEvent* event, void* context) {
     }
 
     if(event->key == InputKeyOk || event->key == InputKeyBack) {
-        uint8_t selected = 0;
         with_view_model(
-            app->view,
-            LanguageModel * model,
-            {
-                selected = model->selected;
-            },
-            false);
-        language_store(selected);
-        view_dispatcher_stop(app->view_dispatcher);
+            app->view, LanguageModel * model, { model->confirming = true; }, true);
         return true;
     }
 
@@ -116,6 +145,7 @@ int32_t language_app(void* p) {
         LanguageModel * model,
         {
             model->selected = 0;
+            model->confirming = false;
             LocaleLanguage language = locale_language_get();
             if(language == LocaleLanguageChinese) {
                 model->selected = 1;

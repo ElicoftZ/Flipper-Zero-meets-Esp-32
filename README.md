@@ -199,8 +199,10 @@ The desktop lock menu doubles as the central system control panel (board-depende
 SD-card file browser with tabs per media type: Favorites, Sub-GHz, NFC, LF-RFID, Infrared, iButton, Bad USB, U2F, Apps, Internal, Browser. Pin/unpin favorites; copy, paste, rename, delete, create folder.
 
 #### Crash record
-A panic is captured before the chip reboots: reason, fault PC, exception cause, app/thread and up to 8 backtrace PCs go into the `crashlog` partition, the next boot mirrors them to `/ext/crashlog.txt`, adds one line to the diag ring and shows a **CRASH** screen (**OK** clear, **ESC** keep, auto-dismiss after 30 s).
-- Symbolise the record with `python tools/decode_backtrace.py /ext/crashlog.txt`, from the partition (`esptool.py read_flash 0x620000 0x1000 crashlog.bin` then `--dump`), or from hand-copied PCs
+A panic is captured before the chip reboots: reason, fault PC, exception cause, app/thread and up to 8 backtrace PCs go to RTC noinit and (tester builds) the `crashlog` partition, the next boot mirrors them to `/ext/crashlog.txt`, exports IDF's coredump to `/ext/coredump.bin`, adds one line to the diag ring and shows a **CRASH** screen (**OK** clear, **ESC** keep, auto-dismiss after 30 s).
+- **Tester policy** (default): keeps flash `crashlog` and coredump for bench inspection, mirrored to SD.
+- **Public/final policy** (`sdkconfig.defaults.public` + `partitions_singleapp_large_public.csv`): no flash crashlog; coredump is exported to SD and erased from flash after successful export (kept if export fails and retried next boot).
+- Symbolise the record with `python tools/decode_backtrace.py /ext/crashlog.txt`, from the partition (`esptool.py read_flash 0x620000 0x1000 crashlog.bin` then `--dump`), or from hand-copied PCs. `/ext/coredump.bin` works with IDF's `esp-coredump` tools and the matching ELF.
 
 ### ⚙ Settings & General
 Bluetooth, backlight, clock, dolphin/passport, expansion port, input, notification, power, storage, system info, factory reset. Animated dolphin desktop on idle. File-pack manifest at `/ext/Manifest` (qFlipper-style asset list — its presence suppresses the "No DB" boot animation).

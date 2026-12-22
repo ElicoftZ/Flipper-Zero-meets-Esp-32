@@ -8,6 +8,7 @@
  */
 
 #include "furi_hal_bq27220.h"
+#include "furi_hal_i2c_shared.h"
 #include "boards/board.h"
 
 #include <driver/i2c.h>
@@ -43,6 +44,7 @@ static bool bq27220_initialized = false;
 static bool bq27220_present = false;
 
 static bool bq27220_i2c_read(uint8_t reg, uint8_t* data, size_t len) {
+    furi_hal_shared_i2c_lock();
     i2c_cmd_handle_t cmd = i2c_cmd_link_create();
     i2c_master_start(cmd);
     i2c_master_write_byte(cmd, (BQ27220_ADDR << 1) | I2C_MASTER_WRITE, true);
@@ -56,6 +58,7 @@ static bool bq27220_i2c_read(uint8_t reg, uint8_t* data, size_t len) {
     i2c_master_stop(cmd);
     esp_err_t err = i2c_master_cmd_begin(BQ_I2C_PORT, cmd, BQ_I2C_TIMEOUT);
     i2c_cmd_link_delete(cmd);
+    furi_hal_shared_i2c_unlock();
     return err == ESP_OK;
 }
 
@@ -75,12 +78,14 @@ bool furi_hal_bq27220_init(void) {
     /* I2C bus assumed already initialized by furi_hal_power_init() */
 
     /* Probe: check if device ACKs at 0x55 */
+    furi_hal_shared_i2c_lock();
     i2c_cmd_handle_t probe_cmd = i2c_cmd_link_create();
     i2c_master_start(probe_cmd);
     i2c_master_write_byte(probe_cmd, (BQ27220_ADDR << 1) | I2C_MASTER_WRITE, true);
     i2c_master_stop(probe_cmd);
     esp_err_t probe_err = i2c_master_cmd_begin(BQ_I2C_PORT, probe_cmd, BQ_I2C_TIMEOUT);
     i2c_cmd_link_delete(probe_cmd);
+    furi_hal_shared_i2c_unlock();
 
     if(probe_err != ESP_OK) {
         ESP_LOGW(TAG, "BQ27220 not found at 0x%02X (no ACK)", BQ27220_ADDR);

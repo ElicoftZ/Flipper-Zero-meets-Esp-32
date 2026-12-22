@@ -237,6 +237,12 @@ static void wd_flush(WardrivingApp* app) {
  * notification color sequences, because those are gated on the user's
  * Status LED setting and default off. */
 static void wd_led_update(WardrivingApp* app) {
+#if defined(BOARD_LED_USER_ONLY) && BOARD_LED_USER_ONLY
+    /* The T-Embed ring belongs to the user's ambient LED settings, never to
+     * app state. Leave it untouched during wardriving sessions. */
+    UNUSED(app);
+    return;
+#endif
     uint8_t state = 0;
     if(app->recording) {
         if(app->active_mask & WD_RADIO_WIFI) {

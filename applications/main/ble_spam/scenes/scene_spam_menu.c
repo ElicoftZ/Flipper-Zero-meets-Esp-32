@@ -15,9 +15,10 @@ static const char* attack_names[] = {
     [BleSpamAttackPairSpam] = "Pair Spam",
     [BleSpamAttackPairSpamRickroll] = "Pair Spam (Rickroll)",
     [BleSpamAttackPairSpamCustom] = "Pair Spam (Custom)",
-    [BleSpamAttackGoogleSink] = "Google Sink",
+    [BleSpamAttackGoogleSink] = "Google All-In-One",
     [BleSpamAttackKitchenSink] = "Kitchen Sink (all)",
     [BleSpamAttackAppleSink] = "Apple All-In-One",
+    [BleSpamAttackSamsungSink] = "Samsung All-In-One",
 };
 
 static void spam_menu_callback(void* context, uint32_t index) {
@@ -62,9 +63,25 @@ void ble_spam_scene_spam_menu_on_enter(void* context) {
         spam_menu_callback,
         app);
 
+    submenu_add_item(
+        app->submenu,
+        attack_names[BleSpamAttackSamsungSink],
+        BleSpamAttackSamsungSink,
+        spam_menu_callback,
+        app);
+
+    submenu_add_item(
+        app->submenu,
+        attack_names[BleSpamAttackGoogleSink],
+        BleSpamAttackGoogleSink,
+        spam_menu_callback,
+        app);
+
     for(int i = 0; i < BleSpamAttackCount; i++) {
         if(i == BleSpamAttackKitchenSink) continue;
         if(i == BleSpamAttackAppleSink) continue;
+        if(i == BleSpamAttackSamsungSink) continue;
+        if(i == BleSpamAttackGoogleSink) continue;
         submenu_add_item(app->submenu, attack_names[i], i, spam_menu_callback, app);
     }
 

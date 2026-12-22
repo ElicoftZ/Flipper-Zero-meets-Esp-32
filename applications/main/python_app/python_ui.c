@@ -4,7 +4,6 @@
 #include <furi.h>
 #include <furi_hal.h>
 #include <furi_hal_display.h>
-#include <furi_hal_spi_bus.h>
 
 #include <esp_lcd_panel_ops.h>
 #include <esp_heap_caps.h>
@@ -59,11 +58,14 @@ static const char* python_ui_state_name(PythonRunState state) {
     }
 }
 
-void python_ui_alloc(PythonApp* app) {
+bool python_ui_alloc(PythonApp* app) {
     furi_check(app);
 
     PythonUi* ui = malloc(sizeof(PythonUi));
-    furi_check(ui);
+    if(!ui) {
+        FURI_LOG_W(TAG, "UI alloc (%u B) failed", (unsigned)sizeof(PythonUi));
+        return false;
+    }
     memset(ui, 0, sizeof(PythonUi));
     app->ui = ui;
 
@@ -89,6 +91,7 @@ void python_ui_alloc(PythonApp* app) {
         (unsigned)ui->width,
         (unsigned)ui->height,
         (unsigned)PYTHON_GFX_STRIPE);
+    return ui->stripe != NULL;
 }
 
 void python_ui_free(PythonApp* app) {
@@ -357,10 +360,14 @@ void python_ui_draw(PythonApp* app) {
         python_gfx_clear(&ui->gfx, PYTHON_COLOR_BG);
         python_ui_draw_screen(app, &ui->gfx);
 
-        furi_hal_spi_bus_lock();
-        esp_lcd_panel_draw_bitmap(
-            ui->panel, 0, (int)y0, (int)ui->width, (int)(y0 + rows), ui->stripe);
-        furi_hal_spi_bus_unlock();
+        /* The LCD backend queues this stripe asynchronously; wait for its DMA
+         * completion before the next band reuses ui->stripe. Abandon the frame
+         * if the panel is suspended or the transaction slot is stranded. */
+        if(!furi_hal_display_draw_bitmap_sync(
+               0, (int)y0, (int)ui->width, (int)(y0 + rows), ui->stripe)) {
+            FURI_LOG_W(TAG, "stripe %u/%u not drawn, frame aborted", (unsigned)y0, (unsigned)rows);
+            return;
+        }
     }
 }
 
@@ -417,10 +424,7 @@ static bool python_ui_input_run(PythonApp* app, const InputEvent* event) {
         }
         app->screen = PythonScreenList;
         app->output_scroll = 0;
-        if(app->runtime) {
-            python_runtime_free(app->runtime);
-            app->runtime = NULL;
-        }
+        if(app->runtime) python_runtime_reset(app->runtime);
         app->dirty = true;
         return true;
     }

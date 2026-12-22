@@ -22,6 +22,7 @@
 #include <esp_lcd_panel_vendor.h>
 #include <esp_lcd_panel_ops.h>
 #include <freertos/semphr.h>
+#include <nvs.h>
 
 static const char* TAG = "FuriHalDisplay";
 
@@ -48,32 +49,23 @@ static const char* TAG = "FuriHalDisplay";
  * is always >= the margin and is painted with the background color. */
 #define USABLE_H_RES (LCD_H_RES - 2 * DISPLAY_SIDE_MARGIN)
 
-/* Fill the panel: stretch the 128x64 framebuffer across every physical pixel.
- * The aspect-fit path letterboxes a 2:1 picture on the 240x135 glass (4 px
- * side margins, ~9 px bars top and bottom); this uses the whole panel instead
- * (1.875x horizontal, 2.109x vertical). Set DISPLAY_FILL_PANEL to 0 for the old
- * letterboxed picture. */
-#ifndef DISPLAY_FILL_PANEL
-#define DISPLAY_FILL_PANEL 1
-#endif
+/* Runtime display layout. Fill stretches the 128x64 framebuffer across every
+ * physical pixel (1.875x horizontal, 2.109x vertical on the 240x135 glass);
+ * Original aspect-fits the 2:1 canvas inside the 4 px side-margin inset
+ * (232x116, centred with ~9 px bars top/bottom). The mode is selected on
+ * first boot and can be changed live from Sound & Display. */
+#define DISPLAY_MAX_SCALED_WIDTH  LCD_H_RES
+#define DISPLAY_MAX_SCALED_HEIGHT LCD_V_RES
 
-#if DISPLAY_FILL_PANEL
-#define SCALED_WIDTH  LCD_H_RES
-#define SCALED_HEIGHT LCD_V_RES
-#else
-/* Aspect-fit: the largest centered size that keeps the 2:1 ratio. */
-#if (USABLE_H_RES * FB_HEIGHT) <= (LCD_V_RES * FB_WIDTH)
-#define SCALED_WIDTH  USABLE_H_RES
-#define SCALED_HEIGHT ((USABLE_H_RES * FB_HEIGHT) / FB_WIDTH)
-#else
-#define SCALED_HEIGHT LCD_V_RES
-#define SCALED_WIDTH  ((LCD_V_RES * FB_WIDTH) / FB_HEIGHT)
-#endif
-#endif
+#define DISPLAY_MODE_NVS_NAMESPACE "desktop_ui"
+#define DISPLAY_MODE_NVS_KEY       "display_mode"
 
-/* Centering margins */
-#define MARGIN_X ((LCD_H_RES - SCALED_WIDTH) / 2)
-#define MARGIN_Y ((LCD_V_RES - SCALED_HEIGHT) / 2)
+static FuriHalDisplayMode display_mode = FuriHalDisplayModeFill;
+static bool display_mode_configured = false;
+static size_t display_scaled_width = DISPLAY_MAX_SCALED_WIDTH;
+static size_t display_scaled_height = DISPLAY_MAX_SCALED_HEIGHT;
+static size_t display_margin_x = 0;
+static size_t display_margin_y = 0;
 
 /* Colors from board config — both are set at runtime so the user can pick
  * UI Background (fg_color, the field that fills "unset" mono pixels) and
@@ -115,8 +107,8 @@ static esp_lcd_panel_handle_t panel_handle = NULL;
 static esp_lcd_panel_io_handle_t lcd_io_handle = NULL;
 static uint16_t* rgb565_buf = NULL; // STRIPE_HEIGHT lines only
 static SemaphoreHandle_t lcd_flush_done = NULL;
-static uint8_t x_scale_lut[SCALED_WIDTH];
-static uint8_t y_scale_lut[SCALED_HEIGHT];
+static uint8_t x_scale_lut[DISPLAY_MAX_SCALED_WIDTH];
+static uint8_t y_scale_lut[DISPLAY_MAX_SCALED_HEIGHT];
 
 /* True from furi_hal_display_sleep() until furi_hal_display_wake() completes.
  * Drawing into the panel in that window would push commands at a panel that is
@@ -130,6 +122,34 @@ static volatile bool panel_suspended = false;
  * would otherwise stay on screen until something happened to redraw it. */
 static const uint8_t* last_frame = NULL;
 static uint32_t last_frame_size = 0;
+
+/* The margin strips do not depend on the mono framebuffer. Track the layout
+ * and palette that actually reached the panel so they are repainted only when
+ * the layout, colors, gradient or wake state changes instead of on every GUI
+ * frame. Besides saving ~90 KB of SPI traffic per original-mode frame, this
+ * removes the visible margin stamping ahead of each animated stripe update. */
+static uint16_t margin_fg_color = 0;
+static uint16_t margin_bg_color = 0;
+static bool margin_gradient = false;
+static bool margin_gradient_horizontal = false;
+static FuriHalDisplayMode margin_mode = FuriHalDisplayModeFill;
+static uint32_t margin_epoch = 0; /* bumped whenever the panel GRAM was reset */
+static uint32_t margin_painted_epoch = 0;
+
+/* Partial frame refresh. The 320x170 panel is too large to resend every stripe
+ * for a small UI change without visibly tearing; keep the previous mono frame
+ * and skip stripes whose source pages did not change. If the palette, layout,
+ * gradient or panel GRAM epoch changed, every stripe is repainted. */
+static uint8_t previous_frame[FB_WIDTH * (FB_HEIGHT / 8)];
+static bool previous_frame_valid = false;
+static uint16_t rendered_fg_color = 0;
+static uint16_t rendered_bg_color = 0;
+static bool rendered_gradient = false;
+static bool rendered_gradient_horizontal = false;
+static uint32_t rendered_gradient_revision = 0;
+static FuriHalDisplayMode rendered_mode = FuriHalDisplayModeFill;
+static uint32_t rendered_panel_epoch = UINT32_MAX;
+static uint32_t gradient_revision = 0;
 
 /* ── Flush accounting ────────────────────────────────────────────────────
  * esp_lcd's SPI panel IO is created with trans_queue_depth = 1, so the single
@@ -254,17 +274,154 @@ bool furi_hal_display_drain(uint32_t timeout_ms) {
     return true;
 }
 
+bool furi_hal_display_draw_bitmap_sync(
+    int x_start,
+    int y_start,
+    int x_end,
+    int y_end,
+    const uint16_t* data) {
+    if(!panel_handle || !data || panel_suspended) return false;
+
+    furi_hal_spi_bus_lock();
+    bool ok = false;
+    if(!panel_suspended) {
+        ok = furi_hal_display_flush_issue(x_start, y_start, x_end, y_end, data) &&
+             furi_hal_display_flush_wait(FURI_HAL_DISPLAY_FLUSH_TIMEOUT_MS);
+    }
+    furi_hal_spi_bus_unlock();
+    return ok;
+}
+
+static bool display_fill_color(uint16_t color);
+
+static bool display_mode_nvs_load(FuriHalDisplayMode* out) {
+    nvs_handle_t nvs;
+    if(nvs_open(DISPLAY_MODE_NVS_NAMESPACE, NVS_READONLY, &nvs) != ESP_OK) return false;
+    uint8_t raw = 0;
+    const esp_err_t err = nvs_get_u8(nvs, DISPLAY_MODE_NVS_KEY, &raw);
+    nvs_close(nvs);
+    if(err != ESP_OK) return false;
+    if(raw != FuriHalDisplayModeOriginal && raw != FuriHalDisplayModeFill) {
+        raw = FuriHalDisplayModeFill;
+    }
+    *out = (FuriHalDisplayMode)raw;
+    return true;
+}
+
+static bool display_mode_nvs_save(FuriHalDisplayMode mode) {
+    nvs_handle_t nvs;
+    if(nvs_open(DISPLAY_MODE_NVS_NAMESPACE, NVS_READWRITE, &nvs) != ESP_OK) {
+        ESP_LOGW(TAG, "display mode: NVS open failed");
+        return false;
+    }
+    bool ok = nvs_set_u8(nvs, DISPLAY_MODE_NVS_KEY, (uint8_t)mode) == ESP_OK;
+    if(ok) ok = nvs_commit(nvs) == ESP_OK;
+    nvs_close(nvs);
+    if(!ok) ESP_LOGW(TAG, "display mode: NVS save failed");
+    return ok;
+}
+
 static void furi_hal_display_init_scale_lut(void) {
-    for(size_t x = 0; x < SCALED_WIDTH; x++) {
-        x_scale_lut[x] = (x * FB_WIDTH) / SCALED_WIDTH;
+    for(size_t x = 0; x < display_scaled_width; x++) {
+        x_scale_lut[x] = (x * FB_WIDTH) / display_scaled_width;
     }
 
-    for(size_t y = 0; y < SCALED_HEIGHT; y++) {
-        y_scale_lut[y] = (y * FB_HEIGHT) / SCALED_HEIGHT;
+    for(size_t y = 0; y < display_scaled_height; y++) {
+        y_scale_lut[y] = (y * FB_HEIGHT) / display_scaled_height;
+    }
+}
+
+/* Caller holds the SPI bus lock during live changes, or is single-threaded
+ * during init. */
+static void furi_hal_display_set_layout_unlocked(FuriHalDisplayMode mode) {
+    if(mode != FuriHalDisplayModeOriginal && mode != FuriHalDisplayModeFill) {
+        mode = FuriHalDisplayModeFill;
+    }
+    display_mode = mode;
+
+    if(mode == FuriHalDisplayModeFill) {
+        display_scaled_width = LCD_H_RES;
+        display_scaled_height = LCD_V_RES;
+        display_margin_x = 0;
+        display_margin_y = 0;
+    } else {
+        size_t sw;
+        size_t sh;
+        if((USABLE_H_RES * FB_HEIGHT) <= (LCD_V_RES * FB_WIDTH)) {
+            sw = USABLE_H_RES;
+            sh = (USABLE_H_RES * FB_HEIGHT) / FB_WIDTH;
+        } else {
+            sh = LCD_V_RES;
+            sw = (LCD_V_RES * FB_WIDTH) / FB_HEIGHT;
+        }
+        display_scaled_width = sw;
+        display_scaled_height = sh;
+        display_margin_x = (LCD_H_RES - sw) / 2;
+        display_margin_y = (LCD_V_RES - sh) / 2;
+    }
+
+    furi_hal_display_init_scale_lut();
+}
+
+bool furi_hal_display_mode_is_configured(void) {
+    return display_mode_configured;
+}
+
+FuriHalDisplayMode furi_hal_display_get_mode(void) {
+    return display_mode;
+}
+
+void furi_hal_display_set_mode(FuriHalDisplayMode mode) {
+    if(mode != FuriHalDisplayModeOriginal && mode != FuriHalDisplayModeFill) {
+        mode = FuriHalDisplayModeFill;
+    }
+
+    furi_hal_spi_bus_lock();
+    furi_hal_display_set_layout_unlocked(mode);
+    /* Force margin geometry to be repainted on the next frame after a mode
+     * switch; the layout changed even if colors did not. */
+    margin_painted_epoch = margin_epoch - 1;
+    const uint8_t* frame = last_frame;
+    const uint32_t frame_size = last_frame_size;
+    furi_hal_spi_bus_unlock();
+
+    display_mode_configured = display_mode_nvs_save(mode);
+
+    if(panel_handle && !panel_suspended) {
+        if(frame) {
+            furi_hal_display_commit(frame, frame_size);
+        } else if(!display_fill_color(fg_color)) {
+            ESP_LOGW(TAG, "display mode clear aborted");
+        }
     }
 }
 
 static bool display_fill_color(uint16_t color) {
+#if CONFIG_SPIRAM
+    /* PSRAM boards (T-Embed) already own a full-width STRIPE_HEIGHT DMA buffer.
+     * Reuse it instead of allocating a transient 640-byte line and sending 170
+     * one-line transactions: the boot/mode-switch clear drops to 22 stripes. */
+    if(rgb565_buf) {
+        const size_t pixels = LCD_H_RES * STRIPE_HEIGHT;
+        for(size_t i = 0; i < pixels; i++) rgb565_buf[i] = color;
+        bool ok = true;
+        furi_hal_spi_bus_lock();
+        for(size_t y = 0; y < LCD_V_RES; y += STRIPE_HEIGHT) {
+            size_t chunk_h = LCD_V_RES - y;
+            if(chunk_h > STRIPE_HEIGHT) chunk_h = STRIPE_HEIGHT;
+            /* Bounded per stripe: abandon on the first completion that does
+             * not land instead of queueing behind a dead slot. */
+            if(!furi_hal_display_flush_issue(
+                   0, (int)y, LCD_H_RES, (int)(y + chunk_h), rgb565_buf) ||
+               !furi_hal_display_flush_wait(FURI_HAL_DISPLAY_FLUSH_TIMEOUT_MS)) {
+                ok = false;
+                break;
+            }
+        }
+        furi_hal_spi_bus_unlock();
+        return ok;
+    }
+#endif
     uint16_t* line = heap_caps_malloc(LCD_H_RES * sizeof(uint16_t), MALLOC_CAP_DMA);
     if(!line) return false;
     for(int i = 0; i < LCD_H_RES; i++) line[i] = color;
@@ -315,6 +472,7 @@ void furi_hal_display_set_bg_gradient(
     /* Fewer than two stops is not a gradient -- fall back to the flat color. */
     if(!stops_rgb888 || count < 2) {
         grad_enabled = false;
+        gradient_revision++;
         if(grad_lut) {
             free(grad_lut);
             grad_lut = NULL;
@@ -327,9 +485,20 @@ void furi_hal_display_set_bg_gradient(
     }
 
     if(!grad_lut) {
+        const size_t grad_bytes = GRAD_LUT_SIZE * GRAD_DITHER * sizeof(uint16_t);
+#if CONFIG_SPIRAM
+        /* CPU-only lookup table: on PSRAM boards keep it out of internal DRAM.
+         * Gradient rendering reads it sequentially, so the PSRAM cache handles
+         * it while the scarce internal pool stays free for stacks/DMA. */
+        grad_lut = heap_caps_malloc(grad_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if(!grad_lut) {
+            grad_lut = heap_caps_malloc(
+                grad_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_DEFAULT);
+        }
+#else
         grad_lut = heap_caps_malloc(
-            GRAD_LUT_SIZE * GRAD_DITHER * sizeof(uint16_t),
-            MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+            grad_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_DEFAULT);
+#endif
         if(!grad_lut) {
             /* Out of memory: keep the flat background instead of crashing.
              * Identical visuals to "gradient disabled" in the settings. */
@@ -397,6 +566,7 @@ void furi_hal_display_set_bg_gradient(
         }
     }
     grad_enabled = true;
+    gradient_revision++;
     furi_hal_spi_bus_unlock();
 }
 
@@ -490,9 +660,11 @@ void furi_hal_display_init(void) {
      * SLPOUT commands, which esp_lcd exposes only through the IO handle. */
     lcd_io_handle = io_handle;
 
+    const bool has_lcd_reset_gpio = gpio_lcd_rst.pin != UINT16_MAX;
+
     /* Create ST7789 panel */
     esp_lcd_panel_dev_config_t panel_config = {
-        .reset_gpio_num = gpio_lcd_rst.pin,
+        .reset_gpio_num = has_lcd_reset_gpio ? (int)gpio_lcd_rst.pin : -1,
 #if defined(BOARD_LCD_COLOR_ORDER_BGR) && BOARD_LCD_COLOR_ORDER_BGR
         .rgb_ele_order = LCD_RGB_ELEMENT_ORDER_BGR,
 #else
@@ -512,18 +684,22 @@ void furi_hal_display_init(void) {
      * init → re-assert COLMOD. After that the panel is in *our* configuration
      * regardless of what ran before. */
 
-    /* 1) Hardware reset pulse on RESX (HIGH → LOW → HIGH, generous timing). */
-    gpio_config_t rst_cfg = {
-        .mode = GPIO_MODE_OUTPUT,
-        .pin_bit_mask = 1ULL << gpio_lcd_rst.pin,
-    };
-    gpio_config(&rst_cfg);
-    gpio_set_level((gpio_num_t)gpio_lcd_rst.pin, 1);   /* ensure a clean falling edge */
-    vTaskDelay(pdMS_TO_TICKS(2));
-    gpio_set_level((gpio_num_t)gpio_lcd_rst.pin, 0);   /* assert reset (active low) */
-    vTaskDelay(pdMS_TO_TICKS(2));                      /* RESX min low is 10us; be generous */
-    gpio_set_level((gpio_num_t)gpio_lcd_rst.pin, 1);   /* release reset */
-    vTaskDelay(pdMS_TO_TICKS(120));                     /* ST7789: wait ≥120ms after reset */
+    /* 1) Hardware reset pulse on RESX when the board wires one. Boards with
+     * RESX tied to chip reset and no GPIO reset (e.g. T-Embed) rely on the
+     * software reset inside esp_lcd_panel_reset() instead. */
+    if(has_lcd_reset_gpio) {
+        gpio_config_t rst_cfg = {
+            .mode = GPIO_MODE_OUTPUT,
+            .pin_bit_mask = 1ULL << gpio_lcd_rst.pin,
+        };
+        gpio_config(&rst_cfg);
+        gpio_set_level((gpio_num_t)gpio_lcd_rst.pin, 1);   /* ensure a clean falling edge */
+        vTaskDelay(pdMS_TO_TICKS(2));
+        gpio_set_level((gpio_num_t)gpio_lcd_rst.pin, 0);   /* assert reset (active low) */
+        vTaskDelay(pdMS_TO_TICKS(2));                      /* RESX min low is 10us; be generous */
+        gpio_set_level((gpio_num_t)gpio_lcd_rst.pin, 1);   /* release reset */
+        vTaskDelay(pdMS_TO_TICKS(120));                     /* ST7789: wait ≥120ms after reset */
+    }
 
     /* No SWRESET here: esp_lcd_panel_reset() below issues its own hardware
      * reset and waits again, so a software reset on top of the RESX pulse only
@@ -557,7 +733,9 @@ void furi_hal_display_init(void) {
     fg_color = BOARD_LCD_FG_COLOR;
     bg_color = BOARD_LCD_BG_COLOR;
 
-    furi_hal_display_init_scale_lut();
+    FuriHalDisplayMode initial_mode = FuriHalDisplayModeFill;
+    display_mode_configured = display_mode_nvs_load(&initial_mode);
+    furi_hal_display_set_layout_unlocked(initial_mode);
 
     /* Allocate DMA-capable RGB565 stripe buffer (STRIPE_HEIGHT lines only).
      * Sized to the full LCD width so the same scratch buffer can paint the
@@ -575,8 +753,16 @@ void furi_hal_display_init(void) {
         ESP_LOGW(TAG, "Init clear aborted: LCD flush did not complete");
     }
 
-    ESP_LOGI(TAG, "Display initialized (%dx%d, scaled %dx%d, stripe=%d lines, buf=%d bytes)",
-             FB_WIDTH, FB_HEIGHT, SCALED_WIDTH, SCALED_HEIGHT, STRIPE_HEIGHT, (int)stripe_bytes);
+    ESP_LOGI(
+        TAG,
+        "Display initialized (%dx%d, mode=%s, scaled %dx%d, stripe=%d lines, buf=%d bytes)",
+        FB_WIDTH,
+        FB_HEIGHT,
+        display_mode == FuriHalDisplayModeFill ? "fill" : "original",
+        (int)display_scaled_width,
+        (int)display_scaled_height,
+        STRIPE_HEIGHT,
+        (int)stripe_bytes);
 }
 
 void furi_hal_display_commit(const uint8_t* data, uint32_t size) {
@@ -615,35 +801,83 @@ void furi_hal_display_commit(const uint8_t* data, uint32_t size) {
      * the unbounded portMAX_DELAY wait that holds the bus mutex forever. */
     bool ok = true;
 
-    /* Repaint the margin strips with the current fg_color every frame so the
-     * entire screen tracks UI Color changes. Without this the init-time fill
-     * persists and the margins keep showing the boot-time orange while the
-     * central framebuffer area updates.
-     *
-     * Top/bottom strips span the full width; left/right strips (the always-on
-     * DISPLAY_SIDE_MARGIN inset, plus any extra from aspect-fit centering) span
-     * only the height of the scaled image so they don't overdraw the corners. */
-    if(MARGIN_Y > 0) {
-        ok = display_paint_bg_rect(0, 0, LCD_H_RES, MARGIN_Y);
-        if(ok) {
-            ok = display_paint_bg_rect(
-                0, MARGIN_Y + SCALED_HEIGHT,
-                LCD_H_RES, LCD_V_RES - MARGIN_Y - SCALED_HEIGHT);
-        }
-    }
-    if(ok && MARGIN_X > 0) {
-        ok = display_paint_bg_rect(0, MARGIN_Y, MARGIN_X, SCALED_HEIGHT);
-        if(ok) {
-            ok = display_paint_bg_rect(
-                MARGIN_X + SCALED_WIDTH, MARGIN_Y,
-                LCD_H_RES - MARGIN_X - SCALED_WIDTH, SCALED_HEIGHT);
+    const bool frame_buffer_valid = size >= sizeof(previous_frame);
+    bool style_changed = !previous_frame_valid || !frame_buffer_valid ||
+                         rendered_fg_color != fg_color || rendered_bg_color != bg_color ||
+                         rendered_gradient != grad_enabled ||
+                         rendered_gradient_horizontal != grad_horizontal ||
+                         rendered_gradient_revision != gradient_revision ||
+                         rendered_mode != display_mode ||
+                         rendered_panel_epoch != margin_epoch;
+    uint8_t dirty_pages = 0xFF;
+    if(!style_changed) {
+        dirty_pages = 0;
+        for(size_t page = 0; page < (FB_HEIGHT / 8); page++) {
+            const size_t offset = page * FB_WIDTH;
+            if(memcmp(previous_frame + offset, data + offset, FB_WIDTH) != 0) {
+                dirty_pages |= (uint8_t)(1U << page);
+            }
         }
     }
 
-    for(size_t stripe_y = 0; ok && (stripe_y < SCALED_HEIGHT); stripe_y += STRIPE_HEIGHT) {
+    /* Repaint the margin strips only when their pixels can have changed. The
+     * previous implementation repainted all four strips before every frame;
+     * on an animated desktop that creates a second visible frame cadence and
+     * flashes stale margins ahead of the new UI stripes. The margins depend
+     * only on layout, foreground/background colors, gradient and panel GRAM
+     * validity (wake/sleep), all tracked below. Top/bottom strips span the full
+     * width; side strips cover only the scaled image height. */
+    const bool margin_dirty = margin_fg_color != fg_color || margin_bg_color != bg_color ||
+                              margin_gradient != grad_enabled ||
+                              margin_gradient_horizontal != grad_horizontal ||
+                              margin_mode != display_mode ||
+                              margin_painted_epoch != margin_epoch;
+    if(ok && margin_dirty && (display_margin_y > 0 || display_margin_x > 0)) {
+        /* Ignore intermediate failure for the side strips: if top failed we
+         * skip all margins; otherwise continue painting remaining strips and
+         * leave the tracking state dirty for the next frame to retry. */
+        bool margin_ok = true;
+        if(display_margin_y > 0) {
+            margin_ok = display_paint_bg_rect(0, 0, LCD_H_RES, display_margin_y);
+            if(margin_ok) {
+                margin_ok = display_paint_bg_rect(
+                    0, display_margin_y + display_scaled_height,
+                    LCD_H_RES, LCD_V_RES - display_margin_y - display_scaled_height);
+            }
+        }
+        if(margin_ok && display_margin_x > 0) {
+            margin_ok = display_paint_bg_rect(0, display_margin_y, display_margin_x, display_scaled_height);
+            if(margin_ok) {
+                margin_ok = display_paint_bg_rect(
+                    display_margin_x + display_scaled_width, display_margin_y,
+                    LCD_H_RES - display_margin_x - display_scaled_width, display_scaled_height);
+            }
+        }
+        if(!margin_ok) {
+            ok = false;
+        } else {
+            margin_fg_color = fg_color;
+            margin_bg_color = bg_color;
+            margin_gradient = grad_enabled;
+            margin_gradient_horizontal = grad_horizontal;
+            margin_mode = display_mode;
+            margin_painted_epoch = margin_epoch;
+        }
+    }
+
+    for(size_t stripe_y = 0; ok && (stripe_y < display_scaled_height); stripe_y += STRIPE_HEIGHT) {
         size_t stripe_h = STRIPE_HEIGHT;
-        if(stripe_y + stripe_h > SCALED_HEIGHT) {
-            stripe_h = SCALED_HEIGHT - stripe_y;
+        if(stripe_y + stripe_h > display_scaled_height) {
+            stripe_h = display_scaled_height - stripe_y;
+        }
+
+        if(!style_changed) {
+            uint8_t stripe_pages = 0;
+            for(size_t row = 0; row < stripe_h; row++) {
+                const uint8_t mono_y = y_scale_lut[stripe_y + row];
+                stripe_pages |= (uint8_t)(1U << (mono_y >> 3));
+            }
+            if((stripe_pages & dirty_pages) == 0) continue;
         }
 
         /* Render stripe into buffer */
@@ -652,28 +886,28 @@ void furi_hal_display_commit(const uint8_t* data, uint32_t size) {
             const uint8_t mono_y = y_scale_lut[sy];
             const size_t page = mono_y >> 3;
             const uint8_t bit_mask = 1U << (mono_y & 0x07);
-            uint16_t* dst = &rgb565_buf[row * SCALED_WIDTH];
+            uint16_t* dst = &rgb565_buf[row * display_scaled_width];
             /* Vertical ramp is one lookup per row; horizontal needs one per
              * column, which is the same cost as the x_scale_lut read already
              * in this loop. */
-            const size_t panel_y = MARGIN_Y + sy;
+            const size_t panel_y = display_margin_y + sy;
             if(grad_enabled && grad_horizontal) {
-                for(size_t sx = 0; sx < SCALED_WIDTH; sx++) {
+                for(size_t sx = 0; sx < display_scaled_width; sx++) {
                     const uint8_t mono_x = x_scale_lut[sx];
                     const bool pixel_set = (data[page * FB_WIDTH + mono_x] & bit_mask) != 0;
                     dst[sx] = pixel_set ? bg_color :
-                                          grad_lut[MARGIN_X + sx][panel_y & (GRAD_DITHER - 1)];
+                                          grad_lut[display_margin_x + sx][panel_y & (GRAD_DITHER - 1)];
                 }
             } else if(grad_enabled) {
                 /* Row is fixed, so the dither phase is the x coordinate. */
                 const uint16_t* row_ramp = grad_lut[panel_y];
-                for(size_t sx = 0; sx < SCALED_WIDTH; sx++) {
+                for(size_t sx = 0; sx < display_scaled_width; sx++) {
                     const uint8_t mono_x = x_scale_lut[sx];
                     const bool pixel_set = (data[page * FB_WIDTH + mono_x] & bit_mask) != 0;
                     dst[sx] = pixel_set ? bg_color : row_ramp[sx & (GRAD_DITHER - 1)];
                 }
             } else {
-                for(size_t sx = 0; sx < SCALED_WIDTH; sx++) {
+                for(size_t sx = 0; sx < display_scaled_width; sx++) {
                     const uint8_t mono_x = x_scale_lut[sx];
                     const bool pixel_set = (data[page * FB_WIDTH + mono_x] & bit_mask) != 0;
                     dst[sx] = pixel_set ? bg_color : fg_color;
@@ -683,8 +917,8 @@ void furi_hal_display_commit(const uint8_t* data, uint32_t size) {
 
         /* DMA send this stripe, bounded and fail-closed. */
         ok = furi_hal_display_flush_issue(
-                 MARGIN_X, MARGIN_Y + stripe_y,
-                 MARGIN_X + SCALED_WIDTH, MARGIN_Y + stripe_y + stripe_h,
+                 display_margin_x, display_margin_y + stripe_y,
+                 display_margin_x + display_scaled_width, display_margin_y + stripe_y + stripe_h,
                  rgb565_buf) &&
              furi_hal_display_flush_wait(FURI_HAL_DISPLAY_FLUSH_TIMEOUT_MS);
     }
@@ -705,6 +939,18 @@ void furi_hal_display_commit(const uint8_t* data, uint32_t size) {
         return;
     }
 
+    if(frame_buffer_valid) {
+        memcpy(previous_frame, data, sizeof(previous_frame));
+        previous_frame_valid = true;
+        rendered_fg_color = fg_color;
+        rendered_bg_color = bg_color;
+        rendered_gradient = grad_enabled;
+        rendered_gradient_horizontal = grad_horizontal;
+        rendered_gradient_revision = gradient_revision;
+        rendered_mode = display_mode;
+        rendered_panel_epoch = margin_epoch;
+    }
+
     if(lcd_resume_marker) {
         /* First frame the GUI/desktop painted on its own after a resume: the
          * stage after the retained-frame repaint. */
@@ -713,15 +959,16 @@ void furi_hal_display_commit(const uint8_t* data, uint32_t size) {
     }
 }
 
-/* ~90% of 255. The Cardputer-ADV panel's backlight boost driver only emits
- * visible light above ~80-85% duty — below that the screen reads as black
- * (confirmed on HW: Night Shift -10%/~230 is readable, -20%/~204 is black). The
- * idle/dim floor must sit just above that threshold or idle looks off. Because
- * this panel can't dim readably, this clamp intentionally applies to ALL backlight
- * writes (idle + Night Shift + manual brightness) to keep a readable minimum.
- * Deep sleep still cuts the backlight fully — its pin is gpio_hold'd LOW there,
- * bypassing this path. */
-#define FURI_HAL_DISPLAY_BACKLIGHT_MIN 227 /* ~89% (86/88% still dipped dark on HW) */
+/* Per-board readable backlight floor. Cardputer-ADV's boost driver only lights
+ * above ~80-85% duty, so its floor is 227; T-Embed's direct-driven LED uses a
+ * low dim floor (24) so idle visibly dims instead of going black. The clamp
+ * applies to ALL backlight writes (idle + Night Shift + manual brightness) to
+ * keep a readable minimum. Deep sleep still cuts the backlight fully through
+ * furi_hal_power.c, bypassing this path. */
+#ifndef BOARD_LCD_BACKLIGHT_MIN
+#define BOARD_LCD_BACKLIGHT_MIN 227 /* Cardputer-ADV panel: ~89% readable floor */
+#endif
+#define FURI_HAL_DISPLAY_BACKLIGHT_MIN BOARD_LCD_BACKLIGHT_MIN
 #define FURI_HAL_DISPLAY_BACKLIGHT_INIT 255
 
 /* Last level requested through the HAL, after the readable-floor clamp. The
@@ -731,9 +978,14 @@ void furi_hal_display_commit(const uint8_t* data, uint32_t size) {
 static uint8_t backlight_level = FURI_HAL_DISPLAY_BACKLIGHT_INIT;
 
 void furi_hal_display_set_backlight(uint8_t brightness) {
-    if(brightness < FURI_HAL_DISPLAY_BACKLIGHT_MIN) brightness = FURI_HAL_DISPLAY_BACKLIGHT_MIN;
-    backlight_level = brightness;
-    furi_hal_light_set(LightBacklight, brightness);
+    const bool user_on = brightness > 0;
+    uint8_t effective = brightness;
+    if(effective < FURI_HAL_DISPLAY_BACKLIGHT_MIN) effective = FURI_HAL_DISPLAY_BACKLIGHT_MIN;
+    /* A timeout/sleep write of 0 must not destroy the user's saved level: the
+     * wake path restores backlight_level, and storing 0 there left the panel
+     * permanently dark after the first idle screen-off. */
+    if(user_on) backlight_level = effective;
+    furi_hal_light_set(LightBacklight, effective);
 }
 
 uint8_t furi_hal_display_get_backlight(void) {
@@ -843,6 +1095,12 @@ void furi_hal_display_wake(void) {
     panel_suspended = false;
 
     fw_diag_log("WAKE stage=panel rc=%d", (int)init_err);
+
+    /* SLPIN resets the panel registers and the wake path reinitializes the
+     * controller, so cached margin pixels are invalid. The retained commit
+     * below must repaint them even if layout and colors are unchanged. */
+    margin_epoch++;
+    margin_painted_epoch = margin_epoch - 1;
 
     /* Repaint the entire panel from the retained framebuffer. The GUI only
      * commits when its canvas is dirtied, and the halt left a stripe torn, so

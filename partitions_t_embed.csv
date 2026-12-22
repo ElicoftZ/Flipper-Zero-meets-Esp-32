@@ -1,0 +1,13 @@
+# Name,   Type, SubType, Offset,   Size,     Flags
+# T-Embed CC1101 16 MB single-boot layout with the same OTA contract as the
+# Cardputer builds: `factory` runs the firmware, the 500 KB `updater` (ota_0)
+# slot rewrites it from SD, and `otadata` selects the updater during a flash.
+# Tester builds also reserve `coredump` and the custom 0x99 `crashlog` slot.
+nvs,      data, nvs,     0x9000,   0x6000,
+phy_init, data, phy,     0xf000,   0x1000,
+factory,  app,  factory, 0x10000,  0x600000,
+coredump, data, coredump, 0x610000, 0x10000,
+crashlog, data, 0x99,    0x620000, 0x1000,
+otadata,  data, ota,     0x621000, 0x2000,
+updater,  app,  ota_0,   0x630000, 0x80000,
+spiffs,   data, spiffs,  0x6b0000, 0x940000,

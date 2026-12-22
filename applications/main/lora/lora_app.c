@@ -313,9 +313,9 @@ static void lora_app_rx_callback(const LoraRxEvent* event, void* context) {
         }
         char name[LORA_CALLSIGN_MAX];
         if(info.long_name[0]) {
-            snprintf(name, sizeof(name), "%s", info.long_name);
+            snprintf(name, sizeof(name), "%.*s", (int)(sizeof(name) - 1), info.long_name);
         } else if(info.short_name[0]) {
-            snprintf(name, sizeof(name), "%s", info.short_name);
+            snprintf(name, sizeof(name), "%.*s", (int)(sizeof(name) - 1), info.short_name);
         } else {
             snprintf(name, sizeof(name), "!%04X", (unsigned)(packet->from & 0xFFFFu));
         }
@@ -505,17 +505,17 @@ void lora_app_open_input(LoraApp* app, LoraInputField field) {
 
     app->input_return = app->screen;
     app->input_field = (uint8_t)field;
-    app->input[0] = '\0';
+    app->input_buf[0] = '\0';
 
     switch(field) {
     case LoraInputLongName:
-        snprintf(app->input, sizeof(app->input), "%s", app->settings.long_name);
+        snprintf(app->input_buf, sizeof(app->input_buf), "%s", app->settings.long_name);
         break;
     case LoraInputShortName:
-        snprintf(app->input, sizeof(app->input), "%s", app->settings.short_name);
+        snprintf(app->input_buf, sizeof(app->input_buf), "%s", app->settings.short_name);
         break;
     case LoraInputChannel:
-        snprintf(app->input, sizeof(app->input), "%s", app->settings.channel);
+        snprintf(app->input_buf, sizeof(app->input_buf), "%s", app->settings.channel);
         break;
     default:
         break;

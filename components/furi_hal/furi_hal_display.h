@@ -14,9 +14,26 @@
 extern "C" {
 #endif
 
+/** How the 128x64 mono canvas is mapped onto the colour panel. */
+typedef enum {
+    FuriHalDisplayModeOriginal = 0, /**< aspect-fit 2:1 with side/top margins */
+    FuriHalDisplayModeFill = 1, /**< stretch across the full panel */
+} FuriHalDisplayMode;
+
 /** Initialize display hardware (ST7789V2 via SPI + esp_lcd)
  */
 void furi_hal_display_init(void);
+
+/** Whether the user has saved a display mode yet. False means first boot:
+ * the first-boot chooser should be shown, and the display starts in Fill. */
+bool furi_hal_display_mode_is_configured(void);
+
+/** Get the active display mode (defaults to Fill before the first choice). */
+FuriHalDisplayMode furi_hal_display_get_mode(void);
+
+/** Switch between Original and Fill screen immediately, repaint the retained
+ * frame and persist the choice for the next boot. */
+void furi_hal_display_set_mode(FuriHalDisplayMode mode);
 
 /** Commit display buffer to screen
  *
@@ -138,6 +155,25 @@ uint16_t furi_hal_display_get_v_res(void);
  * its 128x64 framebuffer, so callers that do not pause the GUI will flicker.
  */
 esp_lcd_panel_handle_t furi_hal_display_get_panel_handle(void);
+
+/** Queue one RGB565 rectangle and wait for its DMA transfer to finish.
+ *
+ * esp_lcd_panel_draw_bitmap() queues the colour transfer asynchronously and
+ * returns before the DMA has read the caller's buffer, so a direct-draw app
+ * that reuses one stripe buffer immediately corrupts the frame on hardware.
+ * This helper takes the SPI bus lock, queues the rectangle through the same
+ * bounded flush accounting as furi_hal_display_commit(), and returns only
+ * after on_color_trans_done (or a bounded timeout).
+ *
+ * @return true when the stripe was sent and completed; false when the panel
+ *         is absent/suspended or the completion did not arrive in time
+ */
+bool furi_hal_display_draw_bitmap_sync(
+    int x_start,
+    int y_start,
+    int x_end,
+    int y_end,
+    const uint16_t* data);
 
 #ifdef __cplusplus
 }

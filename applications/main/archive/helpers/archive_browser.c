@@ -5,6 +5,7 @@
 
 #include <core/common_defines.h>
 #include <core/log.h>
+#include <furi_hal.h>
 #include <gui/modules/file_browser_worker.h>
 #include <flipper_application/flipper_application.h>
 
@@ -481,6 +482,16 @@ void archive_switch_tab(ArchiveBrowserView* browser, InputKey key) {
             tab = (tab + 1) % ArchiveTabTotal;
         }
     }
+#if !BOARD_HAS_RFID
+    /* Boards without a 125 kHz reader hide the LF-RFID tab completely. */
+    if(tab == ArchiveTabLFRFID) {
+        if(key == InputKeyLeft) {
+            tab = ((tab - 1) + ArchiveTabTotal) % ArchiveTabTotal;
+        } else {
+            tab = (tab + 1) % ArchiveTabTotal;
+        }
+    }
+#endif
 
     browser->is_root = true;
     archive_set_tab(browser, tab);

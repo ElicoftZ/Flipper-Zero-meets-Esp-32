@@ -52,6 +52,12 @@ if(CONFIG_FLIPPER_QEMU)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE FLIPPER_QEMU=1)
 endif()
 
+# Apps that own the panel directly (Meshtasic's colour canvas) need the same
+# gate furi_hal uses so they can feed the QEMU display sink instead of esp_lcd.
+if(CONFIG_FLIPPER_QEMU_DISPLAY)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE FLIPPER_QEMU_DISPLAY)
+endif()
+
 if(NOT CMAKE_SCRIPT_MODE_FILE)
     include("${ESP32_FAM_PORTED_CMAKE}")
 

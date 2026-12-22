@@ -5,12 +5,25 @@
 #include <furi.h>
 #include <gui/elements.h>
 #include <assets_icons.h>
+#include <boards/board.h>
 #include <notification/notification_app.h>
 #include <notification/notification_messages.h>
 #include <notification/notification_messages_notes.h>
 
 #include "../desktop_i.h"
 #include "desktop_view_lock_menu.h"
+
+#if defined(BOARD_HAS_ENCODER) && BOARD_HAS_ENCODER
+#define LOCK_MENU_ENCODER 1
+#else
+#define LOCK_MENU_ENCODER 0
+#endif
+
+#if defined(BOARD_LED_USER_ONLY) && BOARD_LED_USER_ONLY
+#define CC_STATUS_LED_AVAILABLE 0
+#else
+#define CC_STATUS_LED_AVAILABLE 1
+#endif
 
 #define LOCK_MENU_MAX_ITEMS 10
 
@@ -142,7 +155,13 @@ static const NotificationSequence cc_sequence_volume_preview = {
 };
 
 static bool cc_slot_available(uint8_t slot) {
-    return slot < CC_SLOT_COUNT && s_slots[slot] != CcNone;
+    if(slot >= CC_SLOT_COUNT) return false;
+    const CcId id = s_slots[slot];
+    if(id == CcNone) return false;
+#if !CC_STATUS_LED_AVAILABLE
+    if(id == CcStatusLed) return false;
+#endif
+    return true;
 }
 
 static uint8_t cc_clamp_slot(uint8_t idx) {
@@ -208,13 +227,18 @@ static void lock_menu_build_items(
     }
     s_list[s_list_count++] = CcBluetooth;
     s_list[s_list_count++] = CcMeshClients;
+#if CC_STATUS_LED_AVAILABLE
     s_list[s_list_count++] = CcStatusLed;
+#endif
     s_list[s_list_count++] = CcLock;
 
     if(custom && layout) {
         for(uint8_t i = 0; i < CC_SLOT_TILES; ++i) {
             const uint8_t id = layout[i];
             if(id > (uint8_t)CcLock) continue; /* slider or invalid: empty slot */
+#if !CC_STATUS_LED_AVAILABLE
+            if(id == (uint8_t)CcStatusLed) continue;
+#endif
             if((id == CcQflipper || id == CcUsbStorage) && !usb_available) continue;
             s_slots[i] = (CcId)id;
         }
@@ -225,8 +249,12 @@ static void lock_menu_build_items(
         }
         s_slots[2] = CcBluetooth;
         s_slots[3] = CcMeshClients;
+#if CC_STATUS_LED_AVAILABLE
         s_slots[4] = CcStatusLed;
         s_slots[5] = CcLock;
+#else
+        s_slots[4] = CcLock;
+#endif
     }
 
     /* Brightness and Volume keep the two fixed slider slots. */
@@ -259,7 +287,44 @@ static uint8_t cc_scan_row(uint8_t row, int start_col, int step) {
     return UINT8_MAX;
 }
 
+#if LOCK_MENU_ENCODER
+/* Row-major visual order including each row's slider: top tiles + brightness,
+ * bottom tiles + volume. Allows the one-axis wheel to reach every control. */
+static const uint8_t cc_wheel_order[CC_SLOT_COUNT] = {
+    0,
+    1,
+    2,
+    CC_SLOT_BRIGHTNESS,
+    3,
+    4,
+    5,
+    CC_SLOT_VOLUME,
+};
+
+static uint8_t cc_momentum_wheel_move(uint8_t idx, int step) {
+    uint8_t pos = UINT8_MAX;
+    for(uint8_t i = 0; i < CC_SLOT_COUNT; ++i) {
+        if(cc_wheel_order[i] == idx) {
+            pos = i;
+            break;
+        }
+    }
+    if(pos == UINT8_MAX) return idx;
+
+    for(uint8_t n = 1; n <= CC_SLOT_COUNT; ++n) {
+        const uint8_t p = (uint8_t)((pos + CC_SLOT_COUNT + step * n) % CC_SLOT_COUNT);
+        if(cc_slot_available(cc_wheel_order[p])) return cc_wheel_order[p];
+    }
+    return idx;
+}
+#endif
+
 static uint8_t cc_momentum_move(uint8_t idx, InputKey key) {
+#if LOCK_MENU_ENCODER
+    if(key == InputKeyLeft || key == InputKeyRight) {
+        return cc_momentum_wheel_move(idx, key == InputKeyRight ? 1 : -1);
+    }
+#endif
     if(idx == CC_SLOT_BRIGHTNESS) {
         switch(key) {
         case InputKeyLeft: {
@@ -726,6 +791,10 @@ DesktopLockMenuView* desktop_lock_menu_alloc(void) {
     view_set_context(lock_menu->view, lock_menu);
     view_set_draw_callback(lock_menu->view, (ViewDrawCallback)desktop_lock_menu_draw_callback);
     view_set_input_callback(lock_menu->view, desktop_lock_menu_input_callback);
+#if LOCK_MENU_ENCODER
+    /* T-Embed wheel drives Control Centre horizontally: CCW = Left, CW = Right. */
+    view_set_input_mode(lock_menu->view, ViewInputModeLeftRight);
+#endif
 
     // Default until the scene fills in real states on enter.
     lock_menu_build_items(false, false, false, NULL);

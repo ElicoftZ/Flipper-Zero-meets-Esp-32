@@ -1,4 +1,5 @@
 #include "python_app.h"
+#include "python_builtin_scripts.h"
 #include "python_ui.h"
 
 #include <furi.h>
@@ -16,12 +17,18 @@
 
 #define TAG "PythonApp"
 
-/* The app owns ~90 KB while a script runs: 48 KB MicroPython heap, up to
- * 16 KB source, 12 KB worker stack, 7.7 KB DMA stripe, output ring and the
- * two structs. Stop WiFi and BLE first and refuse before allocating if the
- * free internal heap cannot cover that with headroom. */
-#define PYTHON_APP_MIN_FREE_INTERNAL    (96 * 1024)
-#define PYTHON_APP_MIN_LARGEST_INTERNAL (56 * 1024)
+/* Measured footprint on the no-PSRAM Cardputer (no BLE stack running):
+ *   app open: PythonApp ~1.7 KB + PythonUi ~1.7 KB + 8-row DMA stripe 3.8 KB
+ *             + runtime struct ~1.8 KB + queue/pubsub ~0.5 KB ~= 9.5 KB
+ *   script run (minimum viable): worker stack 12 KB + thread/TCB ~1 KB,
+ *             source file >= 0.5 KB, 12 KB smallest MicroPython heap ~= 27 KB
+ * Total ~= 36.5 KB; 40 KB free leaves ~3.5 KB headroom for allocator
+ * metadata/fragmentation. A 16 KB largest block covers the 12 KB worker stack
+ * or MicroPython heap with margin; the runtime adapts the heap down to 12 KB
+ * if that is all that fits. Stop WiFi and BLE first so their RAM is in the
+ * pool the gate reads. */
+#define PYTHON_APP_MIN_FREE_INTERNAL    (40 * 1024)
+#define PYTHON_APP_MIN_LARGEST_INTERNAL (16 * 1024)
 
 static void python_app_input_callback(const void* value, void* context) {
     PythonApp* app = context;
@@ -49,18 +56,17 @@ static void python_app_suspend_radios(void) {
 static bool python_app_have_ram(void) {
     const size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     const size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
-    if(free_internal >= PYTHON_APP_MIN_FREE_INTERNAL &&
-       largest_internal >= PYTHON_APP_MIN_LARGEST_INTERNAL) {
-        return true;
-    }
-    FURI_LOG_W(
+    const bool ok = free_internal >= PYTHON_APP_MIN_FREE_INTERNAL &&
+                    largest_internal >= PYTHON_APP_MIN_LARGEST_INTERNAL;
+    FURI_LOG_I(
         TAG,
-        "app gate: %u B free, %u B largest; need %u B free, %u B largest",
+        "app gate: %u B free, %u B largest; need %u B free, %u B largest (%s)",
         (unsigned)free_internal,
         (unsigned)largest_internal,
         (unsigned)PYTHON_APP_MIN_FREE_INTERNAL,
-        (unsigned)PYTHON_APP_MIN_LARGEST_INTERNAL);
-    return false;
+        (unsigned)PYTHON_APP_MIN_LARGEST_INTERNAL,
+        ok ? "ok" : "refuse");
+    return ok;
 }
 
 static void python_app_show_low_ram(void) {
@@ -89,9 +95,65 @@ static bool python_app_ends_with_py(const char* name) {
            (tail[2] == 'y' || tail[2] == 'Y');
 }
 
+#define PYTHON_APP_SEED_MARKER PYTHON_APP_DIR "/.examples_v1"
+
+static bool python_app_write_text_file(Storage* storage, const char* path, const char* text) {
+    File* file = storage_file_alloc(storage);
+    if(!file) return false;
+    bool ok = false;
+    if(storage_file_open(file, path, FSAM_WRITE, FSOM_CREATE_ALWAYS)) {
+        const size_t len = strlen(text);
+        ok = storage_file_write(file, text, len) == len;
+        if(ok) ok = storage_file_sync(file);
+        if(!storage_file_close(file)) ok = false;
+    }
+    storage_file_free(file);
+    return ok;
+}
+
+/* Seed the built-in examples once onto a writable card. The hidden marker
+ * keeps subsequent boots from recreating files the user deleted. */
+static bool python_app_seed_examples(Storage* storage) {
+    if(storage_file_exists(storage, PYTHON_APP_SEED_MARKER)) return true;
+
+    size_t count = 0;
+    const PythonBuiltinScript* scripts = python_builtin_scripts(&count);
+    for(size_t i = 0; i < count; i++) {
+        char path[PYTHON_PATH_MAX];
+        snprintf(path, sizeof(path), "%s/%s", PYTHON_APP_DIR, scripts[i].name);
+        if(storage_file_exists(storage, path)) continue;
+        if(!python_app_write_text_file(storage, path, scripts[i].source)) {
+            FURI_LOG_W(TAG, "cannot seed %s", path);
+            return false;
+        }
+    }
+    if(!python_app_write_text_file(storage, PYTHON_APP_SEED_MARKER, "1\n")) {
+        FURI_LOG_W(TAG, "cannot write marker %s", PYTHON_APP_SEED_MARKER);
+        return false;
+    }
+    return true;
+}
+
+static void python_app_use_builtin_files(PythonApp* app) {
+    size_t count = 0;
+    const PythonBuiltinScript* scripts = python_builtin_scripts(&count);
+    app->file_count = 0;
+    for(size_t i = 0; i < count && app->file_count < PYTHON_APP_MAX_FILES; i++) {
+        snprintf(
+            app->files[app->file_count],
+            PYTHON_APP_NAME_MAX,
+            "%s",
+            scripts[i].name);
+        app->file_count++;
+    }
+    app->builtin_count = app->file_count;
+    FURI_LOG_I(TAG, "using %u built-in scripts", (unsigned)app->builtin_count);
+}
+
 void python_app_refresh_files(PythonApp* app) {
     if(!app) return;
     app->file_count = 0;
+    app->builtin_count = 0;
     app->selected = 0;
     app->scroll = 0;
 
@@ -99,7 +161,15 @@ void python_app_refresh_files(PythonApp* app) {
     storage_simply_mkdir(storage, PYTHON_APP_DIR);
 
     File* dir = storage_file_alloc(storage);
-    if(storage_dir_open(dir, PYTHON_APP_DIR)) {
+    bool have_dir = dir && storage_dir_open(dir, PYTHON_APP_DIR);
+    bool examples_ready = false;
+    if(have_dir) {
+        storage_dir_close(dir);
+        examples_ready = python_app_seed_examples(storage);
+        have_dir = storage_dir_open(dir, PYTHON_APP_DIR);
+    }
+
+    if(have_dir) {
         char name[PYTHON_APP_NAME_MAX];
         FileInfo info;
         while(app->file_count < PYTHON_APP_MAX_FILES &&
@@ -118,29 +188,40 @@ void python_app_refresh_files(PythonApp* app) {
     } else {
         FURI_LOG_W(TAG, "cannot open %s", PYTHON_APP_DIR);
     }
-    storage_file_free(dir);
+    if(dir) storage_file_free(dir);
     furi_record_close(RECORD_STORAGE);
 
-    FURI_LOG_I(TAG, "found %u .py files in %s", (unsigned)app->file_count, PYTHON_APP_DIR);
+    if(!have_dir || (!examples_ready && app->file_count == 0)) {
+        python_app_use_builtin_files(app);
+    } else {
+        FURI_LOG_I(TAG, "found %u .py files in %s", (unsigned)app->file_count, PYTHON_APP_DIR);
+    }
 }
 
 void python_app_run_selected(PythonApp* app) {
     if(!app || app->file_count == 0) return;
     if(app->selected >= app->file_count) app->selected = 0;
 
-    if(app->runtime) {
-        python_runtime_free(app->runtime);
-        app->runtime = NULL;
+    if(!app->runtime) app->runtime = python_runtime_alloc();
+
+    bool started = false;
+    if(app->selected < app->builtin_count) {
+        size_t count = 0;
+        const PythonBuiltinScript* scripts = python_builtin_scripts(&count);
+        if(app->selected < count) {
+            started = python_runtime_start_source(
+                app->runtime, app->files[app->selected], scripts[app->selected].source);
+        }
+    } else {
+        char path[PYTHON_PATH_MAX];
+        snprintf(path, sizeof(path), "%s/%s", PYTHON_APP_DIR, app->files[app->selected]);
+        started = python_runtime_start(app->runtime, path);
     }
 
-    char path[PYTHON_PATH_MAX];
-    snprintf(path, sizeof(path), "%s/%s", PYTHON_APP_DIR, app->files[app->selected]);
-
-    app->runtime = python_runtime_alloc();
     app->output_scroll = 0;
     app->screen = PythonScreenRun;
     app->last_state = PythonRunRunning;
-    if(!python_runtime_start(app->runtime, path)) {
+    if(!app->runtime || !started) {
         app->last_state = PythonRunError;
     }
     app->dirty = true;
@@ -160,18 +241,47 @@ int32_t python_app(void* p) {
     }
 
     PythonApp* app = malloc(sizeof(PythonApp));
-    furi_check(app);
+    if(!app) {
+        FURI_LOG_W(TAG, "PythonApp alloc (%u B) failed", (unsigned)sizeof(PythonApp));
+        python_app_show_low_ram();
+        bt_resume_after_heavy_app();
+        return 0;
+    }
     memset(app, 0, sizeof(PythonApp));
 
-    app->gui = furi_record_open(RECORD_GUI);
-    app->events = furi_message_queue_alloc(PYTHON_APP_QUEUE, sizeof(InputEvent));
-    app->input = furi_record_open(RECORD_INPUT_EVENTS);
-    app->input_sub = furi_pubsub_subscribe(app->input, python_app_input_callback, app);
-    app->screen = PythonScreenList;
-    app->last_state = PythonRunIdle;
+    bool ready = false;
+    do {
+        app->gui = furi_record_open(RECORD_GUI);
+        app->events = furi_message_queue_alloc(PYTHON_APP_QUEUE, sizeof(InputEvent));
+        if(!app->events) break;
+        app->input = furi_record_open(RECORD_INPUT_EVENTS);
+        app->input_sub = furi_pubsub_subscribe(app->input, python_app_input_callback, app);
+        app->runtime = python_runtime_alloc();
+        if(!app->runtime) break;
+        app->screen = PythonScreenList;
+        app->last_state = PythonRunIdle;
 
-    python_app_refresh_files(app);
-    python_ui_alloc(app);
+        python_app_refresh_files(app);
+        if(!python_ui_alloc(app)) break;
+        ready = true;
+    } while(false);
+
+    if(!ready) {
+        if(app->runtime) {
+            python_runtime_free(app->runtime);
+            app->runtime = NULL;
+        }
+        python_ui_free(app);
+        if(app->input_sub) furi_pubsub_unsubscribe(app->input, app->input_sub);
+        if(app->events) furi_message_queue_free(app->events);
+        if(app->input) furi_record_close(RECORD_INPUT_EVENTS);
+        if(app->gui) furi_record_close(RECORD_GUI);
+        free(app);
+        python_app_show_low_ram();
+        bt_resume_after_heavy_app();
+        return 0;
+    }
+
     python_ui_draw(app);
 
     uint32_t last_anim = furi_get_tick();

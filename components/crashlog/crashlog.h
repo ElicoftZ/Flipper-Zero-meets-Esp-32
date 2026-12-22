@@ -11,14 +11,23 @@
  *  - a `esp_panic_handler` hook (linker --wrap, see the component CMakeLists)
  *    copies the exception reason, the faulting address, the exception cause, the
  *    current app/thread name and up to 8 backtrace PCs into a fixed-size record
- *    and writes it, allocation-free, into the `crashlog` data partition;
- *  - `esp_register_shutdown_handler` marks a *graceful* restart, so a panic that
- *    failed to record is still distinguishable from a normal reboot;
+ *    and writes it, allocation-free, to RTC noinit and (tester policy only) to
+ *    the `crashlog` data partition;
+ *  - `esp_register_shutdown_handler` marks a *graceful* restart in RTC and, when
+ *    present, flash, so a panic is distinguishable from a normal reboot;
  *  - on the next boot `crashlog_boot_check()` mirrors the record to
- *    `/ext/crashlog.txt` on the SD card, appends one summary line to the
- *    furi_hal diag ring (`tools/diag_decode.py`), and shows it on screen.
+ *    `/ext/crashlog.txt` on the SD card, exports IDF's flash coredump to
+ *    `/ext/coredump.bin`, appends one summary line to the furi_hal diag ring
+ *    (`tools/diag_decode.py`), and shows it on screen.
  *
- * Storage layout (partitions_singleapp_large.csv, 8 MB flash):
+ * Storage policy (`CONFIG_FLIPPER_CRASH_POLICY_*`):
+ *  - Tester (default): keeps the flash `crashlog` partition and flash coredump
+ *    for bench inspection, and mirrors both to SD.
+ *  - Public/final: no flash `crashlog` partition; the panic record lives in RTC
+ *    noinit, and the flash coredump (transient panic capture) is exported to SD
+ *    and erased from flash after a successful export.
+ *
+ * Storage layout (partitions_singleapp_large.csv tester, 8 MB flash):
  *
  *     factory    0x010000  0x600000
  *     coredump   0x610000  0x010000   IDF's own ELF core dump

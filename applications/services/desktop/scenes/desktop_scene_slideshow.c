@@ -32,6 +32,10 @@ void desktop_scene_slideshow_maybe_open(Desktop* desktop) {
     if(desktop->intro_checked || desktop->locked || desktop->app_running ||
        scene_manager_get_current_scene(desktop->scene_manager) != DesktopSceneMain) return;
     desktop->intro_checked = true;
+    if(!furi_hal_display_mode_is_configured()) {
+        scene_manager_next_scene(desktop->scene_manager, DesktopSceneDisplayMode);
+        return;
+    }
     if(desktop_intro_pending() || storage_file_exists(desktop->storage, SLIDESHOW_FS_PATH)) {
         scene_manager_next_scene(desktop->scene_manager, DesktopSceneSlideshow);
     }

@@ -24,6 +24,7 @@
 #include <driver/i2s_std.h>
 #include <driver/gpio.h>
 #include <esp_timer.h>
+#include <esp_heap_caps.h>
 
 #if defined(BOARD_HAS_ES8311) && BOARD_HAS_ES8311
 #include <driver/i2c.h>
@@ -70,7 +71,7 @@ static bool speaker_inited = false;
 static i2s_chan_handle_t i2s_tx_handle = NULL;
 static bool i2s_channel_enabled = false;
 
-#if defined(BOARD_HAS_MIC) && BOARD_HAS_MIC
+#if defined(BOARD_HAS_MIC) && BOARD_HAS_MIC && !(defined(BOARD_MIC_PDM) && BOARD_MIC_PDM)
 /* Full-duplex RX side of the same I2S_NUM_0 channel: reads the ES8311 ADC (mic).
  * Owned here (shared clocks with TX); furi_hal_mic.c drives it via the accessor. */
 static i2s_chan_handle_t i2s_rx_handle = NULL;
@@ -159,7 +160,7 @@ void furi_hal_speaker_es8311_set_volume_reg(float volume) {
     es8311_write(0x32, (uint8_t)(volume * 255.0f)); /* 0x00 mute .. 0xFF max */
 }
 
-#if defined(BOARD_HAS_MIC) && BOARD_HAS_MIC
+#if defined(BOARD_HAS_MIC) && BOARD_HAS_MIC && !(defined(BOARD_MIC_PDM) && BOARD_MIC_PDM)
 /* ES8311 ADC / microphone capture path, layered on top of es8311_ensure_init()
  * (which brings up clocks + power). Values follow the ESP-ADF / ESPHome ES8311
  * record init: power the ADC modulator + analog PGA, select the analog mic
@@ -219,8 +220,9 @@ static void speaker_generate_buffer(void) {
     /* Allocate / reallocate if needed */
     size_t needed = samples_per_cycle * 2 * sizeof(int16_t); /* stereo */
     if(wave_buffer == NULL || wave_buffer_samples != samples_per_cycle) {
-        if(wave_buffer) free(wave_buffer);
-        wave_buffer = malloc(needed);
+        if(wave_buffer) heap_caps_free(wave_buffer);
+        wave_buffer = heap_caps_malloc_prefer(
+            needed, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_DEFAULT);
         wave_buffer_samples = samples_per_cycle;
     }
     wave_buffer_bytes = needed;
@@ -310,7 +312,7 @@ void furi_hal_speaker_init(void) {
     chan_cfg.dma_desc_num = SPEAKER_DMA_DESC_NUM;
     chan_cfg.dma_frame_num = SPEAKER_DMA_FRAME_NUM;
     chan_cfg.auto_clear = true; /* send silence when no data */
-#if defined(BOARD_HAS_MIC) && BOARD_HAS_MIC
+#if defined(BOARD_HAS_MIC) && BOARD_HAS_MIC && !(defined(BOARD_MIC_PDM) && BOARD_MIC_PDM)
     /* Full-duplex: TX drives the ES8311 DAC (speaker), RX reads its ADC (mic).
      * Both share BCLK/WS; auto_clear keeps the clock running (silence) so the
      * mic can capture even when nothing is playing. */
@@ -340,7 +342,7 @@ void furi_hal_speaker_init(void) {
     };
     ESP_ERROR_CHECK(i2s_channel_init_std_mode(i2s_tx_handle, &std_cfg));
 
-#if defined(BOARD_HAS_MIC) && BOARD_HAS_MIC
+#if defined(BOARD_HAS_MIC) && BOARD_HAS_MIC && !(defined(BOARD_MIC_PDM) && BOARD_MIC_PDM)
     /* RX shares clk/slot config; only the data pin differs (DIN = mic ADC out).
      * Non-fatal: this runs at boot, so a full-duplex hiccup must not panic the
      * whole firmware — just disable the mic (speaker/TX stays fine). */
@@ -356,7 +358,8 @@ void furi_hal_speaker_init(void) {
 #endif
 
     /* Start the writer thread (it idles until speaker_mode != Idle) */
-    speaker_thread = furi_thread_alloc_ex("SpeakerWorker", SPEAKER_THREAD_STACK, speaker_writer_thread, NULL);
+    speaker_thread = furi_thread_alloc_ex_psram(
+        "SpeakerWorker", SPEAKER_THREAD_STACK, speaker_writer_thread, NULL);
     speaker_thread_run = true;
     furi_thread_start(speaker_thread);
 
@@ -384,7 +387,7 @@ void furi_hal_speaker_deinit(void) {
     i2s_del_channel(i2s_tx_handle);
     i2s_tx_handle = NULL;
 
-#if defined(BOARD_HAS_MIC) && BOARD_HAS_MIC
+#if defined(BOARD_HAS_MIC) && BOARD_HAS_MIC && !(defined(BOARD_MIC_PDM) && BOARD_MIC_PDM)
     if(i2s_rx_handle) {
         i2s_del_channel(i2s_rx_handle);
         i2s_rx_handle = NULL;
@@ -394,7 +397,7 @@ void furi_hal_speaker_deinit(void) {
 
     /* Free buffer */
     if(wave_buffer) {
-        free(wave_buffer);
+        heap_caps_free(wave_buffer);
         wave_buffer = NULL;
     }
 

@@ -15,20 +15,23 @@ SELECTED_BOARD=""
 declare -A TARGETS=(
     ["cardputer"]="esp32s3"
     ["cardputer_adv"]="esp32s3"
+    ["t_embed"]="esp32s3"
 )
 declare -A NAMES=(
     ["cardputer"]="m5stack_cardputer"
     ["cardputer_adv"]="m5stack_cardputer_adv"
+    ["t_embed"]="lilygo_t_embed_cc1101"
 )
 declare -A DIRS=(
     ["cardputer"]="build_cardputer"
     ["cardputer_adv"]="build_cardputer_adv"
+    ["t_embed"]="build_t_embed"
 )
 
 usage() {
     cat <<EOF
 Usage: $(basename "$0") --board <name> [options]
-Boards: cardputer, cardputer_adv
+Boards: cardputer, cardputer_adv, t_embed
 Options: -p|--port, -m|--monitor, --build-only
 EOF
 }
@@ -71,7 +74,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ -z "${SELECTED_BOARD}" || -z "${NAMES[$SELECTED_BOARD]+x}" ]]; then
-    echo "Error: Valid --board required (esp32s3, waveshare_c6, t_embed, cardputer, cardputer_adv)." >&2
+    echo "Error: Valid --board required (cardputer, cardputer_adv, t_embed)." >&2
     exit 1
 fi
 
@@ -86,6 +89,13 @@ TARGET="${TARGETS[$SELECTED_BOARD]}"
 SDKCONFIG_DEFAULTS="sdkconfig.defaults"
 if [[ -f "sdkconfig.defaults.${BOARD}" ]]; then
     SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.${BOARD}"
+fi
+
+# Dedicated generated config per board, preserving Cardputer ADV's
+# sdkconfig.cardputer_adv and giving T-Embed its own sdkconfig.t_embed.
+SDKCONFIG_OPTS=()
+if [[ "${SELECTED_BOARD}" == "t_embed" || -f "sdkconfig.${SELECTED_BOARD}" ]]; then
+    SDKCONFIG_OPTS+=("-DSDKCONFIG=${SCRIPT_DIR}/sdkconfig.${SELECTED_BOARD}")
 fi
 
 # Force environment to match board target
@@ -123,11 +133,11 @@ if [[ -f "${BUILD_DIR}/sdkconfig" ]]; then
 fi
 
 # Set target (creates/updates sdkconfig)
-idf.py -B "${BUILD_DIR}" -DSDKCONFIG_DEFAULTS="${SDKCONFIG_DEFAULTS}" set-target "${TARGET}"
+idf.py -B "${BUILD_DIR}" "${SDKCONFIG_OPTS[@]}" -DSDKCONFIG_DEFAULTS="${SDKCONFIG_DEFAULTS}" set-target "${TARGET}"
 
 # Construct command
 COMMANDS=("reconfigure" "build")
-PY_OPTS=("-B" "${BUILD_DIR}" "-DFLIPPER_BOARD=${BOARD}" "-DSDKCONFIG_DEFAULTS=${SDKCONFIG_DEFAULTS}")
+PY_OPTS=("-B" "${BUILD_DIR}" "-DFLIPPER_BOARD=${BOARD}" "-DSDKCONFIG_DEFAULTS=${SDKCONFIG_DEFAULTS}" "${SDKCONFIG_OPTS[@]}")
 
 if [[ "${BUILD_ONLY}" -eq 0 ]]; then
     COMMANDS+=("flash")
@@ -137,8 +147,8 @@ fi
 
 idf.py "${PY_OPTS[@]}" "${COMMANDS[@]}"
 
-# Build the minimal updater app for the 500 KB `updater` (ota_0) slot. Only its
-# app binary is merged into the main image at 0x630000.
+# Build the minimal updater app for the 500 KB `updater` (ota_0) slot and merge
+# its binary into the main image at 0x630000 (Cardputer, Cardputer-ADV, T-Embed).
 UPDATER_DIR="${SCRIPT_DIR}/updater"
 UPDATER_BUILD="${SCRIPT_DIR}/build_updater"
 if [[ -f "${UPDATER_DIR}/CMakeLists.txt" ]]; then
@@ -154,7 +164,7 @@ if [[ -f "${UPDATER_DIR}/CMakeLists.txt" ]]; then
     fi
 fi
 
-# Generate merged binary (bootloader + partition-table + app + updater → single .bin)
+# Generate merged binary (bootloader + partition-table + app [+ updater] → single .bin)
 if [[ -f "${BUILD_DIR}/flasher_args.json" ]]; then
     CHIP=$(python3 -c "import json; print(json.load(open('${BUILD_DIR}/flasher_args.json'))['extra_esptool_args']['chip'])")
     FLASH_MODE=$(python3 -c "import json; print(json.load(open('${BUILD_DIR}/flasher_args.json'))['flash_settings']['flash_mode'])")

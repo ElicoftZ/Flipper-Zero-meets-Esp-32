@@ -1,0 +1,4 @@
+# Public/final Cardputer ADV partition table: omit the flash crashlog partition.
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_singleapp_large_public.csv"
+CONFIG_PARTITION_TABLE_FILENAME="partitions_singleapp_large_public.csv"

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <furi.h>
+#include <furi_hal.h>
 #include <gui/gui.h>
 #include <input/input.h>
 
@@ -110,7 +111,9 @@ struct LoraApp {
     uint8_t peer_count;
     uint8_t peer_scroll;
 
-    char input[LORA_INPUT_MAX + 1];
+    /* Text field edited on the input screen. Must not be named `input`: that
+     * clashes with the FuriPubSub* input event channel member above. */
+    char input_buf[LORA_INPUT_MAX + 1];
     uint32_t scroll;
 
     uint32_t last_beacon_tick;

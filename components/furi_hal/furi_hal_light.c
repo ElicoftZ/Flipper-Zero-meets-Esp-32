@@ -28,8 +28,13 @@
 #define BACKLIGHT_LEDC_CHANNEL  LEDC_CHANNEL_0
 #define BACKLIGHT_LEDC_SPEED    LEDC_LOW_SPEED_MODE
 /* 256 Hz PWM with 8-bit resolution (0-255) and offset 16 gives a dim
- * Flipper-Zero-style standby glow without turning off. For Cardputer. */
-#define BACKLIGHT_LEDC_FREQ     256
+ * Flipper-Zero-style standby glow without turning off. For Cardputer.
+ * Boards with a directly-driven backlight LED can override the timer
+ * frequency in board.h (the T-Embed needs 20 kHz to avoid visible flicker). */
+#ifndef BOARD_LCD_BACKLIGHT_PWM_FREQ_HZ
+#define BOARD_LCD_BACKLIGHT_PWM_FREQ_HZ 256
+#endif
+#define BACKLIGHT_LEDC_FREQ     BOARD_LCD_BACKLIGHT_PWM_FREQ_HZ
 #define BACKLIGHT_LEDC_DUTY_RES LEDC_TIMER_8_BIT
 #define BACKLIGHT_DUTY_OFFSET   16
 
@@ -159,6 +164,11 @@ void furi_hal_light_set(Light light, uint8_t value) {
             furi_hal_light_backlight_duty_from_value(value));
         ledc_update_duty(BACKLIGHT_LEDC_SPEED, BACKLIGHT_LEDC_CHANNEL);
     }
+#if defined(BOARD_LED_USER_ONLY) && BOARD_LED_USER_ONLY
+    /* User-only ring boards reserve the WS2812 for ambient LED settings.
+     * Legacy RGB channel/state writes (e.g. game status flashes) are ignored. */
+    return;
+#endif
 #ifdef BOARD_PIN_WS2812_DATA
     bool rgb_changed = false;
     if(light & LightRed)   { led_r = value; rgb_changed = true; }

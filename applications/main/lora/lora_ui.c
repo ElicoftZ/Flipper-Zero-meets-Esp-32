@@ -5,7 +5,6 @@
 #include <furi_hal.h>
 #include <furi_hal_display.h>
 #include <furi_hal_power.h>
-#include <furi_hal_spi_bus.h>
 
 #include <esp_lcd_panel_ops.h>
 #include <esp_heap_caps.h>
@@ -785,7 +784,7 @@ static void lora_ui_draw_input(LoraApp* app, LoraGfx* gfx) {
      * 8 lines, which holds the full 200-character message. */
     lora_gfx_bubble(gfx, 4, 22, LORA_UI_W - 8, 80, LORA_COLOR_CARD);
 
-    const size_t length = strlen(app->input);
+    const size_t length = strlen(app->input_buf);
     if(length == 0) {
         lora_gfx_fill(gfx, 8, 25, 6, 9, LORA_COLOR_ACCENT);
         lora_gfx_text(gfx, 18, 26, "Type here...", LORA_COLOR_MUTED, 1);
@@ -794,7 +793,7 @@ static void lora_ui_draw_input(LoraApp* app, LoraGfx* gfx) {
         for(size_t offset = 0; offset < length; offset += LORA_INPUT_CHARS) {
             size_t chunk = length - offset;
             if(chunk > LORA_INPUT_CHARS) chunk = LORA_INPUT_CHARS;
-            lora_gfx_text_n(gfx, 8, y, app->input + offset, chunk, LORA_COLOR_TEXT, 1);
+            lora_gfx_text_n(gfx, 8, y, app->input_buf + offset, chunk, LORA_COLOR_TEXT, 1);
             y += LORA_UI_TEXT_H;
         }
     }
@@ -943,10 +942,14 @@ void lora_ui_draw(LoraApp* app) {
         lora_gfx_clear(&ui->gfx, LORA_COLOR_BG);
         lora_ui_draw_screen(app, &ui->gfx);
 
-        furi_hal_spi_bus_lock();
-        esp_lcd_panel_draw_bitmap(
-            ui->panel, 0, (int)y0, (int)ui->width, (int)(y0 + rows), ui->stripe);
-        furi_hal_spi_bus_unlock();
+        /* The LCD backend queues this stripe asynchronously; wait for its DMA
+         * completion before the next band reuses ui->stripe. Abandon the frame
+         * if the panel is suspended or the transaction slot is stranded. */
+        if(!furi_hal_display_draw_bitmap_sync(
+               0, (int)y0, (int)ui->width, (int)(y0 + rows), ui->stripe)) {
+            FURI_LOG_W(TAG, "stripe %u/%u not drawn, frame aborted", (unsigned)y0, (unsigned)rows);
+            return;
+        }
     }
 }
 
@@ -964,9 +967,9 @@ static bool lora_ui_nav(const InputEvent* event) {
 }
 
 static void lora_ui_delete_char(LoraApp* app) {
-    const size_t length = strlen(app->input);
+    const size_t length = strlen(app->input_buf);
     if(length == 0) return;
-    app->input[length - 1] = '\0';
+    app->input_buf[length - 1] = '\0';
     app->dirty = true;
 }
 
@@ -1028,8 +1031,8 @@ static bool lora_ui_input_chat(LoraApp* app, const InputEvent* event) {
         const unsigned char ch = (unsigned char)event->key;
         if(ch >= 0x20 && ch <= 0x7E) {
             lora_app_open_input(app, LoraInputMessage);
-            app->input[0] = (char)ch;
-            app->input[1] = '\0';
+            app->input_buf[0] = (char)ch;
+            app->input_buf[1] = '\0';
             app->dirty = true;
         }
     }
@@ -1175,7 +1178,7 @@ static bool lora_ui_input_settings(LoraApp* app, const InputEvent* event) {
 }
 
 static void lora_ui_save_field(LoraApp* app, char* dest, size_t size) {
-    char* text = app->input;
+    char* text = app->input_buf;
     while(*text == ' ') text++;
 
     char* end = text + strlen(text);
@@ -1183,7 +1186,11 @@ static void lora_ui_save_field(LoraApp* app, char* dest, size_t size) {
     *end = '\0';
 
     if(*text == '\0') return;
-    snprintf(dest, size, "%s", text);
+    /* Bound the copy to the destination: text is a 200-byte field while the
+     * name/channel destinations are 24-32 bytes. */
+    if(size > 0) {
+        snprintf(dest, size, "%.*s", (int)(size - 1), text);
+    }
     lora_settings_save(&app->settings);
 }
 
@@ -1205,8 +1212,8 @@ static void lora_ui_input_commit(LoraApp* app) {
         return;
 
     default:
-        lora_app_send_chat(app, app->input);
-        app->input[0] = '\0';
+        lora_app_send_chat(app, app->input_buf);
+        app->input_buf[0] = '\0';
         app->scroll = 0;
         lora_app_switch(app, LoraScreenChat);
         return;
@@ -1221,10 +1228,10 @@ static bool lora_ui_input_text(LoraApp* app, const InputEvent* event) {
         } else if(ch == 0x1B) {
             lora_app_switch(app, app->input_return);
         } else if(ch >= 0x20 && ch <= 0x7E) {
-            const size_t length = strlen(app->input);
+            const size_t length = strlen(app->input_buf);
             if(length < lora_ui_input_limit(app) && length < LORA_INPUT_MAX) {
-                app->input[length] = (char)ch;
-                app->input[length + 1] = '\0';
+                app->input_buf[length] = (char)ch;
+                app->input_buf[length + 1] = '\0';
                 app->dirty = true;
             }
         }
@@ -1237,7 +1244,7 @@ static bool lora_ui_input_text(LoraApp* app, const InputEvent* event) {
     }
 
     if(lora_ui_nav(event) && event->key == InputKeyBack) {
-        if(app->input[0] == '\0') {
+        if(app->input_buf[0] == '\0') {
             lora_app_switch(app, app->input_return);
         } else {
             lora_ui_delete_char(app);

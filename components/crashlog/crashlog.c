@@ -15,6 +15,8 @@
 #include <storage/storage.h>
 
 #include <esp_app_desc.h>
+#include <esp_attr.h>
+#include <esp_core_dump.h>
 #include <esp_debug_helpers.h>
 #include <esp_partition.h>
 #include <esp_rom_sys.h>
@@ -44,6 +46,13 @@
 #define CRASHLOG_UI_TIMEOUT_MS 30000
 #define CRASHLOG_THREAD_STACK  5120
 #define CRASHLOG_SD_PATH "/ext/crashlog.txt"
+#define COREDUMP_SD_PATH  "/ext/coredump.bin"
+
+#ifdef CONFIG_FLIPPER_CRASH_POLICY_PUBLIC
+#define CRASHLOG_PUBLIC_POLICY 1
+#else
+#define CRASHLOG_PUBLIC_POLICY 0
+#endif
 
 _Static_assert(sizeof(CrashLogRecord) == 140, "record layout must match the decoder");
 _Static_assert(sizeof(CrashLogRecord) % 4 == 0, "partition writes are 4-byte aligned");
@@ -56,6 +65,12 @@ typedef struct {
 } CrashLogBoot;
 
 static const esp_partition_t* s_part = NULL;
+static bool s_initialized = false;
+/* RTC noinit survives a panic reset without touching flash. Public builds use
+ * this as the only panic record store; tester builds keep the flash partition
+ * and use this as a fallback when the partition is absent (e.g. T-Embed). */
+static RTC_NOINIT_ATTR CrashLogRecord s_rtc_record;
+static RTC_NOINIT_ATTR uint32_t s_rtc_clean_mark;
 /* Written from the panic handler, read from the boot thread: a plain struct in
  * .bss, no allocation, no locks (a panic cannot wait for anything). */
 static CrashLogRecord s_record;
@@ -160,16 +175,28 @@ static bool crashlog_partition_write_sector(const void* src, size_t size) {
 static void crashlog_store(const CrashLogRecord* rec) {
     s_record = *rec;
     s_record.checksum = crashlog_checksum(&s_record);
-    crashlog_partition_write_sector(&s_record, sizeof(s_record));
+    s_rtc_record = s_record;
+    s_rtc_clean_mark = 0;
+#if !CRASHLOG_PUBLIC_POLICY
+    if(s_part) crashlog_partition_write_sector(&s_record, sizeof(s_record));
+#endif
+}
+
+static void crashlog_erase_rtc(void) {
+    memset(&s_rtc_record, 0, sizeof(s_rtc_record));
+    s_rtc_clean_mark = 0;
 }
 
 static void crashlog_erase(void) {
-    if(!s_part || s_part->size < CRASHLOG_SECTOR_SIZE) return;
-    esp_partition_erase_range(s_part, 0, CRASHLOG_SECTOR_SIZE);
+    crashlog_erase_rtc();
+    if(s_part && s_part->size >= CRASHLOG_SECTOR_SIZE) {
+        esp_partition_erase_range(s_part, 0, CRASHLOG_SECTOR_SIZE);
+    }
     memset(&s_record, 0, sizeof(s_record));
 }
 
 static void crashlog_write_clean_mark(void) {
+    s_rtc_clean_mark = CRASHLOG_CLEAN_MARK;
     if(!s_part || s_part->size < CRASHLOG_SECTOR_SIZE) return;
     uint32_t mark = CRASHLOG_CLEAN_MARK;
     esp_partition_write(s_part, CRASHLOG_CLEAN_OFFSET, &mark, sizeof(mark));
@@ -191,7 +218,7 @@ static bool crashlog_record_valid(const CrashLogRecord* rec) {
 /* ------------------------------------------------------------------------- */
 
 static void crashlog_capture(panic_info_t* info) {
-    if(!s_part || s_recording || !info) return;
+    if(s_recording || !info) return;
     s_recording = true;
 
     CrashLogRecord rec;
@@ -255,12 +282,17 @@ static void crashlog_capture(panic_info_t* info) {
 
     /* The USB console usually dies with the reset, but while the panic is still
      * in progress this line reaches it. ROM output: no locks, no allocation. */
+#if CRASHLOG_PUBLIC_POLICY
+    const char* target = "RTC -> SD";
+#else
+    const char* target = s_part ? CRASHLOG_PART_NAME : "RTC -> SD";
+#endif
     esp_rom_printf(
-        "\r\n[CRASHLOG] %s/%s pc=0x%08x -> '%s' partition\r\n",
+        "\r\n[CRASHLOG] %s/%s pc=0x%08x -> %s\r\n",
         rec.appid[0] ? rec.appid : "?",
         rec.thread[0] ? rec.thread : "?",
         (unsigned int)rec.fault_pc,
-        CRASHLOG_PART_NAME);
+        target);
 
     s_recording = false;
 }
@@ -334,8 +366,14 @@ static void crashlog_write_sd(const char* text) {
     Storage* storage = furi_record_open(RECORD_STORAGE);
     File* file = storage_file_alloc(storage);
     if(storage_file_open(file, CRASHLOG_SD_PATH, FSAM_WRITE, FSOM_CREATE_ALWAYS)) {
-        storage_file_write(file, text, strlen(text));
-        FURI_LOG_I(TAG, "record mirrored to " CRASHLOG_SD_PATH);
+        size_t len = strlen(text);
+        bool ok = storage_file_write(file, text, len) == len;
+        if(ok) ok = storage_file_sync(file);
+        if(ok) {
+            FURI_LOG_I(TAG, "record mirrored to " CRASHLOG_SD_PATH);
+        } else {
+            FURI_LOG_W(TAG, "partial write to " CRASHLOG_SD_PATH);
+        }
     } else {
         /* No card is a normal state, not a failure of the capture. */
         FURI_LOG_W(TAG, "cannot write " CRASHLOG_SD_PATH " (card absent?)");
@@ -344,6 +382,56 @@ static void crashlog_write_sd(const char* text) {
     storage_file_free(file);
     furi_record_close(RECORD_STORAGE);
 }
+
+#if CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH
+static bool crashlog_coredump_valid(void) {
+    return esp_core_dump_image_check() == ESP_OK;
+}
+
+static bool crashlog_coredump_exists_on_sd(Storage* storage) {
+    return storage_file_exists(storage, COREDUMP_SD_PATH);
+}
+
+static bool crashlog_export_coredump(void) {
+    size_t addr = 0;
+    size_t size = 0;
+    if(esp_core_dump_image_get(&addr, &size) != ESP_OK) return false;
+    const esp_partition_t* part = esp_partition_find_first(
+        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_COREDUMP, NULL);
+    if(!part || size == 0 || size > part->size) return false;
+
+    Storage* storage = furi_record_open(RECORD_STORAGE);
+    File* file = storage_file_alloc(storage);
+    bool ok = storage_file_open(file, COREDUMP_SD_PATH, FSAM_WRITE, FSOM_CREATE_ALWAYS);
+    if(ok) {
+        uint8_t chunk[512];
+        for(size_t off = 0; off < size; off += sizeof(chunk)) {
+            size_t n = size - off;
+            if(n > sizeof(chunk)) n = sizeof(chunk);
+            if(esp_partition_read(part, off, chunk, n) != ESP_OK) {
+                ok = false;
+                break;
+            }
+            if(storage_file_write(file, chunk, n) != n) {
+                ok = false;
+                break;
+            }
+        }
+        if(ok) ok = storage_file_sync(file);
+        if(!storage_file_close(file)) ok = false;
+    } else {
+        storage_file_close(file);
+    }
+    if(ok) {
+        FURI_LOG_I(TAG, "coredump mirrored to " COREDUMP_SD_PATH " (%u bytes)", (unsigned)size);
+    } else {
+        FURI_LOG_W(TAG, "cannot write " COREDUMP_SD_PATH " (card absent?)");
+    }
+    storage_file_free(file);
+    furi_record_close(RECORD_STORAGE);
+    return ok;
+}
+#endif
 
 static void crashlog_log_summary(const CrashLogBoot* boot) {
     if(!boot->present) {
@@ -480,16 +568,56 @@ static int32_t crashlog_boot_thread(void* context) {
     UNUSED(context);
 
     s_boot.reset_reason = esp_reset_reason();
-    s_boot.present = crashlog_partition_read(&s_boot.rec, 0, sizeof(s_boot.rec)) &&
-                     crashlog_record_valid(&s_boot.rec);
+    s_boot.present = false;
+    s_boot.clean_shutdown = false;
 
-    uint32_t mark = 0;
-    s_boot.clean_shutdown =
-        crashlog_partition_read(&mark, CRASHLOG_CLEAN_OFFSET, sizeof(mark)) &&
-        mark == CRASHLOG_CLEAN_MARK;
+#if !CRASHLOG_PUBLIC_POLICY
+    if(s_part) {
+        s_boot.present = crashlog_partition_read(&s_boot.rec, 0, sizeof(s_boot.rec)) &&
+                         crashlog_record_valid(&s_boot.rec);
+        uint32_t mark = 0;
+        s_boot.clean_shutdown =
+            crashlog_partition_read(&mark, CRASHLOG_CLEAN_OFFSET, sizeof(mark)) &&
+            mark == CRASHLOG_CLEAN_MARK;
+    }
+#endif
+
+    if(!s_boot.present && s_boot.reset_reason != ESP_RST_POWERON &&
+       crashlog_record_valid(&s_rtc_record)) {
+        s_boot.rec = s_rtc_record;
+        s_boot.present = true;
+        s_boot.clean_shutdown = (s_rtc_clean_mark == CRASHLOG_CLEAN_MARK);
+    }
+
+    /* Flashing the app does not erase RTC memory. A record left by an older
+     * build must not trap the new image behind a 30 s crash screen or export
+     * symbols against a different ELF. */
+    if(s_boot.present) {
+        char elf_sha[8] = {0};
+        uint32_t current_sha = 0;
+        if(esp_app_get_elf_sha256(elf_sha, sizeof(elf_sha)) >= 4) {
+            memcpy(&current_sha, elf_sha, sizeof(current_sha));
+            if(s_boot.rec.elf_sha0 != current_sha) {
+                FURI_LOG_W(
+                    TAG,
+                    "stale crash record (build 0x%08lx) ignored; current build 0x%08lx",
+                    (unsigned long)s_boot.rec.elf_sha0,
+                    (unsigned long)current_sha);
+                crashlog_erase();
+                s_boot.present = false;
+                s_boot.clean_shutdown = false;
+            }
+        }
+    }
+
+#if CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH
+    bool coredump_valid = crashlog_coredump_valid();
+#else
+    bool coredump_valid = false;
+#endif
 
     bool crashed = s_boot.present || crashlog_reset_reason_is_crash(s_boot.reset_reason);
-    if(!crashed) {
+    if(!crashed && !coredump_valid) {
         FURI_LOG_I(
             TAG,
             "no crash record (reset=%s, clean_shutdown=%d)",
@@ -498,17 +626,46 @@ static int32_t crashlog_boot_thread(void* context) {
         return 0;
     }
 
-    crashlog_log_summary(&s_boot);
+    if(crashed) {
+        crashlog_log_summary(&s_boot);
 
-    char text[CRASHLOG_TEXT_SIZE];
-    crashlog_format_text(text, sizeof(text), &s_boot);
-    crashlog_write_sd(text);
+        char text[CRASHLOG_TEXT_SIZE];
+        crashlog_format_text(text, sizeof(text), &s_boot);
+        crashlog_write_sd(text);
+    }
 
-    crashlog_show_ui();
+#if CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH
+    if(coredump_valid) {
+        bool export = crashed || CRASHLOG_PUBLIC_POLICY;
+        if(!export) {
+            Storage* storage = furi_record_open(RECORD_STORAGE);
+            export = !crashlog_coredump_exists_on_sd(storage);
+            furi_record_close(RECORD_STORAGE);
+        }
+        if(export) {
+            if(crashlog_export_coredump()) {
+#if CRASHLOG_PUBLIC_POLICY
+                esp_err_t err = esp_core_dump_image_erase();
+                if(err == ESP_OK) {
+                    FURI_LOG_I(TAG, "coredump erased from flash after SD export");
+                } else {
+                    FURI_LOG_W(TAG, "coredump flash erase failed (%d)", (int)err);
+                }
+#else
+                FURI_LOG_I(TAG, "coredump kept in flash (tester policy)");
+#endif
+            }
+        }
+    }
+#endif
 
-    if(s_ui_clear && s_boot.present) {
-        crashlog_erase();
-        FURI_LOG_I(TAG, "record cleared by user");
+    if(crashed) {
+        crashlog_show_ui();
+
+        if(s_ui_clear && s_boot.present) {
+            crashlog_erase();
+            FURI_LOG_I(TAG, "record cleared by user");
+        }
     }
     return 0;
 }
@@ -529,31 +686,36 @@ static void crashlog_thread_state_callback(
 /* ------------------------------------------------------------------------- */
 
 void crashlog_init(void) {
-    if(s_part) return;
-
-    s_part = esp_partition_find_first(
-        ESP_PARTITION_TYPE_DATA, CRASHLOG_PART_SUBTYPE, CRASHLOG_PART_NAME);
-    if(!s_part) {
-        ESP_LOGE(
-            TAG,
-            "partition '%s' (data/0x%02x) not in the partition table: crash records "
-            "disabled",
-            CRASHLOG_PART_NAME,
-            (unsigned)CRASHLOG_PART_SUBTYPE);
-        return;
-    }
+    if(s_initialized) return;
+    s_initialized = true;
 
     esp_register_shutdown_handler(crashlog_shutdown_handler);
+#if CRASHLOG_PUBLIC_POLICY
     ESP_LOGI(
         TAG,
-        "armed: '%s' @ 0x%08lx (%lu KiB), panics write a record before the reset",
-        s_part->label,
-        (unsigned long)s_part->address,
-        (unsigned long)(s_part->size / 1024));
+        "armed: public policy, panic record in RTC noinit, coredump exported to "
+        COREDUMP_SD_PATH " and cleared from flash");
+#else
+    s_part = esp_partition_find_first(
+        ESP_PARTITION_TYPE_DATA, CRASHLOG_PART_SUBTYPE, CRASHLOG_PART_NAME);
+    if(s_part) {
+        ESP_LOGI(
+            TAG,
+            "armed: '%s' @ 0x%08lx (%lu KiB), panics write a record before the reset",
+            s_part->label,
+            (unsigned long)s_part->address,
+            (unsigned long)(s_part->size / 1024));
+    } else {
+        ESP_LOGW(
+            TAG,
+            "partition '%s' (data/0x%02x) absent: using RTC record + SD export",
+            CRASHLOG_PART_NAME,
+            (unsigned)CRASHLOG_PART_SUBTYPE);
+    }
+#endif
 }
 
 void crashlog_boot_check(void) {
-    if(!s_part) return;
     if(s_thread) return;
 
     s_thread = furi_thread_alloc_ex("CrashLog", CRASHLOG_THREAD_STACK, crashlog_boot_thread, NULL);

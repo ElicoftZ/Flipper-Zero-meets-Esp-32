@@ -160,30 +160,16 @@ static void view_holder_input_callback(InputEvent* event, void* context) {
         return;
     }
 
-    // T-Embed rotary encoder: mirror the LeftRight/UpDown remap from
-    // view_dispatcher_handle_input so ViewHolder-hosted views (dialog_message_show,
-    // file_browser, ...) honor ViewInputModeLeftRight too. The encoder is a single
-    // rotary axis emitting Up/Down; LeftRight views (e.g. DialogEx Yes/No) would
-    // otherwise be unreachable. Only remap the 1-axis HARDWARE source; touch
-    // (INPUT_SEQUENCE_SOURCE_TOUCH) and full keyboards
-    // (INPUT_SEQUENCE_SOURCE_KEYBOARD, Cardputer-ADV) are genuinely 2-axis.
-    if(view_holder->view && event->sequence_source == INPUT_SEQUENCE_SOURCE_HARDWARE) {
-        ViewInputMode mode = view_get_input_mode(view_holder->view);
-        if(mode == ViewInputModeLeftRight) {
-            if(event->key == InputKeyUp) event->key = InputKeyLeft;
-            else if(event->key == InputKeyDown) event->key = InputKeyRight;
-            else if(event->key == InputKeyLeft) event->key = InputKeyDown;
-            else if(event->key == InputKeyRight) event->key = InputKeyUp;
-        } else if(mode == ViewInputModeUpDown) {
-            if(event->key == InputKeyLeft) event->key = InputKeyDown;
-            else if(event->key == InputKeyRight) event->key = InputKeyUp;
-        }
+    // ViewHolder-hosted views share the dispatcher's encoder remap rules.
+    const InputKey source_key = event->key;
+    if(view_holder->view) {
+        view_remap_encoder_input(view_holder->view, event);
     }
 
     bool is_consumed = false;
 
     if(view_holder->view) {
-        is_consumed = view_input(view_holder->view, event);
+        is_consumed = view_input_with_encoder_fallback(view_holder->view, event, source_key);
     }
 
     if(!is_consumed && event->type == InputTypeShort) {

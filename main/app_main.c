@@ -24,6 +24,15 @@
 
 static const char* TAG = "Main";
 
+/* Event/render services that never initiate flash or NVS writes from their
+ * own tasks. Keeping their stacks in PSRAM preserves scarce internal DRAM for
+ * BLE, Wi-Fi SoftAP and foreground apps. */
+static bool service_stack_is_psram_safe(const char* appid) {
+    if(!appid) return false;
+    return strcmp(appid, "input") == 0 || strcmp(appid, "gui") == 0 ||
+           strcmp(appid, "dialogs") == 0;
+}
+
 static void log_internal_registry(
     const char* label,
     const FlipperInternalApplication* apps,
@@ -469,13 +478,28 @@ void app_main(void) {
     furi_hal_init();
     flipper_init();
     log_registry_snapshot();
+    ESP_LOGI(
+        TAG,
+        "Pre-services: internal free=%u largest=%u",
+        (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+        (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    heap_caps_print_heap_info(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
 
     for(size_t i = 0; i < FLIPPER_SERVICES_COUNT; i++) {
-        FuriThread* thread = furi_thread_alloc_service(
-            FLIPPER_SERVICES[i].name,
-            FLIPPER_SERVICES[i].stack_size,
-            FLIPPER_SERVICES[i].app,
-            NULL);
+        FuriThread* thread;
+        if(service_stack_is_psram_safe(FLIPPER_SERVICES[i].appid)) {
+            thread = furi_thread_alloc_service_psram(
+                FLIPPER_SERVICES[i].name,
+                FLIPPER_SERVICES[i].stack_size,
+                FLIPPER_SERVICES[i].app,
+                NULL);
+        } else {
+            thread = furi_thread_alloc_service(
+                FLIPPER_SERVICES[i].name,
+                FLIPPER_SERVICES[i].stack_size,
+                FLIPPER_SERVICES[i].app,
+                NULL);
+        }
         furi_thread_set_appid(thread, FLIPPER_SERVICES[i].appid);
         furi_thread_start(thread);
 
@@ -494,13 +518,24 @@ void app_main(void) {
          * the next opens it. 5 ms is enough for the queue/timer setup and
          * halves the boot cost of the 11 services (was 10 ms each). */
         furi_delay_ms(5);
+        ESP_LOGI(
+            TAG,
+            "After service %s: internal free=%u largest=%u",
+            FLIPPER_SERVICES[i].name ? FLIPPER_SERVICES[i].name : "?",
+            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+            (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     }
 
     for(size_t i = 0; i < FLIPPER_ON_SYSTEM_START_COUNT; i++) {
         FLIPPER_ON_SYSTEM_START[i]();
     }
 
-    ESP_LOGI(TAG, "All services started, entering background...");
+    ESP_LOGI(
+        TAG,
+        "All services started: internal free=%u largest=%u; entering background",
+        (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+        (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    heap_caps_print_heap_info(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
 
     if(momentum_settings.wifi_auto_sync) {
         xTaskCreatePinnedToCore(boot_time_sync_task, "BootTimeSync", 4096, NULL, 3, NULL, 0);

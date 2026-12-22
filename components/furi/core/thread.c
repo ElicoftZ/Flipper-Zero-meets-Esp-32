@@ -206,9 +206,55 @@ void furi_thread_scrub(void) {
     }
 }
 
+static FuriThread* furi_thread_alloc_tcb(void) {
+    /* FuriThread contains StaticTask_t (TCB) which FreeRTOS requires in
+     * internal RAM. Prefer the normal internal heap, then the DMA reserve
+     * pool as a last internal-RAM fallback. Never place a TCB in PSRAM. */
+    FuriThread* thread = heap_caps_calloc(
+        1, sizeof(FuriThread), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_DEFAULT);
+    if(!thread) {
+        thread =
+            heap_caps_calloc(1, sizeof(FuriThread), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    }
+    return thread;
+}
+
+/* Task stacks must live in internal RAM: an NVS/flash write suspends the whole
+ * cache (flash *and* PSRAM), so any stack spill from a PSRAM-resident stack in
+ * that window faults inside the exception handler. Prefer normal internal RAM,
+ * then the DMA reserve pool, then PSRAM as a loud last resort. */
+static StackType_t* furi_thread_alloc_stack(const char* name, uint32_t stack_size) {
+    StackType_t* buffer = heap_caps_malloc(
+        stack_size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_DEFAULT);
+    if(!buffer) {
+        buffer = heap_caps_malloc(stack_size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    }
+    if(!buffer) {
+        buffer = heap_caps_malloc(stack_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if(buffer) {
+            FURI_LOG_E(
+                TAG,
+                "Stack for '%s' (%lu B) fell back to PSRAM — internal heap exhausted (%u B free, "
+                "largest block %u B). This thread will crash if it writes to flash/NVS.",
+                name ? name : "?",
+                (unsigned long)stack_size,
+                (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+        }
+    }
+    return buffer;
+}
+
+static StackType_t* furi_thread_alloc_stack_psram(const char* name, uint32_t stack_size) {
+    StackType_t* buffer = heap_caps_malloc(stack_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if(!buffer) {
+        buffer = furi_thread_alloc_stack(name, stack_size);
+    }
+    return buffer;
+}
+
 FuriThread* furi_thread_alloc(void) {
-    /* FuriThread contains StaticTask_t (TCB) which FreeRTOS requires in internal RAM */
-    FuriThread* thread = heap_caps_calloc(1, sizeof(FuriThread), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    FuriThread* thread = furi_thread_alloc_tcb();
     if(!thread) {
         return NULL;
     }
@@ -218,17 +264,20 @@ FuriThread* furi_thread_alloc(void) {
     return thread;
 }
 
-FuriThread* furi_thread_alloc_service(
+static FuriThread* furi_thread_alloc_service_impl(
     const char* name,
     uint32_t stack_size,
     FuriThreadCallback callback,
-    void* context) {
-    FuriThread* thread = memmgr_alloc_from_pool(sizeof(FuriThread));
-    memset(thread, 0, sizeof(FuriThread));
+    void* context,
+    bool prefer_psram) {
+    FuriThread* thread = furi_thread_alloc_tcb();
+    furi_check(thread);
 
     furi_thread_init_common(thread);
 
-    thread->stack_buffer = memmgr_alloc_from_pool(stack_size);
+    thread->stack_buffer = prefer_psram ? furi_thread_alloc_stack_psram(name, stack_size) :
+                                          furi_thread_alloc_stack(name, stack_size);
+    furi_check(thread->stack_buffer);
     thread->stack_size = stack_size;
     thread->is_service = true;
 
@@ -236,6 +285,46 @@ FuriThread* furi_thread_alloc_service(
     furi_thread_set_callback(thread, callback);
     furi_thread_set_context(thread, context);
 
+    return thread;
+}
+
+FuriThread* furi_thread_alloc_service(
+    const char* name,
+    uint32_t stack_size,
+    FuriThreadCallback callback,
+    void* context) {
+    return furi_thread_alloc_service_impl(name, stack_size, callback, context, false);
+}
+
+FuriThread* furi_thread_alloc_service_psram(
+    const char* name,
+    uint32_t stack_size,
+    FuriThreadCallback callback,
+    void* context) {
+    return furi_thread_alloc_service_impl(name, stack_size, callback, context, true);
+}
+
+FuriThread* furi_thread_alloc_ex_psram(
+    const char* name,
+    uint32_t stack_size,
+    FuriThreadCallback callback,
+    void* context) {
+    furi_check(stack_size > 0 && stack_size <= THREAD_MAX_STACK_SIZE);
+    furi_check(stack_size % sizeof(StackType_t) == 0);
+    FuriThread* thread = furi_thread_alloc();
+    if(!thread) {
+        return NULL;
+    }
+    furi_thread_set_name(thread, name);
+    furi_thread_set_callback(thread, callback);
+    furi_thread_set_context(thread, context);
+    if(stack_size < 4096) stack_size = 4096;
+    thread->stack_buffer = furi_thread_alloc_stack_psram(name, stack_size);
+    if(!thread->stack_buffer) {
+        furi_thread_free(thread);
+        return NULL;
+    }
+    thread->stack_size = stack_size;
     return thread;
 }
 
@@ -274,7 +363,7 @@ void furi_thread_free(FuriThread* thread) {
     furi_thread_set_appid(thread, NULL);
 
     if(thread->stack_buffer) {
-        free(thread->stack_buffer);
+        heap_caps_free(thread->stack_buffer);
     }
 
     furi_string_free(thread->output.buffer);
@@ -324,10 +413,7 @@ void furi_thread_set_stack_size(FuriThread* thread, size_t stack_size) {
        not write to flash/NVS (e.g. the Doom port, which only reads from
        the SD card on a separate SPI bus) we fall back to PSRAM when the
        internal heap cannot satisfy the request. */
-    thread->stack_buffer = heap_caps_malloc(stack_size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if(!thread->stack_buffer) {
-        thread->stack_buffer = heap_caps_malloc(stack_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    }
+    thread->stack_buffer = furi_thread_alloc_stack(thread->name, stack_size);
     if(!thread->stack_buffer) {
         /* Out of memory for the stack: leave stack_buffer NULL and stack_size
          * unset instead of panicking here. furi_thread_alloc_ex turns this into

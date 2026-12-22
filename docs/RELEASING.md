@@ -1,4 +1,4 @@
-﻿# Releasing
+# Releasing
 
 There is no web flasher and no CI workflow any more. Releases are made from the
 bench: build locally, tag, push, then publish a GitHub release with the five
@@ -46,6 +46,28 @@ Build the application for the target board (see the README for the ESP-IDF setup
 idf.py -B build_release -DFLIPPER_BOARD=m5stack_cardputer_adv -DGUI_STATUS_STRIP=ON ^
   "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.m5stack_cardputer_adv" build
 ```
+
+### Tester vs public/final crash policy
+
+Builds default to the **tester** profile: the flash `crashlog` partition and flash
+coredump are kept for diagnostics, and both are mirrored to the SD card as
+`/ext/crashlog.txt` and `/ext/coredump.bin`.
+
+When the user explicitly says **final**, build the **public** profile by appending the
+public overlays after the board defaults:
+
+```powershell
+idf.py -B build_public -DFLIPPER_BOARD=m5stack_cardputer_adv ^
+  "-DSDKCONFIG=sdkconfig.public" ^
+  "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.m5stack_cardputer_adv;sdkconfig.defaults.public;sdkconfig.defaults.public.m5stack_cardputer_adv" build
+```
+
+The public profile omits the flash `crashlog` partition, records the panic in RTC
+noinit memory, exports the transient flash coredump to `/ext/coredump.bin`, and erases
+the flash coredump after a successful export. Do not use the public profile for test
+images. T-Embed uses `partitions_t_embed.csv` with the same `factory` + 500 KB
+`updater` (ota_0) contract, so its merged image also carries bootloader, partition
+table, ota_data, app and updater at `0x630000`.
 
 The release publishes five assets:
 

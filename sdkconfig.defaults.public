@@ -1,0 +1,5 @@
+# Public/final build overlay: live crash diagnostics are exported to SD instead
+# of being retained in flash. The default tester build keeps the flash
+# crashlog/coredump partitions. Append this after the board defaults for a
+# public image, plus sdkconfig.defaults.public.<board> when one exists.
+CONFIG_FLIPPER_CRASH_POLICY_PUBLIC=y

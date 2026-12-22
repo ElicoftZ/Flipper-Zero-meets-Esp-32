@@ -34,7 +34,7 @@ int32_t    lasttimecount;
 int32_t    frameon;
 boolean fpscounter;
 
-int fps_frames=0, fps_time=0, fps=0;
+int fps_frames=0, fps_time=0, fps_display=0;
 
 int *wallheight;
 int min_wallheight;
@@ -1648,7 +1648,7 @@ void    ThreeDRefresh (void)
             SETFONTCOLOR(7,127);
             PrintX=4; PrintY=1;
             VWB_Bar(0,0,50,10,bordercol);
-            US_PrintSigned(fps);
+            US_PrintSigned(fps_display);
             US_Print(" fps");
         }
 #endif
@@ -1665,7 +1665,7 @@ void    ThreeDRefresh (void)
         if(fps_time>35)
         {
             fps_time-=35;
-            fps=fps_frames<<1;
+            fps_display=fps_frames<<1;
             fps_frames=0;
         }
     }

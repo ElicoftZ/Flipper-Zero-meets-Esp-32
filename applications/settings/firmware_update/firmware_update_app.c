@@ -61,6 +61,7 @@
 
 #define FW_UPDATE_ASSET_ADV "Flipper-cardputer_adv-app.bin"
 #define FW_UPDATE_ASSET_STD "Flipper-cardputer-app.bin"
+#define FW_UPDATE_ASSET_T_EMBED "Flipper-t_embed-app.bin"
 
 #define FW_UPDATE_CHUNK      4096u
 #define FW_UPDATE_RETRIES    4
@@ -114,7 +115,7 @@ typedef struct {
     uint8_t percent;
 } FwUpdateProgressModel;
 
-struct FirmwareUpdateApp {
+typedef struct FirmwareUpdateApp {
     Gui* gui;
     Storage* storage;
     ViewDispatcher* view_dispatcher;
@@ -150,7 +151,7 @@ struct FirmwareUpdateApp {
     char download_version[32];
     char download_asset[64];
     bool dl_handled;
-};
+} FirmwareUpdateApp;
 
 /* ------------------------------------------------------------------------- */
 /* Small helpers                                                              */
@@ -188,6 +189,9 @@ static bool firmware_update_slot_available(void) {
 
 static const char* firmware_update_asset_name(void) {
     const char* board = furi_hal_version_get_board_name();
+    if(board && (strstr(board, "T-Embed") || strstr(board, "t_embed"))) {
+        return FW_UPDATE_ASSET_T_EMBED;
+    }
     if(board && strstr(board, "ADV")) {
         return FW_UPDATE_ASSET_ADV;
     }

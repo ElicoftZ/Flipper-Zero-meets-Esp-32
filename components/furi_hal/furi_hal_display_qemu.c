@@ -66,6 +66,7 @@ static struct {
     uint16_t* fb; /* w * h RGB565, native word order */
     uint8_t* image; /* QEMU_SEQ_LEN + header + w * h * 3 */
     char ppm_header[QEMU_PPM_HEADER_MAX];
+    size_t ppm_header_len;
     size_t ppm_len; /* ASCII header + pixel bytes, without the seq word */
     size_t erase_len; /* flash window, rounded up to QEMU_FLASH_SECTOR */
     const char* path;

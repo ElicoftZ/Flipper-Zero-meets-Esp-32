@@ -12,7 +12,7 @@
 
 #define PYTHON_GFX_WIDTH  240
 #define PYTHON_GFX_HEIGHT 135
-#define PYTHON_GFX_STRIPE 16
+#define PYTHON_GFX_STRIPE 8
 
 #define PYTHON_GFX_PACK(r, g, b)                                                    \
     ((uint16_t)((((uint16_t)(r) & 0xF8u) << 8) | (((uint16_t)(g) & 0xFCu) << 3) | \

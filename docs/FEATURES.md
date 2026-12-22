@@ -420,33 +420,41 @@ screen or in the diag ring (`docs/AI_HANDOFF.md:15-19`).
 **What it does.** A panic is recorded before the chip reboots, then shown on the
 next boot, written to the SD card and summarised into the diag ring.
 
-**Storage.** A `crashlog` data partition (subtype `0x99`, 4 KB) at `0x620000`
-in `partitions_singleapp_large.csv:11-15`, next to IDF's own `coredump`
-(`:8-10`). The record holds magic `CRSH`, version 1, checksum, fault PC,
-EXCVADDR, exception, core, uptime, reset reason, up to 8 backtrace PCs, ELF SHA
-prefix, reason, appid and thread name (`components/crashlog/crashlog.h:9-39`,
-`:30-38`, `:50-51`).
+**Storage policy.** `FLIPPER_CRASH_POLICY_TESTER` (default) keeps the `crashlog`
+data partition (subtype `0x99`, 4 KB) at `0x620000` in
+`partitions_singleapp_large.csv` and IDF's persistent `coredump` partition, while
+still mirroring both to SD for bench inspection. `FLIPPER_CRASH_POLICY_PUBLIC`
+(selected by `sdkconfig.defaults.public`) omits the flash `crashlog` partition,
+stores the panic record in RTC noinit memory, exports the flash coredump to SD
+and erases it from flash after a successful export. IDF 5.4 can only write the
+panic coredump to flash (not SD during panic), so the coredump partition stays
+as a transient capture in public builds.
 
-**Capture.** A wrapped `esp_panic_handler` hook copies the record into the
-partition allocation-free, and a shutdown handler marks a graceful restart
-(`crashlog.h:11-16`, `crashlog.c:193-259`). `crashlog_init()` is the first call
-in `app_main()` (`main/app_main.c:125-129`).
+**Record.** The record holds magic `CRSH`, version 1, checksum, fault PC,
+EXCVADDR, exception, core, uptime, reset reason, up to 8 backtrace PCs, ELF SHA
+prefix, reason, appid and thread name (`components/crashlog/crashlog.h`).
+
+**Capture.** A wrapped `esp_panic_handler` hook copies the record allocation-free
+to RTC noinit and (tester policy) the flash partition, and a shutdown handler
+marks a graceful restart (`components/crashlog/crashlog.c`). `crashlog_init()`
+runs early in `app_main()`.
 
 **Boot screen.** `crashlog_boot_check()` runs once the GUI and storage services
-are up (`main/app_main.c:182-185`, `crashlog.c:555`): it mirrors the record to
-`/ext/crashlog.txt` (`CRASHLOG_SD_PATH`, `crashlog.c:46`, `:336-341`), appends
-one summary line to the diag ring (`:377-382`), and shows a screen with the
-reason, appid/thread and up to 8 PCs, footer `OK clear  ESC keep`
-(`crashlog.c:388-443`), auto-dismissed after 30 s (`CRASHLOG_UI_TIMEOUT_MS`,
-`:44-45`, `:456-476`).
+are up: it mirrors the record to `/ext/crashlog.txt`, exports IDF's coredump to
+`/ext/coredump.bin` (erasing flash in public policy after success), appends one
+summary line to the diag ring, and shows a screen with the reason, appid/thread
+and up to 8 PCs, footer `OK clear  ESC keep`, auto-dismissed after 30 s.
 
 **Symbolising.** `tools/decode_backtrace.py` turns the recorded PCs into
 `function + file:line` with the matching ELF: from `/ext/crashlog.txt`, from the
-partition (`--dump crashlog.bin`) or from hand-copied PCs (`tools/decode_backtrace.py:1-30`).
+partition (`--dump crashlog.bin`) or from hand-copied PCs. The exported
+`/ext/coredump.bin` works with IDF's `esp-coredump` tools and the matching ELF.
 
-**Limit.** The record only exists for a panic after `crashlog_init()` and only
-survives as a panic record; a boot with no record still reports the reset reason
-as `CRASH <reason> (lost)` (`crashlog.c:388-411`).
+**Limit.** The record only exists for a panic after `crashlog_init()`; a boot
+with no record still reports the reset reason as `CRASH <reason> (lost)`.
+Coredump export needs the SD card mounted at boot; if export fails in public
+policy the flash coredump is kept for the next boot (when a card is present)
+rather than erased.
 
 ---
 

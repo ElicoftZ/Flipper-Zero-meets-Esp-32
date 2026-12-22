@@ -582,9 +582,12 @@ static bool bt_radio_mem_ok(void) {
 }
 
 static void bt_change_profile(Bt* bt, BtMessage* message) {
-    /* furi_hal_bt_change_app() starts the controller when it is down, so the
-     * same guard the stack-start path uses is required here. */
-    if(!bt_radio_mem_ok()) {
+    /* furi_hal_bt_change_app() tears the running profile/stack down before it
+     * allocates the replacement. Guarding on the pre-teardown heap rejects
+     * every profile refresh (NameChanger, HID switch) while BLE is already
+     * using that RAM, so only gate a genuinely cold start. */
+    const bool radio_running = bt->current_profile != NULL || furi_ble_stack_is_up();
+    if(!radio_running && !bt_radio_mem_ok()) {
         bt->current_profile = NULL;
         if(message->profile_instance) *message->profile_instance = NULL;
         if(message->result) *message->result = false;

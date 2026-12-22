@@ -8,6 +8,7 @@
  */
 
 #include "furi_hal_bq25896.h"
+#include "furi_hal_i2c_shared.h"
 #include "boards/board.h"
 
 #include <driver/i2c.h>
@@ -41,6 +42,7 @@ static const char* TAG = "BQ25896";
 static bool bq25896_present = false;
 
 static bool bq25896_read_reg(uint8_t reg, uint8_t* val) {
+    furi_hal_shared_i2c_lock();
     i2c_cmd_handle_t cmd = i2c_cmd_link_create();
     i2c_master_start(cmd);
     i2c_master_write_byte(cmd, (BQ25896_ADDR << 1) | I2C_MASTER_WRITE, true);
@@ -51,10 +53,12 @@ static bool bq25896_read_reg(uint8_t reg, uint8_t* val) {
     i2c_master_stop(cmd);
     esp_err_t err = i2c_master_cmd_begin(BQ_I2C_PORT, cmd, BQ_I2C_TIMEOUT);
     i2c_cmd_link_delete(cmd);
+    furi_hal_shared_i2c_unlock();
     return err == ESP_OK;
 }
 
 static bool bq25896_write_reg(uint8_t reg, uint8_t val) {
+    furi_hal_shared_i2c_lock();
     i2c_cmd_handle_t cmd = i2c_cmd_link_create();
     i2c_master_start(cmd);
     i2c_master_write_byte(cmd, (BQ25896_ADDR << 1) | I2C_MASTER_WRITE, true);
@@ -63,6 +67,7 @@ static bool bq25896_write_reg(uint8_t reg, uint8_t val) {
     i2c_master_stop(cmd);
     esp_err_t err = i2c_master_cmd_begin(BQ_I2C_PORT, cmd, BQ_I2C_TIMEOUT);
     i2c_cmd_link_delete(cmd);
+    furi_hal_shared_i2c_unlock();
     return err == ESP_OK;
 }
 

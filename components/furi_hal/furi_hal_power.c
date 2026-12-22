@@ -219,6 +219,10 @@ static void furi_hal_power_ensure_initialized(void) {
     furi_hal_power.charge_voltage_limit =
         furi_hal_power_quantize_charge_limit(FURI_HAL_POWER_FULL_BATTERY_VOLTAGE_V);
 
+    if(gpio_battery_sense.pin == UINT16_MAX) {
+        return; /* No battery ADC wired; fuel gauge or USB fallback handles power. */
+    }
+
     adc_unit_t adc_unit = ADC_UNIT_1;
     adc_channel_t adc_channel = ADC_CHANNEL_0;
     const esp_err_t map_result =
@@ -488,7 +492,9 @@ void furi_hal_power_shutdown(void) {
      * with gpio_hold so it does not float back ON (the backlight LED is the
      * single biggest idle drain at ~20-60 mA). */
 #ifdef BOARD_PIN_LCD_BL
-    furi_hal_display_set_backlight(0);
+    /* Direct duty 0 bypasses the display HAL's idle-dim floor: deep sleep must
+     * leave the backlight completely dark, not merely dimmed. */
+    furi_hal_light_set(LightBacklight, 0);
     gpio_set_direction((gpio_num_t)BOARD_PIN_LCD_BL, GPIO_MODE_OUTPUT);
     gpio_set_level((gpio_num_t)BOARD_PIN_LCD_BL, BOARD_LCD_BL_ACTIVE_LOW ? 1 : 0);
     gpio_hold_en((gpio_num_t)BOARD_PIN_LCD_BL);
@@ -624,6 +630,13 @@ bool furi_hal_power_light_sleep(void) {
     gpio_wakeup_enable((gpio_num_t)KB_PIN_INT, GPIO_INTR_LOW_LEVEL);
 #endif
     gpio_wakeup_enable((gpio_num_t)BOARD_PIN_BUTTON_BOOT, GPIO_INTR_LOW_LEVEL);
+#if defined(BOARD_PIN_BUTTON_KEY)
+    gpio_wakeup_enable((gpio_num_t)BOARD_PIN_BUTTON_KEY, GPIO_INTR_LOW_LEVEL);
+#endif
+#if defined(BOARD_PIN_ENCODER_A) && defined(BOARD_PIN_ENCODER_B)
+    gpio_wakeup_enable((gpio_num_t)BOARD_PIN_ENCODER_A, GPIO_INTR_LOW_LEVEL);
+    gpio_wakeup_enable((gpio_num_t)BOARD_PIN_ENCODER_B, GPIO_INTR_LOW_LEVEL);
+#endif
     esp_sleep_enable_gpio_wakeup();
 
     /* Halting point marker. The RESUME record is written as the first thing
@@ -701,6 +714,13 @@ bool furi_hal_power_light_sleep(void) {
     gpio_wakeup_disable((gpio_num_t)KB_PIN_INT);
 #endif
     gpio_wakeup_disable((gpio_num_t)BOARD_PIN_BUTTON_BOOT);
+#if defined(BOARD_PIN_BUTTON_KEY)
+    gpio_wakeup_disable((gpio_num_t)BOARD_PIN_BUTTON_KEY);
+#endif
+#if defined(BOARD_PIN_ENCODER_A) && defined(BOARD_PIN_ENCODER_B)
+    gpio_wakeup_disable((gpio_num_t)BOARD_PIN_ENCODER_A);
+    gpio_wakeup_disable((gpio_num_t)BOARD_PIN_ENCODER_B);
+#endif
 
     /* Release the latched backlight pad before display_wake() restores it. */
     furi_hal_light_backlight_hold(false);

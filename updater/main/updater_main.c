@@ -39,11 +39,13 @@
 #define FW_UPDATE_PREVIOUS_FILE   "previous.bin"
 #define SD_MOUNT_POINT            "/ext"
 
-#define PIN_SD_CS   12
-#define PIN_SD_MOSI 14
-#define PIN_SD_MISO 39
-#define PIN_SD_SCLK 40
 #define PIN_BUTTON_BOOT 0
+
+static bool s_t_embed = false;
+
+static bool board_is_t_embed(const char* board) {
+    return board && (strstr(board, "T-Embed") || strstr(board, "t_embed"));
+}
 
 static bool nvs_read_path(char* out, size_t out_size) {
     nvs_handle_t nvs;
@@ -175,25 +177,31 @@ static bool nvs_finish_rollback(void) {
 }
 
 static bool sd_mount(void) {
-    gpio_reset_pin(PIN_SD_CS);
-    gpio_set_direction(PIN_SD_CS, GPIO_MODE_OUTPUT);
-    gpio_set_level(PIN_SD_CS, 1); /* CS high before the bus is initialized */
+    const int pin_cs = s_t_embed ? 13 : 12;
+    const int pin_mosi = s_t_embed ? 9 : 14;
+    const int pin_miso = s_t_embed ? 10 : 39;
+    const int pin_sclk = s_t_embed ? 11 : 40;
+    const spi_host_device_t sd_host = s_t_embed ? SPI2_HOST : SPI3_HOST;
+
+    gpio_reset_pin(pin_cs);
+    gpio_set_direction(pin_cs, GPIO_MODE_OUTPUT);
+    gpio_set_level(pin_cs, 1); /* CS high before the bus is initialized */
     vTaskDelay(pdMS_TO_TICKS(1));
 
-    gpio_set_pull_mode(PIN_SD_CS, GPIO_PULLUP_ONLY);
-    gpio_set_pull_mode(PIN_SD_MISO, GPIO_PULLUP_ONLY);
-    gpio_set_pull_mode(PIN_SD_MOSI, GPIO_PULLUP_ONLY);
-    gpio_set_pull_mode(PIN_SD_SCLK, GPIO_PULLUP_ONLY);
+    gpio_set_pull_mode(pin_cs, GPIO_PULLUP_ONLY);
+    gpio_set_pull_mode(pin_miso, GPIO_PULLUP_ONLY);
+    gpio_set_pull_mode(pin_mosi, GPIO_PULLUP_ONLY);
+    gpio_set_pull_mode(pin_sclk, GPIO_PULLUP_ONLY);
 
     spi_bus_config_t bus_cfg = {
-        .mosi_io_num = PIN_SD_MOSI,
-        .miso_io_num = PIN_SD_MISO,
-        .sclk_io_num = PIN_SD_SCLK,
+        .mosi_io_num = pin_mosi,
+        .miso_io_num = pin_miso,
+        .sclk_io_num = pin_sclk,
         .quadwp_io_num = -1,
         .quadhd_io_num = -1,
         .max_transfer_sz = 4096,
     };
-    esp_err_t err = spi_bus_initialize(SPI3_HOST, &bus_cfg, SPI_DMA_CH_AUTO);
+    esp_err_t err = spi_bus_initialize(sd_host, &bus_cfg, SPI_DMA_CH_AUTO);
     if(err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
         return false;
     }
@@ -202,8 +210,8 @@ static bool sd_mount(void) {
     host.max_freq_khz = 20 * 1000;
 
     sdspi_device_config_t slot_cfg = SDSPI_DEVICE_CONFIG_DEFAULT();
-    slot_cfg.host_id = SPI3_HOST;
-    slot_cfg.gpio_cs = PIN_SD_CS;
+    slot_cfg.host_id = sd_host;
+    slot_cfg.gpio_cs = pin_cs;
     slot_cfg.gpio_cd = SDSPI_SLOT_NO_CD;
     slot_cfg.gpio_wp = SDSPI_SLOT_NO_WP;
     slot_cfg.gpio_int = SDSPI_SLOT_NO_INT;
@@ -536,15 +544,19 @@ static void updater_fail(const char* reason) {
 }
 
 void app_main(void) {
-    updater_screen_init();
-    updater_screen_show("Updating...");
-    vTaskDelay(pdMS_TO_TICKS(100));
-
     esp_err_t err = nvs_flash_init();
     if(err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         nvs_flash_erase();
         nvs_flash_init();
     }
+
+    char board[64] = {0};
+    if(nvs_read_board(board, sizeof(board))) {
+        s_t_embed = board_is_t_embed(board);
+    }
+    updater_screen_init(board);
+    updater_screen_show("Updating...");
+    vTaskDelay(pdMS_TO_TICKS(100));
 
     bool sd_mounted = false;
 

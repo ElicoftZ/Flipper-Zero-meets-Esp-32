@@ -38,6 +38,8 @@ typedef struct PythonApp {
     PythonScreen screen;
     char files[PYTHON_APP_MAX_FILES][PYTHON_APP_NAME_MAX];
     uint8_t file_count;
+    /* Leading list entries that run from firmware instead of an SD file. */
+    uint8_t builtin_count;
     uint8_t selected;
     uint8_t scroll;
 

@@ -1,46 +1,47 @@
-# qemu_input.txt — replay input script for the QEMU build.
-#
-# One event per line:  <delay_ms> <key> <press|release>
-#
-#   delay_ms : wait before this event, measured from the previous one, so a
-#              press and its release carry the hold time between them
-#   key      : up | down | left | right | ok | back | text:<char>
-#   action   : press | release
-#
-# '#' starts a comment line. Hard cap 512 events — the rest of the file is
-# ignored once the table is full, with one warning in the log.
-#
-# Parsed once at boot by the QemuInput task (FuriThreadPriorityLowest), then
-# replayed onto the same pubsub the TCA8418 driver publishes to. A press
-# publishes InputTypePress; a release publishes InputTypeShort then
-# InputTypeRelease, which is what the real driver does for a key that was not
-# held past the 500 ms long-press threshold.
-
-# --- let the desktop finish its first paint ---
-2000 back press
-80   back release
-
-# --- main menu: walk down to Sub-GHz ---
-# One down per menu item. The list is built from the app registry, so the number
-# of lines below is what this build's menu needs; add or remove a pair if it
-# lands on a neighbouring entry.
-400 down press
-80  down release
-250 down press
-80  down release
-250 down press
-80  down release
-250 down press
-80  down release
-250 down press
-80  down release
-250 down press
-80  down release
-250 down press
-80  down release
-250 down press
-80  down release
-
-# --- open it ---
-400 ok press
-80  ok release
+# Language: select English.
+3000 ok press
+100 ok release
+# Dismiss welcome slideshow.
+1500 back press
+100 back release
+# Open loader menu, down twice -> Meshtasic.
+1200 ok press
+100 ok release
+1500 down press
+100 down release
+200 down press
+100 down release
+500 ok press
+100 ok release
+# Meshtasic menu: down 3 -> Settings, open.
+1000 down press
+100 down release
+200 down press
+100 down release
+200 down press
+100 down release
+500 ok press
+100 ok release
+1500 back press
+100 back release
+# Settings selected; down -> About, open.
+700 down press
+100 down release
+500 ok press
+100 ok release
+1500 back press
+100 back release
+# Back on Meshtasic menu (About selected); back exits to desktop.
+700 back press
+100 back release
+# Desktop -> menu, down 3 -> Python, open.
+1500 ok press
+100 ok release
+1500 down press
+100 down release
+200 down press
+100 down release
+200 down press
+100 down release
+500 ok press
+100 ok release

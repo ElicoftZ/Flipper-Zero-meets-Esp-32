@@ -23,7 +23,7 @@
 =============================================================================
 */
 
-extern byte signon[];
+extern const byte signon[];
 
 /*
 =============================================================================
@@ -861,8 +861,12 @@ void SignonScreen (void)                        // VGA version
 {
     VL_SetVGAPlaneMode ();
 
-    VL_MungePic (signon,320,200);
-    VL_MemToScreen (signon,320,200,0,0);
+    byte *signonBuf = (byte *)malloc(320 * 200);
+    if (!signonBuf) return;
+    memcpy(signonBuf, signon, 320 * 200);
+    VL_MungePic (signonBuf,320,200);
+    VL_MemToScreen (signonBuf,320,200,0,0);
+    free(signonBuf);
 }
 
 

@@ -1,0 +1,21 @@
+menu "Crash diagnostics"
+
+    choice FLIPPER_CRASH_POLICY
+        prompt "Crash record storage policy"
+        default FLIPPER_CRASH_POLICY_TESTER
+        help
+            Tester keeps the flash crashlog partition and a persistent flash
+            coredump for bench inspection while also exporting both to the SD
+            card. Public/final avoids persistent crash records in flash: the
+            panic record lives in RTC noinit memory and is exported to the SD
+            card on the next boot, and the flash coredump is copied to SD and
+            erased after a successful export.
+
+        config FLIPPER_CRASH_POLICY_TESTER
+            bool "Tester: keep flash crashlog and coredump, mirror both to SD"
+
+        config FLIPPER_CRASH_POLICY_PUBLIC
+            bool "Public/final: no flash crashlog, coredump exported to SD and erased"
+    endchoice
+
+endmenu

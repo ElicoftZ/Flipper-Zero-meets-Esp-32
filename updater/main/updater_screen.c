@@ -19,16 +19,7 @@
 
 #define TAG "UpdaterScreen"
 
-#define SCR_W 240
-#define SCR_H 135
 #define STRIPE_H 16
-
-#define PIN_LCD_MOSI 35
-#define PIN_LCD_SCLK 36
-#define PIN_LCD_CS   37
-#define PIN_LCD_DC   34
-#define PIN_LCD_RST  33
-#define PIN_LCD_BL   38
 
 /* Flipper orange / black in the SPI byte order the panel expects. */
 #define COLOR_ORANGE 0xA0FD
@@ -37,9 +28,11 @@
 static esp_lcd_panel_handle_t s_panel = NULL;
 static uint16_t* s_fb = NULL;
 static bool s_ready = false;
+static int s_scr_w = 240;
+static int s_scr_h = 135;
 
 static void fb_fill(uint16_t color) {
-    const size_t count = (size_t)SCR_W * SCR_H;
+    const size_t count = (size_t)s_scr_w * s_scr_h;
     for(size_t i = 0; i < count; i++) {
         s_fb[i] = color;
     }
@@ -54,12 +47,12 @@ static void fb_rect(int x, int y, int w, int h, uint16_t color) {
         h += y;
         y = 0;
     }
-    if(x + w > SCR_W) w = SCR_W - x;
-    if(y + h > SCR_H) h = SCR_H - y;
+    if(x + w > s_scr_w) w = s_scr_w - x;
+    if(y + h > s_scr_h) h = s_scr_h - y;
     if(w <= 0 || h <= 0) return;
 
     for(int row = 0; row < h; row++) {
-        uint16_t* dst = &s_fb[(y + row) * SCR_W + x];
+        uint16_t* dst = &s_fb[(y + row) * s_scr_w + x];
         for(int col = 0; col < w; col++) {
             dst[col] = color;
         }
@@ -68,11 +61,11 @@ static void fb_rect(int x, int y, int w, int h, uint16_t color) {
 
 static void fb_flush(void) {
     if(!s_panel || !s_fb) return;
-    for(int y = 0; y < SCR_H; y += STRIPE_H) {
+    for(int y = 0; y < s_scr_h; y += STRIPE_H) {
         int h = STRIPE_H;
-        if(y + h > SCR_H) h = SCR_H - y;
+        if(y + h > s_scr_h) h = s_scr_h - y;
         esp_lcd_panel_draw_bitmap(
-            s_panel, 0, y, SCR_W, y + h, &s_fb[y * SCR_W]);
+            s_panel, 0, y, s_scr_w, y + h, &s_fb[y * s_scr_w]);
     }
 }
 
@@ -179,7 +172,7 @@ static void draw_text(int x, int y, const char* text, int scale, uint16_t color)
 
 static void draw_text_centered(int y, const char* text, int scale, uint16_t color) {
     int width = text_width(text, scale);
-    int x = (SCR_W - width) / 2;
+    int x = (s_scr_w - width) / 2;
     if(x < 0) x = 0;
     draw_text(x, y, text, scale, color);
 }
@@ -255,29 +248,84 @@ static void draw_floppy(int x0, int y0) {
     fb_rect(x0 + 7 * bs, y0 + 24 * bs, 18 * bs, bs, COLOR_BLACK);
 }
 
-void updater_screen_init(void) {
+void updater_screen_init(const char* board_name) {
+    const bool t_embed = board_name &&
+                          (strstr(board_name, "T-Embed") || strstr(board_name, "t_embed"));
+
+    int lcd_mosi;
+    int lcd_sclk;
+    int lcd_miso;
+    int lcd_cs;
+    int lcd_dc;
+    int lcd_rst;
+    int lcd_bl;
+    int gap_x;
+    int gap_y;
+    int pclk_hz;
+    bool mirror_x;
+    bool mirror_y;
+
+    if(t_embed) {
+        s_scr_w = 320;
+        s_scr_h = 170;
+        lcd_mosi = 9;
+        lcd_sclk = 11;
+        lcd_miso = 10; /* shared with the SD card on SPI2 */
+        lcd_cs = 41;
+        lcd_dc = 16;
+        lcd_rst = -1; /* RESX tied to chip reset */
+        lcd_bl = 21;
+        gap_x = 0;
+        gap_y = 35;
+        pclk_hz = 80 * 1000 * 1000;
+        mirror_x = false;
+        mirror_y = true;
+        /* SD CS shares SPI2; park it high before the first LCD clocks. */
+        gpio_config_t sd_cs_cfg = {
+            .mode = GPIO_MODE_OUTPUT,
+            .pin_bit_mask = 1ULL << 13,
+        };
+        gpio_config(&sd_cs_cfg);
+        gpio_set_level(13, 1);
+    } else {
+        s_scr_w = 240;
+        s_scr_h = 135;
+        lcd_mosi = 35;
+        lcd_sclk = 36;
+        lcd_miso = -1;
+        lcd_cs = 37;
+        lcd_dc = 34;
+        lcd_rst = 33;
+        lcd_bl = 38;
+        gap_x = 40;
+        gap_y = 53;
+        pclk_hz = 40 * 1000 * 1000;
+        mirror_x = true;
+        mirror_y = false;
+    }
+
     gpio_config_t bl_cfg = {
         .mode = GPIO_MODE_OUTPUT,
-        .pin_bit_mask = 1ULL << PIN_LCD_BL,
+        .pin_bit_mask = 1ULL << lcd_bl,
     };
     gpio_config(&bl_cfg);
-    gpio_set_level(PIN_LCD_BL, 1);
+    gpio_set_level(lcd_bl, 1);
 
     spi_bus_config_t bus_cfg = {
-        .mosi_io_num = PIN_LCD_MOSI,
-        .miso_io_num = -1,
-        .sclk_io_num = PIN_LCD_SCLK,
+        .mosi_io_num = lcd_mosi,
+        .miso_io_num = lcd_miso,
+        .sclk_io_num = lcd_sclk,
         .quadwp_io_num = -1,
         .quadhd_io_num = -1,
-        .max_transfer_sz = SCR_W * STRIPE_H * sizeof(uint16_t) + 64,
+        .max_transfer_sz = s_scr_w * STRIPE_H * sizeof(uint16_t) + 64,
     };
     ESP_ERROR_CHECK(spi_bus_initialize(SPI2_HOST, &bus_cfg, SPI_DMA_CH_AUTO));
 
     esp_lcd_panel_io_handle_t io = NULL;
     esp_lcd_panel_io_spi_config_t io_cfg = {
-        .dc_gpio_num = PIN_LCD_DC,
-        .cs_gpio_num = PIN_LCD_CS,
-        .pclk_hz = 40 * 1000 * 1000,
+        .dc_gpio_num = lcd_dc,
+        .cs_gpio_num = lcd_cs,
+        .pclk_hz = pclk_hz,
         .lcd_cmd_bits = 8,
         .lcd_param_bits = 8,
         .spi_mode = 0,
@@ -288,7 +336,7 @@ void updater_screen_init(void) {
     ESP_ERROR_CHECK(esp_lcd_new_panel_io_spi(SPI2_HOST, &io_cfg, &io));
 
     esp_lcd_panel_dev_config_t panel_cfg = {
-        .reset_gpio_num = PIN_LCD_RST,
+        .reset_gpio_num = lcd_rst,
         .rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB,
         .bits_per_pixel = 16,
     };
@@ -297,8 +345,8 @@ void updater_screen_init(void) {
     ESP_ERROR_CHECK(esp_lcd_panel_init(s_panel));
     ESP_ERROR_CHECK(esp_lcd_panel_invert_color(s_panel, true));
     ESP_ERROR_CHECK(esp_lcd_panel_swap_xy(s_panel, true));
-    ESP_ERROR_CHECK(esp_lcd_panel_mirror(s_panel, true, false));
-    ESP_ERROR_CHECK(esp_lcd_panel_set_gap(s_panel, 40, 53));
+    ESP_ERROR_CHECK(esp_lcd_panel_mirror(s_panel, mirror_x, mirror_y));
+    ESP_ERROR_CHECK(esp_lcd_panel_set_gap(s_panel, gap_x, gap_y));
 
     const uint8_t colmod = 0x55;
     ESP_ERROR_CHECK(esp_lcd_panel_io_tx_param(io, 0x3A, &colmod, 1));
@@ -306,13 +354,29 @@ void updater_screen_init(void) {
     ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(s_panel, true));
 
     s_fb = heap_caps_malloc(
-        SCR_W * SCR_H * sizeof(uint16_t), MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+        (size_t)s_scr_w * s_scr_h * sizeof(uint16_t),
+        MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
     if(!s_fb) {
         ESP_LOGE(TAG, "framebuffer alloc failed");
         return;
     }
 
     s_ready = true;
+}
+
+static void art_layout(int* dolphin_x, int* floppy_x, int* bar_y, int* art_y) {
+    const int art_w = 40 * 2;
+    const int floppy_w = 32 * 2;
+    const int gap = 20;
+    const int total = art_w + gap + floppy_w;
+    int x = (s_scr_w - total) / 2;
+    if(x < 0) x = 0;
+    *dolphin_x = x;
+    *floppy_x = x + art_w + gap;
+    *bar_y = s_scr_h - 19;
+    int y = 46 + ((*bar_y - 46) - 64) / 2;
+    if(y < 46) y = 46;
+    *art_y = y;
 }
 
 void updater_screen_show(const char* title) {
@@ -322,12 +386,14 @@ void updater_screen_show(const char* title) {
     fb_fill(COLOR_ORANGE);
 
     int scale = 3;
-    if(text_width(title, scale) > SCR_W - 20) {
+    if(text_width(title, scale) > s_scr_w - 20) {
         scale = 2;
     }
     draw_text(10, 8, title, scale, COLOR_BLACK);
-    draw_dolphin(12, 50);
-    draw_floppy(158, 46);
+    int dolphin_x, floppy_x, bar_y, art_y;
+    art_layout(&dolphin_x, &floppy_x, &bar_y, &art_y);
+    draw_dolphin(dolphin_x, art_y);
+    draw_floppy(floppy_x, art_y - 4);
 
     fb_flush();
 }
@@ -344,7 +410,7 @@ void updater_screen_show_progress_title(
     fb_fill(COLOR_ORANGE);
 
     int scale = 3;
-    if(text_width(title, scale) > SCR_W - 20) {
+    if(text_width(title, scale) > s_scr_w - 20) {
         scale = 2;
     }
     draw_text(12, 8, title, scale, COLOR_BLACK);
@@ -354,11 +420,13 @@ void updater_screen_show_progress_title(
     char pct[8];
     snprintf(pct, sizeof(pct), "%u%%", (unsigned)percent);
     int pct_w = text_width(pct, 2);
-    draw_text(SCR_W - 12 - pct_w, 32, pct, 2, COLOR_BLACK);
+    draw_text(s_scr_w - 12 - pct_w, 32, pct, 2, COLOR_BLACK);
 
-    draw_dolphin(12, 50);
-    draw_floppy(158, 46);
-    draw_progress_bar(12, 116, 216, 10, percent);
+    int dolphin_x, floppy_x, bar_y, art_y;
+    art_layout(&dolphin_x, &floppy_x, &bar_y, &art_y);
+    draw_dolphin(dolphin_x, art_y);
+    draw_floppy(floppy_x, art_y - 4);
+    draw_progress_bar(12, bar_y, s_scr_w - 24, 10, percent);
 
     fb_flush();
 }
@@ -376,13 +444,13 @@ void updater_screen_show_error(const char* reason) {
 
     if(reason && reason[0]) {
         int scale = 2;
-        if(text_width(reason, scale) > SCR_W - 16) {
+        if(text_width(reason, scale) > s_scr_w - 16) {
             scale = 1;
         }
         draw_text_centered(46, reason, scale, COLOR_BLACK);
     }
 
-    draw_text_centered(96, "BOOT: retry", 2, COLOR_BLACK);
+    draw_text_centered(s_scr_h - 39, "BOOT: retry", 2, COLOR_BLACK);
 
     fb_flush();
 }

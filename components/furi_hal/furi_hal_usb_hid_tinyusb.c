@@ -373,7 +373,8 @@ bool furi_hal_usb_hid_u2f_backend_start(void) {
     if(!s_u2f_fifo) {
         s_u2f_fifo = heap_caps_malloc(
             U2F_RX_FIFO_DEPTH * U2F_EP_SIZE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-        s_u2f_fifo_len = malloc(U2F_RX_FIFO_DEPTH);
+        s_u2f_fifo_len =
+            heap_caps_malloc(U2F_RX_FIFO_DEPTH, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
         if(!s_u2f_fifo || !s_u2f_fifo_len) {
             free(s_u2f_fifo);
             free(s_u2f_fifo_len);

@@ -8,7 +8,7 @@
 idf_component_register(
     SRCS "crashlog.c"
     INCLUDE_DIRS "."
-    REQUIRES furi furi_hal gui storage esp_partition esp_system esp_timer esp_app_format log
+    REQUIRES furi furi_hal gui storage esp_partition esp_system esp_timer esp_app_format log espcoredump
 )
 
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_panic_handler")

@@ -456,6 +456,7 @@ static Desktop* desktop_alloc(void) {
     desktop->mesh_overlay_timer =
         furi_timer_alloc(desktop_mesh_overlay_timer_cb, FuriTimerTypeOnce, desktop);
     desktop->mesh_pair_dialog = dialog_ex_alloc();
+    desktop->display_mode_dialog = dialog_ex_alloc();
     desktop->debug_view = desktop_debug_alloc();
     desktop->popup = popup_alloc();
     desktop->locked_view = desktop_view_locked_alloc();
@@ -539,6 +540,10 @@ static Desktop* desktop_alloc(void) {
         desktop->view_dispatcher,
         DesktopViewIdSlideshow,
         desktop_view_slideshow_get_view(desktop->slideshow_view));
+    view_dispatcher_add_view(
+        desktop->view_dispatcher,
+        DesktopViewIdDisplayMode,
+        dialog_ex_get_view(desktop->display_mode_dialog));
 
     // Lock icon
     desktop->lock_icon_viewport = view_port_alloc();

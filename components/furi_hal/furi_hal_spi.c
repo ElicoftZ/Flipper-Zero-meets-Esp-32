@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include <driver/spi_master.h>
+#include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_rom_sys.h>
 
@@ -175,7 +176,13 @@ static bool furi_hal_spi_bus_init_if_needed(FuriHalSpiBus* bus, const FuriHalSpi
         .sclk_io_num = handle->sck->pin,
         .quadwp_io_num = -1,
         .quadhd_io_num = -1,
+#if defined(BOARD_CC1101_SPI_SHARED) && BOARD_CC1101_SPI_SHARED
+        /* Shared with the LCD: subghz initializes SPI2 before the display,
+         * so the bus must already admit a full 320x8 RGB565 stripe (5120 B). */
+        .max_transfer_sz = 8192,
+#else
         .max_transfer_sz = 4096,
+#endif
     };
 
     esp_err_t err = spi_bus_initialize(bus->host_id, &bus_config, SPI_DMA_CH_AUTO);
@@ -392,7 +399,13 @@ bool furi_hal_spi_bus_rx(
     uint32_t timeout) {
     if(size == 0) return true;
 
-    uint8_t* dummy = malloc(size);
+    uint8_t* dummy =
+        heap_caps_malloc(size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_DMA);
+    if(!dummy) {
+        /* Fall back to the generic heap; the SPI driver can bounce external
+         * buffers through a temporary DMA buffer when internal RAM is tight. */
+        dummy = malloc(size);
+    }
     if(!dummy) {
         furi_hal_spi_fill_stub_rx(buffer, size);
         return false;

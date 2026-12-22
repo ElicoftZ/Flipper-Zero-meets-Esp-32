@@ -196,7 +196,10 @@ void furi_hal_infrared_async_rx_start(void) {
 #endif
 
     if(!ir_rx.symbols) {
-        ir_rx.symbols = calloc(IR_RMT_RX_MAX_SYMBOLS, sizeof(rmt_symbol_word_t));
+        ir_rx.symbols = heap_caps_calloc(
+            IR_RMT_RX_MAX_SYMBOLS,
+            sizeof(rmt_symbol_word_t),
+            MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
         if(!ir_rx.symbols) {
             FURI_LOG_E("IR", "Failed to allocate IR RX symbol buffer");
             return;
@@ -264,7 +267,7 @@ void furi_hal_infrared_async_rx_stop(void) {
     rmt_del_channel(ir_rx.channel);
     ir_rx.channel = NULL;
 
-    free(ir_rx.symbols);
+    heap_caps_free(ir_rx.symbols);
     ir_rx.symbols = NULL;
 
     /* Stop and delete timeout timer if active */
@@ -356,8 +359,10 @@ void furi_hal_infrared_async_rx_set_timeout_isr_callback(
 static void ir_tx_task(void* arg) {
     (void)arg;
 
-    rmt_symbol_word_t* symbols =
-        heap_caps_malloc(IR_TX_MAX_SYMBOLS * sizeof(rmt_symbol_word_t), MALLOC_CAP_8BIT);
+    /* RMT TX with IRAM-safe ISR requires the payload to stay in internal RAM. */
+    rmt_symbol_word_t* symbols = heap_caps_malloc(
+        IR_TX_MAX_SYMBOLS * sizeof(rmt_symbol_word_t),
+        MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     furi_check(symbols);
     rmt_transmit_config_t tx_config = {
         .loop_count = 0, /* no loop, single shot */

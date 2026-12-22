@@ -91,6 +91,7 @@ APPS = [
     "blackjack_split",
     "dice_app",
     "doom_fap",
+    "wolf3d",
     "qrcode",
     "xyz_vh8t_slots",
     "flipper_xremote",
@@ -132,8 +133,13 @@ if _board == "m5stack_cardputer_adv":
     APPS.append("subghz_toolkit")
 _boards_without_nfc = set()
 _boards_without_ir = set()
-# Neither Cardputer has an RDM6300/RFID front-end (BOARD_HAS_RFID=0).
-_boards_without_lfrfid = {"m5stack_cardputer", "m5stack_cardputer_adv"}
+# Neither Cardputer nor the T-Embed CC1101 has an RDM6300/125 kHz front-end
+# (BOARD_HAS_RFID=0). IO43/44 on the T-Embed are the NRF24 CE/CSN pins.
+_boards_without_lfrfid = {
+    "m5stack_cardputer",
+    "m5stack_cardputer_adv",
+    "lilygo_t_embed_cc1101",
+}
 
 # Wolf3D shares Doom's requirements (PSRAM, ST7789 320xN, I2S speaker).
 # Both Cardputer boards are excluded (no PSRAM / PSRAM disabled).

@@ -81,8 +81,14 @@ const GpioPin gpio_speaker  = {.port = NULL, .pin = UINT16_MAX};
 static const GpioPin gpio_ext_grove_sda = {.port = NULL, .pin = BOARD_PIN_QWIIC_SDA};
 static const GpioPin gpio_ext_grove_scl = {.port = NULL, .pin = BOARD_PIN_QWIIC_SCL};
 
+#ifndef BOARD_GPIO_SDA_NAME
+#define BOARD_GPIO_SDA_NAME "G2 (SDA)"
+#endif
+#ifndef BOARD_GPIO_SCL_NAME
+#define BOARD_GPIO_SCL_NAME "G1 (SCL)"
+#endif
 const GpioPinRecord gpio_pins[] = {
-    {.pin = &gpio_ext_grove_sda, .name = "G2 (SDA)", .debug = false},
-    {.pin = &gpio_ext_grove_scl, .name = "G1 (SCL)", .debug = false},
+    {.pin = &gpio_ext_grove_sda, .name = BOARD_GPIO_SDA_NAME, .debug = false},
+    {.pin = &gpio_ext_grove_scl, .name = BOARD_GPIO_SCL_NAME, .debug = false},
 };
 const size_t gpio_pins_count = sizeof(gpio_pins) / sizeof(gpio_pins[0]);

@@ -1,0 +1,13 @@
+# Name,   Type, SubType, Offset,  Size, Flags
+# Public/final ESP32-S3 8 MB layout (Cardputer / Cardputer ADV).
+# No crashlog partition: public builds keep the panic record in RTC noinit
+# memory, write /ext/crashlog.txt to SD on the next boot, and export the
+# transient IDF coredump to /ext/coredump.bin before erasing it from flash.
+# The coredump slot must stay because ESP-IDF cannot stream the panic dump
+# straight to an SD card from the panic handler.
+nvs,      data, nvs,      0x9000,   0x6000,
+phy_init, data, phy,      0xf000,   0x1000,
+factory,  app,  factory,  0x10000,  0x600000,
+coredump, data, coredump, 0x610000, 0x10000,
+otadata,  data, ota,      0x620000, 0x2000,
+updater,  app,  ota_0,    0x630000, 0x80000,

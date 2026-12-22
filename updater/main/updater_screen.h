@@ -1,11 +1,13 @@
 #pragma once
 
+#include <stdint.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/** Bring up the ST7789V2 panel and the 240x135 framebuffer. */
-void updater_screen_init(void);
+/** Bring up the board's ST7789 panel and framebuffer. */
+void updater_screen_init(const char* board_name);
 
 /** Paint the orange updater screen with the pixel title and art. */
 void updater_screen_show(const char* title);

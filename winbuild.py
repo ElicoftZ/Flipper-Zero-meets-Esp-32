@@ -39,6 +39,7 @@ DEFAULT_DURATION = 8.0
 BOARDS = {
     "cardputer":    ("m5stack_cardputer",     "esp32s3", "build_cardputer"),
     "cardputer_adv":("m5stack_cardputer_adv", "esp32s3", "build_cardputer_adv"),
+    "t_embed":      ("lilygo_t_embed_cc1101", "esp32s3", "build_t_embed"),
 }
 
 REPO_ROOT = Path(__file__).resolve().parent
@@ -105,6 +106,22 @@ def _sdkconfig_defaults_arg(flipper_board: str) -> str:
     return ""
 
 
+def _sdkconfig_arg(board_key: str, flipper_board: str) -> str:
+    """Return a dedicated -DSDKCONFIG argument when a board has one.
+
+    Cardputer-ADV uses sdkconfig.cardputer_adv; T-Embed always owns
+    sdkconfig.t_embed (created on first configure). Other boards without a
+    dedicated file keep ESP-IDF's default sdkconfig behavior.
+    """
+    dedicated = REPO_ROOT / f"sdkconfig.{board_key}"
+    if board_key == "t_embed" or dedicated.exists():
+        return f'-DSDKCONFIG="{dedicated}"'
+    board_dedicated = REPO_ROOT / f"sdkconfig.{flipper_board}"
+    if board_dedicated.exists():
+        return f'-DSDKCONFIG="{board_dedicated}"'
+    return ""
+
+
 def _build_updater(esp_idf_dir: Path, target: str) -> int:
     """Build the minimal updater app for the 500 KB `updater` slot."""
     updater_dir = REPO_ROOT / "updater"
@@ -135,8 +152,8 @@ def _build_updater(esp_idf_dir: Path, target: str) -> int:
     return 0
 
 
-def _merge_bin(build_dir: str, board_name: str, target: str):
-    """Create a single merged .bin from bootloader + partition-table + app + updater."""
+def _merge_bin(build_dir: str, board_name: str, target: str, include_updater: bool = True):
+    """Create a single merged .bin from bootloader + partition-table + app (+ updater)."""
     import json
     flasher_json = REPO_ROOT / build_dir / "flasher_args.json"
     if not flasher_json.exists():
@@ -160,11 +177,14 @@ def _merge_bin(build_dir: str, board_name: str, target: str):
             return
         parts.extend([offset, str(abs_path)])
 
-    updater_bin = REPO_ROOT / "build_updater" / "firmware_updater.bin"
-    if not updater_bin.exists():
-        print(f"[merge] WARNING: {updater_bin} not found, skipping merge.")
-        return
-    parts.extend(["0x630000", str(updater_bin)])
+    if include_updater:
+        updater_bin = REPO_ROOT / "build_updater" / "firmware_updater.bin"
+        if not updater_bin.exists():
+            print(f"[merge] WARNING: {updater_bin} not found, skipping merge.")
+            return
+        parts.extend(["0x630000", str(updater_bin)])
+    else:
+        print(f"[merge] {board_name}: no updater partition; merging firmware only.")
 
     out_name = f"Flipper-{board_name}-merged.bin"
     out_path = REPO_ROOT / out_name
@@ -187,7 +207,9 @@ def _merge_bin(build_dir: str, board_name: str, target: str):
 
 def cmd_build(args):
     flipper_board, target, build_dir = BOARDS[args.board]
-    common = f"-B {build_dir} -DFLIPPER_BOARD={flipper_board} {_sdkconfig_defaults_arg(flipper_board)}".rstrip()
+    sdkconfig_defaults = _sdkconfig_defaults_arg(flipper_board)
+    sdkconfig = _sdkconfig_arg(args.board, flipper_board)
+    common = f"-B {build_dir} -DFLIPPER_BOARD={flipper_board} {sdkconfig_defaults} {sdkconfig}".rstrip()
     esp_idf_dir = get_esp_idf_dir()
     # FLIPPER_BOARD must also be in the env: fam_config.py reads it via
     # os.environ to filter board-incompatible apps (e.g. NFC/IR on Waveshare C6).
@@ -198,21 +220,24 @@ def cmd_build(args):
     rc = run_with_idf_env(esp_idf_dir, f"{common} reconfigure build", extra)
     if rc != 0:
         return rc
+    include_updater = True
     rc = _build_updater(esp_idf_dir, target)
     if rc != 0:
         return rc
     # Generate merged binary (bootloader + partition-table + app + updater → single .bin)
-    _merge_bin(build_dir, args.board, target)
+    _merge_bin(build_dir, args.board, target, include_updater=include_updater)
     return 0
 
 
 def cmd_flash(args):
     flipper_board, _, build_dir = BOARDS[args.board]
     port = get_port(args.port)
-    sdkconfig = _sdkconfig_defaults_arg(flipper_board)
+    sdkconfig_defaults = _sdkconfig_defaults_arg(flipper_board)
+    sdkconfig = _sdkconfig_arg(args.board, flipper_board)
+    opts = f"-B {build_dir} -DFLIPPER_BOARD={flipper_board} {sdkconfig_defaults} {sdkconfig} -p {port} flash"
     return run_with_idf_env(
         get_esp_idf_dir(),
-        f"-B {build_dir} -DFLIPPER_BOARD={flipper_board} {sdkconfig} -p {port} flash".replace("  ", " "),
+        " ".join(opts.split()),
         {"FLIPPER_BOARD": flipper_board})
 
 
@@ -329,7 +354,8 @@ def cmd_cross_build(args):
 
         _purge_stale_sdkconfig(target, build_dir)
 
-        common = f"-B {build_dir} -DFLIPPER_BOARD={flipper_board} {_sdkconfig_defaults_arg(flipper_board)}".rstrip()
+        sdkconfig = _sdkconfig_arg(board, flipper_board)
+        common = f"-B {build_dir} -DFLIPPER_BOARD={flipper_board} {_sdkconfig_defaults_arg(flipper_board)} {sdkconfig}".rstrip()
         extra = {"FLIPPER_BOARD": flipper_board}
 
         rc = run_with_idf_env(esp_idf_dir, f"{common} set-target {target}", extra)

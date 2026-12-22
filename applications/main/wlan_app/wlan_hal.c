@@ -26,9 +26,11 @@
 #include <stdlib.h>
 
 #define TAG "WlanHal"
-// Worker macht esp_wifi/lwIP-Calls; 4096 Words (16 KB) statt 8192 (32 KB),
-// um internes RAM für esp_wifi_init zu sparen. Bei Stack-Overflow erhöhen.
-#define WLAN_HAL_WORKER_STACK 4096
+/* ESP-IDF xTaskCreateStaticPinnedToCore() stack depth is in BYTES, not
+ * words. The old code allocated 4 * 4096 bytes but told FreeRTOS only 4096
+ * bytes were available, wasting 12 KB of scarce internal DRAM. Allocate and
+ * pass the same byte count; 12 KB keeps headroom for HTTPS-era callbacks. */
+#define WLAN_HAL_WORKER_STACK_BYTES (12U * 1024U)
 #define WLAN_HAL_MIN_FREE_INTERNAL (48 * 1024)
 #define WLAN_HAL_MIN_LARGEST_INTERNAL (24 * 1024)
 
@@ -489,7 +491,7 @@ static bool wlan_ensure_worker(void) {
     if(!s_cmd_queue) return false;
 
     s_worker_stack = heap_caps_malloc(
-        WLAN_HAL_WORKER_STACK * sizeof(StackType_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        WLAN_HAL_WORKER_STACK_BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if(!s_worker_stack) {
         vQueueDelete(s_cmd_queue);
         s_cmd_queue = NULL;
@@ -498,7 +500,7 @@ static bool wlan_ensure_worker(void) {
     }
 
     s_worker_task = xTaskCreateStaticPinnedToCore(
-        wlan_worker_fn, "WlanWorker", WLAN_HAL_WORKER_STACK,
+        wlan_worker_fn, "WlanWorker", WLAN_HAL_WORKER_STACK_BYTES / sizeof(StackType_t),
         NULL, 5, s_worker_stack, &s_worker_buf, 0);
     return s_worker_task != NULL;
 }
@@ -720,10 +722,28 @@ bool wlan_hal_start(void) {
             "WiFi start refused: %u B free, %u B largest",
             (unsigned)free_internal,
             (unsigned)largest_internal);
+        heap_caps_print_heap_info(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        /* We already stopped BLE above to make room for WiFi. Put it back so
+         * a refused startup does not silently kill Bluetooth for the boot. */
+        if(s_bt_was_on && !s_bt_mem_released) {
+            Bt* bt = furi_record_open(RECORD_BT);
+            bt_start_stack_async(bt);
+            furi_record_close(RECORD_BT);
+            ESP_LOGI(TAG, "BLE restore requested after refused WiFi start");
+        }
+        s_bt_was_on = false;
         return false;
     }
 
-    if(!wlan_ensure_worker()) return false;
+    if(!wlan_ensure_worker()) {
+        if(s_bt_was_on && !s_bt_mem_released) {
+            Bt* bt = furi_record_open(RECORD_BT);
+            bt_start_stack_async(bt);
+            furi_record_close(RECORD_BT);
+        }
+        s_bt_was_on = false;
+        return false;
+    }
 
     volatile bool result = false;
     WlanCmd cmd = {.type = WCMD_INIT_START, .result = &result};

@@ -10,7 +10,7 @@
  */
 
 #include "wl_def.h"
-#include "../wolf3d_i2s.h"
+#include "../../wolf3d_i2s.h"
 
 #include <string.h>
 #include <stdlib.h>

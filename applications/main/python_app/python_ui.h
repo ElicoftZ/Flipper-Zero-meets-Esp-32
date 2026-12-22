@@ -5,7 +5,9 @@
 /* Python app colour UI: owns the 240x135 ST7789 through gui_direct_draw and
  * paints RGB565 stripes, driven by the Cardputer keyboard. */
 
-void python_ui_alloc(PythonApp* app);
+/* Returns false when the UI or its DMA stripe could not be allocated; the
+ * caller tears down and reports low RAM instead of aborting. */
+bool python_ui_alloc(PythonApp* app);
 void python_ui_free(PythonApp* app);
 
 /* Handle one input event. Returns false when the user asks to leave the app. */

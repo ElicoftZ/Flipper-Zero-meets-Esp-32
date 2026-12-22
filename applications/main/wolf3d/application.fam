@@ -1,7 +1,9 @@
 App(
     appid="wolf3d",
     name="Wolf3D",
-    apptype=FlipperAppType.MENUEXTERNAL,
+    # EXTERNAL puts Wolf3D at the back of the Applications submenu (order 91,
+    # after Dice D&D) instead of the root main menu.
+    apptype=FlipperAppType.EXTERNAL,
     entry_point="wolf3d_app",
     requires=["gui", "input"],
     stack_size=24 * 1024,

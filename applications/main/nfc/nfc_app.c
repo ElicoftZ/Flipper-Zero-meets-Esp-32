@@ -592,7 +592,10 @@ int32_t nfc_app(void* p) {
      * already taken its own share, so check what is actually left. */
     const size_t ram_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     const size_t ram_big = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
-    if(ram_free < (48 * 1024) || ram_big < (12 * 1024)) {
+    /* After a local BLE stop the board settles around ~44 KB free internal
+     * (thread stack included), which is enough for nfc_app_alloc(); the old
+     * 48 KB/12 KB gate rejected exactly that BLE-on case with "Not enough RAM". */
+    if(ram_free < (36 * 1024) || ram_big < (8 * 1024)) {
         nfc_app_show_ram_error(ram_free, ram_big);
         furi_record_close(RECORD_BT);
         return 0;

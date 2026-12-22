@@ -16,6 +16,12 @@
 #include <stdio.h>
 #include "notification_settings_color_picker.h"
 
+#if defined(BOARD_LED_USER_ONLY) && BOARD_LED_USER_ONLY
+#define NOTIFICATION_SETTINGS_STATUS_LED 0
+#else
+#define NOTIFICATION_SETTINGS_STATUS_LED 1
+#endif
+
 /* View IDs in this app's dispatcher. */
 #define NOTIFICATION_SETTINGS_VIEW_LIST   0
 #define NOTIFICATION_SETTINGS_VIEW_PICKER 1
@@ -63,13 +69,13 @@ static const NotificationSequence sequence_note_c = {
     NULL,
 };
 
-#define BACKLIGHT_COUNT 17
+#define BACKLIGHT_COUNT 20
 const char* const backlight_text[BACKLIGHT_COUNT] = {
-    "20%", "25%", "30%", "35%", "40%", "45%", "50%",
+    "5%", "10%", "15%", "20%", "25%", "30%", "35%", "40%", "45%", "50%",
     "55%", "60%", "65%", "70%", "75%", "80%", "85%", "90%", "95%", "100%",
 };
 const float backlight_value[BACKLIGHT_COUNT] = {
-    0.20f, 0.25f, 0.30f, 0.35f, 0.40f, 0.45f, 0.50f,
+    0.05f, 0.10f, 0.15f, 0.20f, 0.25f, 0.30f, 0.35f, 0.40f, 0.45f, 0.50f,
     0.55f, 0.60f, 0.65f, 0.70f, 0.75f, 0.80f, 0.85f, 0.90f, 0.95f, 1.00f,
 };
 
@@ -139,6 +145,22 @@ static void backlight_changed(VariableItem* item) {
     app->notification->settings.display_brightness = backlight_value[index];
 
     notification_message(app->notification, &sequence_display_backlight_force_on);
+}
+
+#define DISPLAY_MODE_COUNT 2
+static const char* const display_mode_text[DISPLAY_MODE_COUNT] = {
+    "Original",
+    "Fill Screen",
+};
+static const FuriHalDisplayMode display_mode_value[DISPLAY_MODE_COUNT] = {
+    FuriHalDisplayModeOriginal,
+    FuriHalDisplayModeFill,
+};
+
+static void display_mode_changed(VariableItem* item) {
+    const uint8_t index = variable_item_get_current_value_index(item);
+    variable_item_set_current_value_text(item, display_mode_text[index]);
+    furi_hal_display_set_mode(display_mode_value[index]);
 }
 
 static void screen_changed(VariableItem* item) {
@@ -255,12 +277,21 @@ const uint32_t led_color_value[LED_COLOR_COUNT] = {
     0x008F00FF, /* Purple — #8F00FF */
 };
 
+/* Editing any ambient LED control takes the ring back from Status LED mode;
+ * otherwise those controls are silently inert while Status LED is ON. */
+static void led_activate_ambient(NotificationApp* notification) {
+    if(notification_status_led_get(notification)) {
+        notification_status_led_set(notification, false);
+    }
+    notification_apply_led_color(notification);
+}
+
 static void led_color_changed(VariableItem* item) {
     NotificationAppSettings* app = variable_item_get_context(item);
     uint8_t index = variable_item_get_current_value_index(item);
     variable_item_set_current_value_text(item, led_color_text[index]);
     app->notification->settings.led_color = led_color_value[index];
-    notification_apply_led_color(app->notification);     /* live preview */
+    led_activate_ambient(app->notification);     /* live preview */
     notification_message_save_settings(app->notification); /* persist */
 }
 
@@ -279,6 +310,7 @@ const float led_brightness_value[LED_BRIGHTNESS_COUNT] = {
     0.45f, 0.50f, 0.60f, 0.70f, 0.75f, 0.80f, 0.85f, 0.90f, 0.95f, 1.00f,
 };
 
+#if NOTIFICATION_SETTINGS_STATUS_LED
 static const char* const status_led_text[] = {"Off", "On"};
 
 static void status_led_changed(VariableItem* item) {
@@ -287,13 +319,14 @@ static void status_led_changed(VariableItem* item) {
     notification_status_led_set(app->notification, enabled);
     variable_item_set_current_value_text(item, status_led_text[enabled]);
 }
+#endif
 
 static void led_brightness_changed(VariableItem* item) {
     NotificationAppSettings* app = variable_item_get_context(item);
     uint8_t index = variable_item_get_current_value_index(item);
     variable_item_set_current_value_text(item, led_brightness_text[index]);
     app->notification->settings.led_brightness = led_brightness_value[index];
-    notification_apply_led_color(app->notification);     /* live preview */
+    led_activate_ambient(app->notification);     /* live preview */
     notification_message_save_settings(app->notification); /* persist */
 }
 
@@ -303,7 +336,7 @@ static void led_timeout_changed(VariableItem* item) {
     /* Reuse the same DELAY_COUNT table as the backlight timeout. */
     variable_item_set_current_value_text(item, delay_text[index]);
     app->notification->settings.led_off_delay_ms = delay_value[index];
-    notification_apply_led_color(app->notification);     /* re-arms timer with new value */
+    led_activate_ambient(app->notification);     /* re-arms timer with new value */
     notification_message_save_settings(app->notification); /* persist */
 }
 
@@ -325,7 +358,7 @@ static void led_effect_changed(VariableItem* item) {
     uint8_t index = variable_item_get_current_value_index(item);
     variable_item_set_current_value_text(item, led_effect_text[index]);
     app->notification->settings.led_effect = index;
-    notification_apply_led_color(app->notification);     /* live preview */
+    led_activate_ambient(app->notification);     /* live preview */
     notification_message_save_settings(app->notification); /* persist */
 }
 
@@ -342,7 +375,7 @@ static void led_speed_changed(VariableItem* item) {
     uint8_t index = variable_item_get_current_value_index(item);
     variable_item_set_current_value_text(item, led_speed_text[index]);
     app->notification->settings.led_speed_tick_ms = led_speed_value[index];
-    notification_apply_led_color(app->notification);     /* restart effect at new speed */
+    led_activate_ambient(app->notification);     /* restart effect at new speed */
     notification_message_save_settings(app->notification); /* persist */
 }
 // --- LED COLOR END ---
@@ -647,6 +680,16 @@ static void build_settings_list(NotificationAppSettings* app) {
     variable_item_set_current_value_index(item, value_index);
     variable_item_set_current_value_text(item, backlight_text[value_index]);
 
+    item = variable_item_list_add(
+        app->variable_item_list,
+        "Display Mode",
+        DISPLAY_MODE_COUNT,
+        display_mode_changed,
+        app);
+    value_index = furi_hal_display_get_mode() == FuriHalDisplayModeFill ? 1 : 0;
+    variable_item_set_current_value_index(item, value_index);
+    variable_item_set_current_value_text(item, display_mode_text[value_index]);
+
     /* UI Background tint — fills the field around drawn UI elements
      * (default Orange). Presets end with "Spectrum" (HSV cycle), then a
      * "Custom" entry that opens the color picker, plus a persisted "#RRGGBB"
@@ -711,11 +754,13 @@ static void build_settings_list(NotificationAppSettings* app) {
      * (furi_hal_light_pixel_count() > 0). Boards without a ring get a clean
      * menu with no inert sliders. */
     if(furi_hal_light_pixel_count() > 0) {
+#if NOTIFICATION_SETTINGS_STATUS_LED
     item = variable_item_list_add(
         app->variable_item_list, "Status LED", COUNT_OF(status_led_text), status_led_changed, app);
     value_index = notification_status_led_get(app->notification);
     variable_item_set_current_value_index(item, value_index);
     variable_item_set_current_value_text(item, status_led_text[value_index]);
+#endif
 
     /* RGB LED ring color (T-Embed Plus WS2812). Pick the preset that matches
      * the saved settings.led_color, falling back to "Off" if no match. */

@@ -31,7 +31,14 @@
  * (resets) the main notification settings above. */
 #define STATUS_LED_PATH    INT_PATH(".statusled.settings")
 #define STATUS_LED_MAGIC   0x53
-#define STATUS_LED_VERSION 0x01
+#define STATUS_LED_VERSION 0x02
+
+#if defined(BOARD_LED_USER_ONLY) && BOARD_LED_USER_ONLY
+/* T-Embed: WS2812 is user customization only; no app/charging state LED. */
+#define NOTIFICATION_STATUS_LED_SUPPORTED 0
+#else
+#define NOTIFICATION_STATUS_LED_SUPPORTED 1
+#endif
 
 typedef enum {
     NotificationLayerMessage,
@@ -454,7 +461,15 @@ static void input_event_callback(const void* value, void* context) {
      * notification queue here would stall every key event for every subscriber,
      * including the GUI. Losing a backlight-on is harmless; stalling the input
      * pipeline is not. */
-    notification_message_send(app, NotificationLayerMessage, &sequence_display_backlight_on, NULL, 0);
+    if(!notification_message_send(
+           app, NotificationLayerMessage, &sequence_display_backlight_on, NULL, 0)) {
+        /* Queue full: turn the panel backlight on directly rather than leaving
+         * the screen dark until another key arrives. */
+        const uint8_t level = notification_clamp_u8(
+            (float)message_display_backlight_on.data.led.value *
+            app->settings.display_brightness * app->current_night_shift);
+        furi_hal_display_set_backlight(level);
+    }
     /* Keep the WS2812 ring alive on user input. If the idle-off timer already
      * darkened it, re-light fully (resets phase + restarts the effect). If it's
      * still lit, only re-arm the idle-off timer — restarting here would reset a
@@ -536,8 +551,11 @@ static bool notification_load_settings(NotificationApp* app) {
     } else {
         FURI_LOG_W(TAG, "LOAD failed — using defaults");
     }
-    /* Sanity: never let a 0ms delay sneak through and instantly blank the screen. */
-    if(app->settings.display_off_delay_ms < 2000) app->settings.display_off_delay_ms = 2000;
+    /* 0 is the explicit "Always ON" option. Only repair small nonzero delays
+     * that would blank the screen almost immediately (old saved corruption). */
+    if(app->settings.display_off_delay_ms > 0 && app->settings.display_off_delay_ms < 2000) {
+        app->settings.display_off_delay_ms = 2000;
+    }
     return ok;
 }
 
@@ -568,18 +586,27 @@ static uint32_t led_effect_phase = 0;
 static inline float clamp01(float x) { return x < 0.0f ? 0.0f : (x > 1.0f ? 1.0f : x); }
 
 /* Unpack settings.led_color into channels scaled by settings.led_brightness.
- * Applies cubic gamma (k -> k^3) because WS2812 LEDs on the T-Embed Plus are
- * unusually bright at low PWM duty — quadratic gamma was perceptually still
- * too bright at low slider values. Cubic mapping: 20% slider drives ~0.8%
- * (channel ~2/255), 30% drives ~2.7% (channel ~6/255), 50% drives 12.5%,
- * 100% stays 100%. Anything below ~15% slider clamps to 0 after uint8 cast. */
+ * Quadratic gamma keeps the low end dim enough for the bright T-Embed ring
+ * while every non-zero slider step still produces at least one PWM step. The
+ * previous cubic mapping rounded 1%-15% all the way down to 0 (LED off). */
 static void notification_unpack_color(NotificationApp* app, uint8_t* r, uint8_t* g, uint8_t* b) {
     uint32_t c = app->settings.led_color;
     float k = clamp01(app->settings.led_brightness);
-    k = k * k * k;  /* cubic gamma correction */
-    *r = (uint8_t)(((c >> 16) & 0xFF) * k);
-    *g = (uint8_t)(((c >> 8) & 0xFF) * k);
-    *b = (uint8_t)((c & 0xFF) * k);
+    k = k * k;  /* quadratic gamma correction */
+    const uint8_t cr = (uint8_t)((c >> 16) & 0xFF);
+    const uint8_t cg = (uint8_t)((c >> 8) & 0xFF);
+    const uint8_t cb = (uint8_t)(c & 0xFF);
+    uint8_t or_ = (uint8_t)(cr * k + 0.999f);
+    uint8_t og_ = (uint8_t)(cg * k + 0.999f);
+    uint8_t ob_ = (uint8_t)(cb * k + 0.999f);
+    if(app->settings.led_brightness > 0.0f) {
+        if(cr && or_ == 0) or_ = 1;
+        if(cg && og_ == 0) og_ = 1;
+        if(cb && ob_ == 0) ob_ = 1;
+    }
+    *r = or_;
+    *g = og_;
+    *b = ob_;
 }
 
 /* HSV→RGB at S=255, used for rainbow. h is 0-255 (one full hue cycle).
@@ -847,6 +874,9 @@ static void notification_status_led_tick(void* context) {
 
 void notification_status_led_set(NotificationApp* app, bool on) {
     if(!app) return;
+#if !NOTIFICATION_STATUS_LED_SUPPORTED
+    on = false;
+#endif
     if(app->status_led_on == on) return;
     app->status_led_on = on;
     app->status_led_blink.period = 0;
@@ -868,7 +898,12 @@ void notification_status_led_set(NotificationApp* app, bool on) {
 }
 
 bool notification_status_led_get(NotificationApp* app) {
+#if !NOTIFICATION_STATUS_LED_SUPPORTED
+    UNUSED(app);
+    return false;
+#else
     return app && app->status_led_on;
+#endif
 }
 
 /* ─────────────────────────── UI color (LCD foreground) ─────────────────────
@@ -1036,15 +1071,18 @@ static NotificationApp* notification_app_alloc(void) {
     app->status_led_blink = (NotificationMessageDataLedBlink){0};
     memset(app->status_led_rgb, 0, sizeof(app->status_led_rgb));
     /* Load the persisted Status LED enable flag now (before the first ambient LED
-     * apply below) so the apply-guard sees the right value. */
+     * apply below) so the apply-guard sees the right value. User-only ring
+     * boards never load it: ambient controls own the ring unconditionally. */
+#if NOTIFICATION_STATUS_LED_SUPPORTED
     {
-        /* Default ON: the status LED is the only activity indicator the board
-         * has, and a first boot should show it without a trip to the menu.
-         * A saved setting still wins, including an explicit "Off". */
-        uint8_t sl = 1;
+        /* Default OFF: the ambient WS2812 controls own the ring out of the box.
+         * The old version-1 default (ON) is intentionally invalidated by the
+         * version bump so existing devices also come up dark at the main menu. */
+        uint8_t sl = 0;
         saved_struct_load(STATUS_LED_PATH, &sl, sizeof(sl), STATUS_LED_MAGIC, STATUS_LED_VERSION);
         app->status_led_on = sl ? true : false;
     }
+#endif
 
     app->settings.display_brightness = 1.0f;
     app->settings.display_off_delay_ms = 30000;
@@ -1143,8 +1181,6 @@ int32_t notification_srv(void* p) {
     UNUSED(p);
 
     NotificationApp* app = notification_app_alloc();
-
-    notification_apply_internal_display_layer(app, 0x00);
 
     furi_record_create(RECORD_NOTIFICATION, app);
 
