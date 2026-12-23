@@ -358,8 +358,8 @@ The firmware requires specific asset files to run Flipper Zero apps:
 
 
 ## Credits
-* **[Kmlx40](https://github.com/kmlx40/Esp-Momentum-T-embed) for More features
-* **[Next-Flip](https://github.com/Next-Flip/Momentum-Firmware) for Momuntum UI
+* **[Kmlx40](https://github.com/kmlx40/Esp-Momentum-T-embed)** for More features
+* **[Next-Flip](https://github.com/Next-Flip/Momentum-Firmware)** for Momuntum UI
 * **[Sor3nt](https://github.com/Sor3nt/Flipper-Zero-ESP32-Port)** for the original Flipper Zero port for ESP32.
 * **[0xhalloween](https://github.com/0xhalloween/Flipper-Zero-ESP32-ADV)** for adding the M5Stack Cardputer support.
 * **[ElicoftZ](https://github.com/ElicoftZ) / [Momuntum Flipper for T-Embed](https://github.com/ElicoftZ/Momuntum_Flipper_For_T_Embed)** for the T-Embed CC1101 port, Dual Boot core/recovery bootloader and Dual Boot manager app (GPLv3).
