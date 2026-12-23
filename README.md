@@ -1,5 +1,4 @@
-# Flipper Zero meets M5Stack Cardputer
-
+# Flipper Zero meets ESP-32
 A port of the [Flipper Zero](https://flipperzero.one/) firmware to the **M5Stack Cardputer** and **M5Stack Cardputer ADV**. This project brings the Flipper Zero UI, services, and application framework to affordable ESP32-S3 hardware.
 
 ## Feature request
@@ -21,22 +20,11 @@ to get updates
 
 ![M5Stack Cardputer](docs/img/pic1.png)
 
-| Feature | M5Stack Cardputer (Standard) | M5Stack Cardputer ADV |
-|---|---|---|
-| **MCU** | ESP32-S3 (8 MB Flash, No PSRAM) | ESP32-S3 (8 MB Flash, No PSRAM) |
-| **Display** | ST7789V2 240×135 RGB565 | ST7789V2 240×135 RGB565 |
-| **Keyboard** | 56-key matrix via 74HC138 | 56-key matrix via TCA8418 (I2C) |
-| **Sub-GHz (CC1101)** | — | Yes (SPI3 shared with SD) |
-| **Cap LoRa (SX1262)** | — | Yes (SPI3: LoRa 915/868/433.920 MHz, GFSK, GNSS ATGM336H) |
-| **GNSS** | — | Cap LoRa GNSS (G15/G13, 115200) or Grove unit (G2/G1, 9600) |
-| **NRF24 (2.4 GHz)** | — | Yes (CE=4, CSN=6) |
-| **Infrared (IR)** | TX (GPIO 44) | TX (GPIO 44) + RX (GPIO 1) |
-| **Audio** | NS4168 I2S Speaker Amp | ES8311 I2S Codec (I2C) |
-| **IMU (Motion)** | — | BMI270 (I2C) |
-| **RGB LED** | — | WS2812 (GPIO 21) |
-| **SD Card Slot** | Yes (SPI3) | Yes (SPI3) |
+| Board | MCU | Display | Input | SubGHz | NFC | IR | SD Card |
+|---|---|---|---|---|---|---|---|
+| **LilyGo T-Embed CC1101** | ESP32-S3 (Xtensa LX7) | ST7789 320×170 | Rotary encoder + button | CC1101 | PN532 (I2C) | RMT TX + RX | SPI |
+| **M5Stack Cardputer ADV** † | ESP32-S3FN8 (no PSRAM) | ST7789V2 240×135 | TCA8418 QWERTY keyboard | CC1101 + NRF24 † | PN532 (I2C) † | RMT TX + RX | SPI |
 
-> Build target `m5stack_cardputer` is supported by both build scripts.
 
 
 ![M5Stack Cardputer Side](docs/img/pic2.png)
