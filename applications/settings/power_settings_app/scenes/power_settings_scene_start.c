@@ -3,6 +3,7 @@
 
 enum PowerSettingsSubmenuIndex {
     PowerSettingsSubmenuIndexBatteryInfo,
+    PowerSettingsSubmenuIndexMemoryInfo,
     PowerSettingsSubmenuIndexReboot,
     PowerSettingsSubmenuIndexOff,
     PowerSettingsSubmenuIndexAutoPowerOff,
@@ -51,6 +52,7 @@ void power_settings_scene_start_on_enter(void* context) {
     VariableItemList* variable_item_list = app->variable_item_list;
 
     variable_item_list_add(variable_item_list, "Battery Info", 1, NULL, NULL);
+    variable_item_list_add(variable_item_list, "Memory Info", 1, NULL, NULL);
     variable_item_list_add(variable_item_list, "Reboot", 1, NULL, NULL);
     variable_item_list_add(variable_item_list, "Power OFF", 1, NULL, NULL);
 
@@ -100,6 +102,8 @@ bool power_settings_scene_start_on_event(void* context, SceneManagerEvent event)
     if(event.type == SceneManagerEventTypeCustom) {
         if(event.event == PowerSettingsSubmenuIndexBatteryInfo) {
             scene_manager_next_scene(app->scene_manager, PowerSettingsAppSceneBatteryInfo);
+        } else if(event.event == PowerSettingsSubmenuIndexMemoryInfo) {
+            scene_manager_next_scene(app->scene_manager, PowerSettingsAppSceneMemoryInfo);
         } else if(event.event == PowerSettingsSubmenuIndexReboot) {
             scene_manager_next_scene(app->scene_manager, PowerSettingsAppSceneReboot);
         } else if(event.event == PowerSettingsSubmenuIndexOff) {

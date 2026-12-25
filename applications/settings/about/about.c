@@ -11,6 +11,7 @@
 #include <furi_hal_region.h>
 #include <furi_hal_bt.h>
 #include <furi_hal_info.h>
+#include <furi_hal_memory.h>
 
 typedef DialogMessageButton (*AboutDialogScreen)(DialogsApp* dialogs, DialogMessage* message);
 
@@ -150,6 +151,23 @@ static DialogMessageButton hw_version_screen(DialogsApp* dialogs, DialogMessage*
     return result;
 }
 
+static DialogMessageButton memory_screen(DialogsApp* dialogs, DialogMessage* message) {
+    char* text = malloc(128);
+    if(!text) return DialogMessageButtonBack;
+
+    FuriHalMemoryReport report;
+    furi_hal_memory_get_report(&report);
+    furi_hal_memory_report_format(&report, text, 128);
+
+    dialog_message_set_header(message, "Memory Info", 0, 0, AlignLeft, AlignTop);
+    dialog_message_set_text(message, text, 0, 13, AlignLeft, AlignTop);
+    DialogMessageButton result = dialog_message_show(dialogs, message);
+    dialog_message_set_header(message, NULL, 0, 0, AlignLeft, AlignTop);
+    dialog_message_set_text(message, NULL, 0, 0, AlignLeft, AlignTop);
+    free(text);
+    return result;
+}
+
 static DialogMessageButton fw_version_screen(DialogsApp* dialogs, DialogMessage* message) {
     DialogMessageButton result;
     FuriString* buffer;
@@ -197,7 +215,8 @@ const AboutDialogScreen about_screens[] = {
     compliance_screen,
     address_screen,
     hw_version_screen,
-    fw_version_screen};
+    fw_version_screen,
+    memory_screen};
 
 int32_t about_settings_app(void* p) {
     UNUSED(p);

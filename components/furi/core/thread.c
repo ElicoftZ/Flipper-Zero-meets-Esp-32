@@ -10,9 +10,11 @@
 #include "event_loop_thread_flag_interface.h"
 
 #include "log.h"
+#include <furi_hal_memory.h>
 #include <furi_hal_rtc.h>
 
 #include <esp_heap_caps.h>
+#include <string.h>
 #include <freertos/FreeRTOS.h>
 #include <stdint.h>
 #include <freertos/task.h>
@@ -208,26 +210,24 @@ void furi_thread_scrub(void) {
 
 static FuriThread* furi_thread_alloc_tcb(void) {
     /* FuriThread contains StaticTask_t (TCB) which FreeRTOS requires in
-     * internal RAM. Prefer the normal internal heap, then the DMA reserve
-     * pool as a last internal-RAM fallback. Never place a TCB in PSRAM. */
-    FuriThread* thread = heap_caps_calloc(
-        1, sizeof(FuriThread), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_DEFAULT);
-    if(!thread) {
-        thread =
-            heap_caps_calloc(1, sizeof(FuriThread), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    }
+     * internal RAM. Allocate through the shared memory core: critical
+     * allocations may draw on the fixed DMA reserve as a last internal-RAM
+     * fallback. Never place a TCB in PSRAM. */
+    FuriThread* thread = furi_hal_memory_alloc_internal(sizeof(FuriThread));
+    if(!thread) thread = furi_hal_memory_alloc_critical(sizeof(FuriThread));
+    if(thread) memset(thread, 0, sizeof(FuriThread));
     return thread;
 }
 
 /* Task stacks must live in internal RAM: an NVS/flash write suspends the whole
  * cache (flash *and* PSRAM), so any stack spill from a PSRAM-resident stack in
- * that window faults inside the exception handler. Prefer normal internal RAM,
- * then the DMA reserve pool, then PSRAM as a loud last resort. */
+ * that window faults inside the exception handler. Prefer internal RAM above
+ * the fixed DMA reserve, then the reserve itself, then PSRAM as a loud last
+ * resort. */
 static StackType_t* furi_thread_alloc_stack(const char* name, uint32_t stack_size) {
-    StackType_t* buffer = heap_caps_malloc(
-        stack_size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_DEFAULT);
+    StackType_t* buffer = furi_hal_memory_alloc_internal(stack_size);
     if(!buffer) {
-        buffer = heap_caps_malloc(stack_size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        buffer = furi_hal_memory_alloc_critical(stack_size);
     }
     if(!buffer) {
         buffer = heap_caps_malloc(stack_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -246,7 +246,7 @@ static StackType_t* furi_thread_alloc_stack(const char* name, uint32_t stack_siz
 }
 
 static StackType_t* furi_thread_alloc_stack_psram(const char* name, uint32_t stack_size) {
-    StackType_t* buffer = heap_caps_malloc(stack_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    StackType_t* buffer = furi_hal_psram_alloc_prefer(stack_size, NULL);
     if(!buffer) {
         buffer = furi_thread_alloc_stack(name, stack_size);
     }

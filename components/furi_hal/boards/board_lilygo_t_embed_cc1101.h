@@ -21,6 +21,14 @@
 #define BOARD_NAME        "LilyGo T-Embed CC1101"
 #define BOARD_TARGET      "esp32s3"
 
+/* ---- Memory policy (see furi_hal_memory.h) ----
+ * 8 MB octal PSRAM: large buffers and service data live there, while the
+ * internal-SRAM budget is kept modest for DMA/ISR work and radio controllers. */
+#define BOARD_HAS_PSRAM             1
+#define BOARD_PSRAM_MODE_OCTAL      1
+#define BOARD_PSRAM_SIZE_BYTES      (8U * 1024U * 1024U)
+#define BOARD_SRAM_BUDGET_BYTES     (96U * 1024U)
+
 /* ---- Hardware Button / Encoder Pins ---- */
 #define BOARD_PIN_BUTTON_BOOT   0   /* Encoder button (BOOT/IO00, active low) */
 #define BOARD_PIN_BUTTON_KEY    6   /* Side key button */

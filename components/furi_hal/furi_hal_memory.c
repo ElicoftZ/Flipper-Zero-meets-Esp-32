@@ -1,19 +1,136 @@
 #include "furi_hal_memory.h"
-#include <stdlib.h>
+#include <furi.h>
+#include <stdio.h>
+
+#define TAG "FuriHalMemory"
 
 void furi_hal_memory_init(void) {
+    FuriHalMemoryPolicy policy;
+    furi_hal_memory_policy_get(&policy);
+
+    FURI_LOG_I(
+        TAG,
+        "Memory policy: %s, PSRAM %u KB%s, SRAM budget %u KB, DMA reserve %u KB",
+        policy.has_psram ? "PSRAM board" : "no PSRAM",
+        (unsigned)(policy.psram_size_bytes / 1024),
+        policy.psram_octal ? " (octal)" : "",
+        (unsigned)(policy.sram_budget_bytes / 1024),
+        (unsigned)(policy.dma_reserve_bytes / 1024));
+
+    furi_hal_memory_report_log("boot");
+
+    if(!furi_hal_memory_reserve_ok()) {
+        FURI_LOG_W(
+            TAG,
+            "boot: SRAM below DMA reserve (%u KB free, need %u KB) - DMA/ISR allocs are at risk",
+            (unsigned)(furi_hal_memory_sram_free() / 1024),
+            (unsigned)(furi_hal_memory_dma_reserve() / 1024));
+    }
 }
 
 void* furi_hal_memory_alloc(size_t size) {
-    // No separate memory pool on ESP32, fall back to regular malloc
-    (void)size;
-    return NULL;
+    /* ESP32 has no separate pool; use internal SRAM above the DMA reserve. */
+    return furi_hal_memory_alloc_internal(size);
 }
 
 size_t furi_hal_memory_get_free(void) {
-    return 0;
+    return furi_hal_memory_sram_free();
 }
 
 size_t furi_hal_memory_max_pool_block(void) {
-    return 0;
+    return furi_hal_memory_sram_largest();
+}
+
+void furi_hal_memory_get_report(FuriHalMemoryReport* report) {
+    if(!report) return;
+    memset(report, 0, sizeof(*report));
+
+    report->sram_free = furi_hal_memory_sram_free();
+    report->sram_largest = furi_hal_memory_sram_largest();
+    report->sram_total = furi_hal_memory_sram_total();
+
+    report->psram_total = furi_hal_psram_total();
+    report->psram_present = report->psram_total > 0;
+    if(report->psram_present) {
+        report->psram_free = furi_hal_psram_free_size();
+        report->psram_largest = furi_hal_psram_largest();
+    }
+
+    report->sram_budget = furi_hal_memory_sram_budget();
+    report->dma_reserve = furi_hal_memory_dma_reserve();
+    report->reserve_ok = report->sram_free >= report->dma_reserve;
+}
+
+void furi_hal_memory_report_log(const char* context) {
+    FuriHalMemoryReport report;
+    furi_hal_memory_get_report(&report);
+
+    FURI_LOG_I(
+        TAG,
+        "%s: SRAM free=%u B (%u KB) largest=%u B (%u KB); "
+        "PSRAM free=%u B (%u KB)%s; reserve=%u KB (%s)",
+        context ? context : "memory report",
+        (unsigned)report.sram_free,
+        (unsigned)(report.sram_free / 1024),
+        (unsigned)report.sram_largest,
+        (unsigned)(report.sram_largest / 1024),
+        (unsigned)report.psram_free,
+        (unsigned)(report.psram_free / 1024),
+        report.psram_present ? "" : " [none]",
+        (unsigned)(report.dma_reserve / 1024),
+        report.reserve_ok ? "ok" : "low");
+}
+
+static size_t memory_report_append(
+    char* out,
+    size_t out_size,
+    size_t pos,
+    const char* text,
+    bool newline) {
+    if(!out || out_size == 0 || pos >= out_size - 1) return pos;
+    const size_t len = strlen(text);
+    const size_t avail = out_size - pos - 1;
+    const size_t copy = len < avail ? len : avail;
+    memcpy(out + pos, text, copy);
+    pos += copy;
+    if(newline && pos < out_size - 1) out[pos++] = '\n';
+    out[pos] = '\0';
+    return pos;
+}
+
+size_t furi_hal_memory_report_format(
+    const FuriHalMemoryReport* report,
+    char* out,
+    size_t out_size) {
+    if(!report || !out || out_size == 0) return 0;
+
+    char sram_free[32];
+    char sram_max[32];
+    char psram[32];
+
+    snprintf(
+        sram_free,
+        sizeof(sram_free),
+        "SRAM free: %u KB",
+        (unsigned)(report->sram_free / 1024));
+    snprintf(
+        sram_max,
+        sizeof(sram_max),
+        "SRAM max: %u KB",
+        (unsigned)(report->sram_largest / 1024));
+    if(report->psram_present) {
+        snprintf(
+            psram,
+            sizeof(psram),
+            "PSRAM free: %u KB",
+            (unsigned)(report->psram_free / 1024));
+    } else {
+        snprintf(psram, sizeof(psram), "PSRAM: none");
+    }
+
+    size_t pos = 0;
+    pos = memory_report_append(out, out_size, pos, sram_free, true);
+    pos = memory_report_append(out, out_size, pos, sram_max, true);
+    pos = memory_report_append(out, out_size, pos, psram, false);
+    return pos;
 }

@@ -8,16 +8,130 @@
 
 #ifdef ESP_PLATFORM
 #include <esp_heap_caps.h>
+#include "boards/board.h"
 #endif
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
+/* ---- Per-board memory policy defaults -----------------------------------
+ *
+ * The board headers declare the real values:
+ *   - Cardputer / Cardputer-ADV: no PSRAM, internal-SRAM budget only.
+ *   - T-Embed: 8 MB octal PSRAM, small internal-SRAM budget.
+ * The fallbacks below keep host builds and new boards compiling. */
+#ifndef BOARD_HAS_PSRAM
+#define BOARD_HAS_PSRAM 0
+#endif
+#ifndef BOARD_PSRAM_MODE_OCTAL
+#define BOARD_PSRAM_MODE_OCTAL 0
+#endif
+#ifndef BOARD_PSRAM_SIZE_BYTES
+#define BOARD_PSRAM_SIZE_BYTES 0U
+#endif
+#ifndef BOARD_SRAM_BUDGET_BYTES
+#ifdef ESP_PLATFORM
+#define BOARD_SRAM_BUDGET_BYTES (192U * 1024U)
+#else
+#define BOARD_SRAM_BUDGET_BYTES 0U
+#endif
+#endif
+
+/* Fixed internal-SRAM reserve kept free for DMA/interrupt-critical work.
+ * PSRAM-preferred allocations only fall back to internal RAM while this much
+ * SRAM (plus the request) remains available; critical/DMA helpers may consume
+ * it because they are the allocations the reserve exists for. */
+#ifndef FURI_HAL_MEMORY_DMA_RESERVE_BYTES
+#define FURI_HAL_MEMORY_DMA_RESERVE_BYTES (8U * 1024U)
+#endif
+
+typedef struct {
+    bool has_psram;
+    bool psram_octal;
+    size_t psram_size_bytes;
+    size_t sram_budget_bytes;
+    size_t dma_reserve_bytes;
+} FuriHalMemoryPolicy;
+
+typedef struct {
+    size_t sram_free;
+    size_t sram_largest;
+    size_t sram_total;
+    size_t psram_free;
+    size_t psram_largest;
+    size_t psram_total;
+    size_t sram_budget;
+    size_t dma_reserve;
+    bool psram_present;
+    bool reserve_ok;
+} FuriHalMemoryReport;
+
 void furi_hal_memory_init(void);
 void* furi_hal_memory_alloc(size_t size);
 size_t furi_hal_memory_get_free(void);
 size_t furi_hal_memory_max_pool_block(void);
+
+static inline void furi_hal_memory_policy_get(FuriHalMemoryPolicy* policy) {
+    if(!policy) return;
+    policy->has_psram = BOARD_HAS_PSRAM != 0;
+    policy->psram_octal = BOARD_PSRAM_MODE_OCTAL != 0;
+    policy->psram_size_bytes = BOARD_PSRAM_SIZE_BYTES;
+    policy->sram_budget_bytes = BOARD_SRAM_BUDGET_BYTES;
+    policy->dma_reserve_bytes = FURI_HAL_MEMORY_DMA_RESERVE_BYTES;
+}
+
+static inline size_t furi_hal_memory_sram_budget(void) {
+    return BOARD_SRAM_BUDGET_BYTES;
+}
+
+static inline size_t furi_hal_memory_dma_reserve(void) {
+    return FURI_HAL_MEMORY_DMA_RESERVE_BYTES;
+}
+
+/* ---- Internal SRAM accounting ------------------------------------------ */
+
+static inline size_t furi_hal_memory_sram_free(void) {
+#ifdef ESP_PLATFORM
+    return heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+#else
+    return 0;
+#endif
+}
+
+static inline size_t furi_hal_memory_sram_largest(void) {
+#ifdef ESP_PLATFORM
+    return heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+#else
+    return 0;
+#endif
+}
+
+static inline size_t furi_hal_memory_sram_total(void) {
+#ifdef ESP_PLATFORM
+    return heap_caps_get_total_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+#else
+    return 0;
+#endif
+}
+
+/* Internal SRAM left for optional allocations after preserving the DMA
+ * reserve. Returns 0 when the reserve itself is already at risk. */
+static inline size_t furi_hal_memory_sram_free_above_reserve(void) {
+    const size_t free_bytes = furi_hal_memory_sram_free();
+    const size_t reserve = furi_hal_memory_dma_reserve();
+    return free_bytes > reserve ? free_bytes - reserve : 0;
+}
+
+static inline bool furi_hal_memory_reserve_ok(void) {
+    return furi_hal_memory_sram_free() >= furi_hal_memory_dma_reserve();
+}
+
+static inline bool furi_hal_memory_sram_has_room(size_t bytes) {
+    if(bytes == 0) return false;
+    return furi_hal_memory_sram_free_above_reserve() >= bytes &&
+           furi_hal_memory_sram_largest() >= bytes;
+}
 
 /* ---- PSRAM availability gate -------------------------------------------
  *
@@ -34,6 +148,8 @@ typedef enum {
     FuriHalPsramNoPsram,
     FuriHalPsramExhausted,
     FuriHalPsramFragmented,
+    FuriHalPsramInternalReserve,
+    FuriHalPsramInternalFailed,
 } FuriHalPsramStatus;
 
 static inline size_t furi_hal_psram_total(void) {
@@ -105,25 +221,54 @@ static inline const char* furi_hal_psram_status_text(FuriHalPsramStatus status) 
         return "PSRAM exhausted";
     case FuriHalPsramFragmented:
         return "PSRAM fragmented";
+    case FuriHalPsramInternalReserve:
+        return "internal RAM reserve kept free";
+    case FuriHalPsramInternalFailed:
+        return "internal RAM fallback failed";
     default:
         return "PSRAM unavailable";
     }
 }
 
+/* Allocate from internal SRAM without eating into the fixed DMA reserve.
+ * Returns NULL when the request cannot fit above the reserve. */
 static inline void* furi_hal_memory_alloc_internal(size_t bytes) {
     if(bytes == 0) return NULL;
 #ifdef ESP_PLATFORM
-    void* p = heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if(!furi_hal_memory_sram_has_room(bytes)) return NULL;
+    return heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
 #else
-    void* p = malloc(bytes);
+    return malloc(bytes);
 #endif
-    if(!p) p = malloc(bytes);
+}
+
+/* Critical internal allocation (task TCB/stack, handover state, etc.) that is
+ * allowed to draw on the fixed reserve. */
+static inline void* furi_hal_memory_alloc_critical(size_t bytes) {
+    if(bytes == 0) return NULL;
+#ifdef ESP_PLATFORM
+    return heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+#else
+    return malloc(bytes);
+#endif
+}
+
+/* DMA-capable internal allocation; may consume the reserve. */
+static inline void* furi_hal_memory_alloc_dma(size_t bytes) {
+    if(bytes == 0) return NULL;
+#ifdef ESP_PLATFORM
+    void* p = heap_caps_malloc(bytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if(!p) p = heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     return p;
+#else
+    return malloc(bytes);
+#endif
 }
 
 /* Allocate `psram_bytes` from PSRAM when the gate is open. Otherwise use
- * `internal_bytes` (normally the smaller fallback) in internal RAM. `used_psram`
- * and `actual_bytes` tell the caller how to size/free its structure. */
+ * `internal_bytes` (normally the smaller fallback) in internal RAM without
+ * consuming the fixed DMA reserve. `used_psram` and `actual_bytes` tell the
+ * caller how to size/free its structure. */
 static inline void* furi_hal_psram_alloc_gate(
     size_t psram_bytes,
     size_t internal_bytes,
@@ -159,8 +304,16 @@ static inline void* furi_hal_psram_alloc_gate(
         if(status_out) *status_out = status;
     }
 
+    if(!furi_hal_memory_sram_has_room(internal_bytes)) {
+        if(status_out) *status_out = FuriHalPsramInternalReserve;
+        return NULL;
+    }
     void* p = furi_hal_memory_alloc_internal(internal_bytes);
-    if(p && actual_bytes) *actual_bytes = internal_bytes;
+    if(p) {
+        if(actual_bytes) *actual_bytes = internal_bytes;
+    } else if(status_out) {
+        *status_out = FuriHalPsramInternalFailed;
+    }
     return p;
 }
 
@@ -206,13 +359,20 @@ static inline void* furi_hal_psram_calloc_gate(
         if(status_out) *status_out = status;
     }
 
+    if(!furi_hal_memory_sram_has_room(internal_bytes)) {
+        if(status_out) *status_out = FuriHalPsramInternalReserve;
+        return NULL;
+    }
 #ifdef ESP_PLATFORM
     void* p = heap_caps_calloc(internal_count, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
 #else
     void* p = calloc(internal_count, size);
 #endif
-    if(!p) p = calloc(internal_count, size);
-    if(p && actual_bytes) *actual_bytes = internal_bytes;
+    if(p) {
+        if(actual_bytes) *actual_bytes = internal_bytes;
+    } else if(status_out) {
+        *status_out = FuriHalPsramInternalFailed;
+    }
     return p;
 }
 
@@ -256,6 +416,18 @@ static inline void furi_hal_psram_free(void* ptr) {
     free(ptr);
 #endif
 }
+
+/* ---- Memory report ------------------------------------------------------
+ *
+ * Boot + on-demand snapshot: free SRAM, largest SRAM block and free PSRAM.
+ * The boot snapshot is logged from furi_hal_memory_init(); the same values
+ * are available to the Power/About info screens through these functions. */
+void furi_hal_memory_get_report(FuriHalMemoryReport* report);
+void furi_hal_memory_report_log(const char* context);
+size_t furi_hal_memory_report_format(
+    const FuriHalMemoryReport* report,
+    char* out,
+    size_t out_size);
 
 #ifdef __cplusplus
 }

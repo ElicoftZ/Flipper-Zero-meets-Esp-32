@@ -44,6 +44,10 @@ void furi_hal_deinit_early(void) {
 }
 
 void furi_hal_init(void) {
+    /* Log the board memory policy and the boot heap/PSRAM snapshot before
+     * any service or radio allocates. */
+    furi_hal_memory_init();
+
     /* NVS is required by WiFi and BLE — init once at boot */
     esp_err_t nvs_err = nvs_flash_init();
     if(nvs_err == ESP_ERR_NVS_NO_FREE_PAGES || nvs_err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
