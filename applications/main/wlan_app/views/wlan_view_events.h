@@ -82,4 +82,10 @@ typedef enum {
     WlanAppCustomEventWebFsApAddress = 304,
     WlanAppCustomEventWebFsApStart = 305,
     WlanAppCustomEventWebFsInputDone = 306,
+
+    // AirPrint uses free IDs above the local WebFS/AndroidTV/AirSnitch range.
+    WlanAppCustomEventAirPrintStop = 310,
+    WlanAppCustomEventAirPrintConfig = 311,
+    WlanAppCustomEventAirPrintNameDone = 312,
+    WlanAppCustomEventAirPrintHijackScanDone = 313,
 } WlanAppCustomEvent;

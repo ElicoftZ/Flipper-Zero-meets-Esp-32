@@ -92,8 +92,8 @@ typedef struct {
     FuriThread* thread;
     ViewPort* view_port;
     
-    bool is_running;
-    bool is_stop;
+    volatile bool is_running;
+    volatile bool is_stop;
     bool wifi_menu_active;
     bool show_jamming_started;
     bool wifi_channel_select;
@@ -381,14 +381,14 @@ static void jam_ble_advertising(PluginState* state) {
     }
     while(!state->is_stop) {
         if(is_separate_mode(state)) {
-            for(uint8_t ch = 0; ch < ble_channels_count; ch++) {
+            for(uint8_t ch = 0; ch < ble_channels_count && !state->is_stop; ch++) {
                 uint8_t i = ch % state->len_modules;
                 nrf24_write_reg(&nrf24_dev[i], REG_RF_CH, ble_channels[ch]);
                 nrf24_spi_trx(&nrf24_dev[i], tx, NULL, 3, nrf24_TIMEOUT);
             }
         } else {
-            for(uint8_t ch = 0; ch < ble_channels_count; ch++) {
-                for(uint8_t i = 0; i < state->len_modules; i++) {
+            for(uint8_t ch = 0; ch < ble_channels_count && !state->is_stop; ch++) {
+                for(uint8_t i = 0; i < state->len_modules && !state->is_stop; i++) {
                     nrf24_write_reg(&nrf24_dev[i], REG_RF_CH, ble_channels[ch]);
                     nrf24_spi_trx(&nrf24_dev[i], tx, NULL, sizeof(tx), nrf24_TIMEOUT);
                 }
@@ -544,9 +544,8 @@ static void jam_zigbee(PluginState* state) {
 
 static int32_t jam_thread(void* ctx) {
     PluginState* state = ctx;
-    state->is_running = true;
-    state->is_stop = false;
-
+    /* is_running/is_stop are armed by jammer_start() before the worker is
+     * scheduled, so a Back press right after start cannot be overwritten. */
     switch(state->current_menu) {
         case MENU_BLUETOOTH: jam_bluetooth(state); break;
         case MENU_DRONE: jam_drone(state); break;
@@ -566,11 +565,21 @@ static int32_t jam_thread(void* ctx) {
             break;
     }
 
+    /* Ensure every module is really off regardless of which jam mode was
+     * active (flooding modes did not call stop_const_carrier themselves). */
+    stop_const_carrier(state->len_modules);
+
     state->is_running = false;
     if(state->current_menu == MENU_MISC) {
         state->show_jamming_started = false;
     }
     return 0;
+}
+
+static void jammer_start(PluginState* state) {
+    state->is_stop = false;
+    state->is_running = true;
+    furi_thread_start(state->thread);
 }
 
 static void render_settings_menu(Canvas* canvas, PluginState* state) {
@@ -1040,8 +1049,7 @@ int32_t nRF24_jammer_app(void* p) {
         furi_delay_ms(2000);
     view_port_draw_callback_set(state->view_port, render_callback, state);
     view_port_input_callback_set(state->view_port, input_callback, queue);
-    
-    gui_add_view_port(gui, state->view_port, GuiLayerFullscreen);
+    view_port_update(state->view_port);
     
     state->thread = furi_thread_alloc_ex("nRFJammer", 1024, jam_thread, state);
 
@@ -1198,7 +1206,7 @@ int32_t nRF24_jammer_app(void* p) {
                             } else if(state->misc_state == MISC_STATE_SET_STOP) {
                                 if(state->misc_stop > state->misc_start) {
                                     state->show_jamming_started = true;
-                                    furi_thread_start(state->thread);
+                                    jammer_start(state);
                                 } else {
                                     state->misc_state = MISC_STATE_ERROR;
                                     notification_message(state->notifications, &error_sequence);
@@ -1209,12 +1217,12 @@ int32_t nRF24_jammer_app(void* p) {
                         } else if(state->current_menu == MENU_WIFI) {
                             if(state->wifi_menu_active) {
                                 if(state->wifi_channel_select) {
-                                    furi_thread_start(state->thread);
+                                    jammer_start(state);
                                 } else {
                                     if(state->wifi_mode == WIFI_MODE_SELECT) {
                                         state->wifi_channel_select = true;
                                     } else {
-                                        furi_thread_start(state->thread);
+                                        jammer_start(state);
                                     }
                                 }
                             } else {
@@ -1229,26 +1237,31 @@ int32_t nRF24_jammer_app(void* p) {
                             }
                         } else if(state->current_menu == MENU_BLE) {
                             if(state->ble_menu_active) {
-                                furi_thread_start(state->thread);
+                                jammer_start(state);
                             } else {
                                 state->ble_menu_active = true;
                             }
                         } else {
-                            furi_thread_start(state->thread);
+                            jammer_start(state);
                         }
                     }
                     break;
 
                 case InputKeyBack:
                     if(state->is_running) {
+                        /* Back cancels the active jammer immediately: stop and
+                         * join the worker (which powers the radio down), then
+                         * return to the category icon screen. A second Back
+                         * exits the app as usual. */
                         state->is_stop = true;
                         furi_thread_join(state->thread);
-                        if(state->current_menu == MENU_MISC) {
-                            state->show_jamming_started = false;
-                        }
-                        if(state->current_menu == MENU_BLE) {
-                            state->ble_menu_active = true;
-                        }
+                        state->is_running = false;
+                        stop_const_carrier(state->len_modules);
+                        state->show_jamming_started = false;
+                        state->misc_state = MISC_STATE_IDLE;
+                        state->wifi_menu_active = false;
+                        state->wifi_channel_select = false;
+                        state->ble_menu_active = false;
                     } else if(state->current_menu == MENU_MISC) {
                         if(state->misc_state == MISC_STATE_SET_STOP) {
                             state->misc_state = MISC_STATE_SET_START;
@@ -1342,6 +1355,14 @@ int32_t nRF24_jammer_app(void* p) {
         }
     }
 
+    /* Safety net: if the app is being torn down while a jammer thread is
+     * somehow still alive, stop and join it before releasing the radio. */
+    if(state->is_running) {
+        state->is_stop = true;
+        furi_thread_join(state->thread);
+        state->is_running = false;
+    }
+    stop_const_carrier(state->len_modules);
     settings_save(state);
     
     gui_remove_view_port(gui, state->view_port);

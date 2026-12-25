@@ -100,7 +100,6 @@ COMMON_INCLUDES=(
     -I"$PROJECT_DIR/components/flipper_application"
     -I"$PROJECT_DIR/components/flipper_format"
     -I"$PROJECT_DIR/components/dialogs"
-    -I"$PROJECT_DIR/components/locale"
     -I"$PROJECT_DIR/components/u8g2"
     -I"$PROJECT_DIR/components/furi_hal"
     -I"$PROJECT_DIR/components/furi_hal/boards"
@@ -118,7 +117,15 @@ COMMON_INCLUDES=(
     -I"$PROJECT_DIR/components/lfrfid"
     -I"$PROJECT_DIR/components/ble_serial"
     -I"$PROJECT_DIR/targets"
+    -I"$PROJECT_DIR/lib"
     -I"$PROJECT_DIR/lib/subghz"
+    -I"$PROJECT_DIR/lib/infrared"
+    -I"$PROJECT_DIR/lib/infrared/encoder_decoder"
+    -I"$PROJECT_DIR/lib/infrared/signal"
+    -I"$PROJECT_DIR/lib/infrared/worker"
+    -I"$PROJECT_DIR/lib/lfrfid"
+    -I"$PROJECT_DIR/lib/lfrfid/protocols"
+    -I"$PROJECT_DIR/lib/lfrfid/tools"
 )
 
 # ESP-IDF common includes — derive from IDF_PATH (set by export.sh) when present.
@@ -334,10 +341,18 @@ build_for_target() {
     fi
 
     local ICONS_GEN_DIR="$BUILD_DIR/icons"
+    if [ -d "$ICONS_GEN_DIR" ]; then
+        rm -rf "$ICONS_GEN_DIR"
+    fi
     if [ -n "$ICON_ASSETS_DIR" ] && [ -d "$ICON_ASSETS_DIR" ]; then
-        # Detect icon filename from source includes (e.g. #include "proto_pirate_icons.h")
+        # Honor fap_icon_assets_symbol when the manifest declares one.
         local ICON_STEM="${APP_ID}_icons"
-        local DETECTED=$(grep -rh '#include ".*_icons\.h"' "$APP_DIR" 2>/dev/null | head -1 | sed 's/.*"\(.*\)\.h".*/\1/')
+        local ICON_SYMBOL
+        ICON_SYMBOL=$(grep 'fap_icon_assets_symbol=' "$APP_DIR/application.fam" 2>/dev/null | sed 's/.*fap_icon_assets_symbol="\([^"]*\)".*/\1/' | head -1)
+        [ -n "$ICON_SYMBOL" ] && ICON_STEM="${ICON_SYMBOL}_icons"
+        # Detect icon filename from source includes (quoted or angle-bracket).
+        local DETECTED
+        DETECTED=$(grep -rhoE '#include [<"][^">]*_icons\.h[>"]' "$APP_DIR" 2>/dev/null | head -1 | sed -E 's/.*[<"]([^">]+)\.h[>"].*/\1/')
         [ -n "$DETECTED" ] && ICON_STEM="$DETECTED"
 
         mkdir -p "$ICONS_GEN_DIR"
@@ -359,6 +374,8 @@ build_for_target() {
         local LIB_INFO
         LIB_INFO=$(python3 "$SCRIPT_DIR/tools/fap_lib_info.py" "$APP_DIR" 2>/dev/null || true)
         while IFS=$'\t' read -r kind val; do
+            val="${val%$'\r'}"
+            val="${val//\\//}"
             case "$kind" in
                 LIBDIR)   LIB_EXCLUDE_DIRS+=("$APP_DIR/lib/$val") ;;
                 SOURCE)   LIB_SOURCES+=("$APP_DIR/$val") ;;
@@ -390,6 +407,7 @@ build_for_target() {
             esac
             if [ "$in_block" = 1 ]; then
                 while IFS= read -r glob; do
+                    glob="${glob//\\//}"
                     case "$glob" in
                         \!*) FAM_EXCLUDE+=("${glob#!}") ;;
                         *)   FAM_INCLUDE+=("$glob") ;;
@@ -427,33 +445,34 @@ build_for_target() {
         local -a RAW_C=($(find "$APP_DIR" "${PRUNE[@]}" -name '*.c' -type f -print))
         local -a RAW_CXX=($(find "$APP_DIR" "${PRUNE[@]}" -name '*.cpp' -type f -print))
         if [ "$FAM_SOURCES" = 1 ]; then
-            case " ${FAM_INCLUDE[*]} " in
-                *" *.c "*|*" *.cpp "*) ;;
-                *) FAM_INCLUDE+=("*.c" "*.cpp") ;; # "sources=[...]" with excludes only
-            esac
+            if [ "${#FAM_INCLUDE[@]}" -eq 0 ]; then
+                FAM_INCLUDE+=("*.c" "*.cpp") # "sources=[...]" with excludes only
+            fi
             for f in "${RAW_C[@]}"; do
                 local base="${f##*/}"
+                local rel="${f#"$APP_DIR"/}"
                 local keep=0
                 for g in "${FAM_INCLUDE[@]}"; do
                     # shellcheck disable=SC2053
-                    [[ $base == $g ]] && keep=1
+                    if [[ $base == $g || $rel == $g ]]; then keep=1; fi
                 done
                 for g in "${FAM_EXCLUDE[@]}"; do
                     # shellcheck disable=SC2053
-                    [[ $base == $g ]] && keep=0
+                    if [[ $base == $g || $rel == $g ]]; then keep=0; fi
                 done
                 [ "$keep" = 1 ] && C_SOURCES+=("$f")
             done
             for f in "${RAW_CXX[@]}"; do
                 local base="${f##*/}"
+                local rel="${f#"$APP_DIR"/}"
                 local keep=0
                 for g in "${FAM_INCLUDE[@]}"; do
                     # shellcheck disable=SC2053
-                    [[ $base == $g ]] && keep=1
+                    if [[ $base == $g || $rel == $g ]]; then keep=1; fi
                 done
                 for g in "${FAM_EXCLUDE[@]}"; do
                     # shellcheck disable=SC2053
-                    [[ $base == $g ]] && keep=0
+                    if [[ $base == $g || $rel == $g ]]; then keep=0; fi
                 done
                 [ "$keep" = 1 ] && CXX_SOURCES+=("$f")
             done

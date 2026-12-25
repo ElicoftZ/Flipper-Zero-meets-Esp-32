@@ -57,6 +57,14 @@
 #define BOARD_LCD_BL_ACTIVE_LOW false   /* Backlight active-high */
 #define BOARD_LCD_COLOR_ORDER_BGR false
 
+/* GPIO38 drives the LCD backlight through a boost/load-switch stage that goes
+ * completely dark at low PWM duty (same panel family as Cardputer-ADV). Keep
+ * the LEDC rail on at 100% and dim the RGB565 pixel data in software so idle
+ * and manual brightness settings remain visibly lit instead of going black. */
+#define BOARD_LCD_BACKLIGHT_PWM_FREQ_HZ 256
+#define BOARD_LCD_BACKLIGHT_MIN 24
+#define BOARD_LCD_SW_DIM 1
+
 /* Flipper framebuffer color mapping (RGB565, ESP32-S3 SPI byte order) */
 #define BOARD_LCD_FG_COLOR      0xA0FD  /* Flipper Orange 0xFDA0 byte-swapped */
 #define BOARD_LCD_BG_COLOR      0x0000  /* Black */

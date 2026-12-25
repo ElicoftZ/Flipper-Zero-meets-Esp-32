@@ -1,6 +1,7 @@
 // WL_ACT1.C
 
 #include "wl_def.h"
+#include <esp_attr.h>
 
 /*
 =============================================================================
@@ -11,7 +12,7 @@
 */
 
 
-statobj_t       statobjlist[MAXSTATS];
+EXT_RAM_BSS_ATTR statobj_t       statobjlist[MAXSTATS];
 statobj_t       *laststatobj;
 
 
@@ -280,13 +281,14 @@ Every time a door opens or closes the areabyplayer matrix gets recalculated.
 #define DOORWIDTH       0x7800
 #define OPENTICS        300
 
-doorobj_t       doorobjlist[MAXDOORS],*lastdoorobj;
+EXT_RAM_BSS_ATTR doorobj_t       doorobjlist[MAXDOORS];
+doorobj_t       *lastdoorobj;
 short           doornum;
 
 word            doorposition[MAXDOORS];             // leading edge of door 0=closed
                                                     // 0xffff = fully open
 
-byte            areaconnect[NUMAREAS][NUMAREAS];
+EXT_RAM_BSS_ATTR byte            areaconnect[NUMAREAS][NUMAREAS];
 
 boolean         areabyplayer[NUMAREAS];
 

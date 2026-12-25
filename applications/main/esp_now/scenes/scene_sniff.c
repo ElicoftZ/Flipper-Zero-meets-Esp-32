@@ -1,5 +1,6 @@
 #include "../esp_now_app.h"
 
+#include <btshim.h>
 #include <esp_wifi.h>
 #include <esp_now.h>
 #include <esp_netif.h>
@@ -9,6 +10,7 @@
 #define TAG "EspNowSniff"
 
 static EspNowApp* g_app = NULL;
+static bool g_bt_was_on = false;
 
 static void esp_now_recv_cb(const esp_now_recv_info_t* info, const uint8_t* data, int len) {
     if(!g_app || !info || !data || len <= 0) return;
@@ -33,17 +35,44 @@ static void esp_now_sniff_start(EspNowApp* app) {
 
     ESP_LOGI(TAG, "Starting WiFi + ESP-NOW");
 
+    /* BLE shares the radio and internal RAM with WiFi: suspend it for the
+     * sniffer session and restore it when the scene exits. */
+    g_bt_was_on = false;
+    {
+        Bt* bt = furi_record_open(RECORD_BT);
+        const BtStatus st = bt_get_status(bt);
+        g_bt_was_on = st == BtStatusAdvertising || st == BtStatusConnected;
+        if(g_bt_was_on) bt_stop_stack(bt);
+        furi_record_close(RECORD_BT);
+        if(g_bt_was_on) bt_wait_radio_idle(500);
+    }
+
     esp_netif_init();
     /* The default event loop is process-global and may already exist (WiFi
      * service, wlan_app). Creating it twice is harmless; deleting it is not. */
     (void)esp_event_loop_create_default();
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-    esp_wifi_init(&cfg);
-    esp_wifi_set_mode(WIFI_MODE_STA);
-    esp_wifi_start();
-
-    esp_now_init();
+    cfg.static_rx_buf_num = 2;
+    cfg.dynamic_rx_buf_num = 4;
+    cfg.dynamic_tx_buf_num = 4;
+    cfg.ampdu_rx_enable = 0;
+    cfg.ampdu_tx_enable = 0;
+    cfg.nvs_enable = 0;
+    if(esp_wifi_init(&cfg) != ESP_OK || esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK ||
+       esp_wifi_start() != ESP_OK || esp_now_init() != ESP_OK) {
+        ESP_LOGE(TAG, "WiFi/ESP-NOW init failed");
+        esp_now_deinit();
+        esp_wifi_stop();
+        esp_wifi_deinit();
+        if(g_bt_was_on) {
+            g_bt_was_on = false;
+            Bt* bt = furi_record_open(RECORD_BT);
+            bt_start_stack_async(bt);
+            furi_record_close(RECORD_BT);
+        }
+        return;
+    }
 
     g_app = app;
     esp_now_register_recv_cb(esp_now_recv_cb);
@@ -65,6 +94,12 @@ static void esp_now_sniff_stop(EspNowApp* app) {
     esp_wifi_deinit();
     /* Do not delete the default event loop: it is shared with every other WiFi
      * user in the firmware. */
+    if(g_bt_was_on) {
+        g_bt_was_on = false;
+        Bt* bt = furi_record_open(RECORD_BT);
+        bt_start_stack_async(bt);
+        furi_record_close(RECORD_BT);
+    }
 
     app->sniffing = false;
 }

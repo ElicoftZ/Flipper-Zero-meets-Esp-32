@@ -823,6 +823,20 @@ static void momentum_settings_date_format_changed(VariableItem* item) {
     locale_set_date_format((LocaleDateFormat)momentum_date_format_values[index]);
 }
 
+static const char* const momentum_boot_screen_text[BootScreenStyleCount] = {
+    "Swirl",
+    "Flipper",
+};
+
+static void momentum_settings_boot_screen_changed(VariableItem* item) {
+    MomentumSettingsApp* app = variable_item_get_context(item);
+    uint8_t index = variable_item_get_current_value_index(item);
+    if(index >= BootScreenStyleCount) index = BootScreenRandomFlipper;
+    variable_item_set_current_value_text(item, momentum_boot_screen_text[index]);
+    app->settings.boot_screen = (BootScreenStyle)index;
+    app->dirty = true;
+}
+
 static void momentum_settings_midnight_changed(VariableItem* item) {
     MomentumSettingsApp* app = variable_item_get_context(item);
     uint8_t index = variable_item_get_current_value_index(item);
@@ -1379,6 +1393,17 @@ static void momentum_settings_show_page(
 
         item = variable_item_list_add(
             app->variable_item_list,
+            "Desktop Anim",
+            BootScreenStyleCount,
+            momentum_settings_boot_screen_changed,
+            app);
+        value_index = (uint8_t)app->settings.boot_screen;
+        if(value_index >= BootScreenStyleCount) value_index = BootScreenRandomFlipper;
+        variable_item_set_current_value_index(item, value_index);
+        variable_item_set_current_value_text(item, momentum_boot_screen_text[value_index]);
+
+        item = variable_item_list_add(
+            app->variable_item_list,
             "Anim Speed",
             COUNT_OF(momentum_anim_speed_values),
             momentum_settings_anim_speed_changed,
@@ -1622,6 +1647,7 @@ static void momentum_settings_show_page(
         value_index = app->settings.midnight_format_00 ? 1U : 0U;
         variable_item_set_current_value_index(item, value_index);
         variable_item_set_current_value_text(item, value_index ? "00:XX" : "12:XX");
+
     } else if(page == MomentumSettingsPageProtocols) {
         variable_item_list_set_header(app->variable_item_list, "Protocols");
 

@@ -47,6 +47,13 @@
 #define BOARD_LCD_BL_ACTIVE_LOW false
 #define BOARD_LCD_COLOR_ORDER_BGR false
 
+/* GPIO38 drives the LCD backlight through the ADV's boost/load-switch stage,
+ * which goes fully dark below ~85% PWM duty. Keep the rail at 100% and dim
+ * the RGB565 pixel data in software so idle and manual dimming stay visible. */
+#define BOARD_LCD_BACKLIGHT_PWM_FREQ_HZ 256
+#define BOARD_LCD_BACKLIGHT_MIN 24
+#define BOARD_LCD_SW_DIM 1
+
 #define BOARD_LCD_FG_COLOR      0xA0FD
 #define BOARD_LCD_BG_COLOR      0x0000
 

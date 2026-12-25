@@ -18,6 +18,7 @@
 #include <esp_timer.h>
 #include <esp_attr.h>
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <furi_hal_rtc.h>
 #include <btshim.h>
 #include <dolphin/dolphin.h>
@@ -27,6 +28,8 @@
 #define DNS_TASK_STACK 4096
 #define EP_MIN_FREE_INTERNAL (56 * 1024)
 #define EP_MIN_LARGEST_INTERNAL (28 * 1024)
+#define EP_PSRAM_MIN_FREE_INTERNAL (24 * 1024)
+#define EP_PSRAM_MIN_LARGEST_INTERNAL (12 * 1024)
 #define EP_AP_IP_STR "192.168.4.1"
 #define EP_AP_IPV4   0xC0A80401U
 
@@ -994,7 +997,7 @@ typedef struct {
 } KarmaEntry;
 
 static portMUX_TYPE s_karma_mux = portMUX_INITIALIZER_UNLOCKED;
-static KarmaEntry s_karma_tbl[KARMA_MAX_SSIDS];
+static EXT_RAM_BSS_ATTR KarmaEntry s_karma_tbl[KARMA_MAX_SSIDS];
 static volatile uint16_t s_karma_count = 0;
 static volatile bool s_karma_enabled = false;
 static volatile bool s_karma_run = false;
@@ -1568,7 +1571,9 @@ bool wlan_hal_evil_portal_start(const WlanHalEvilPortalConfig* cfg) {
     }
 
     Bt* bt = furi_record_open(RECORD_BT);
-    s_bt_was_on = bt_is_enabled(bt);
+    const BtStatus bt_status = bt_get_status(bt);
+    s_bt_was_on =
+        bt_status == BtStatusAdvertising || bt_status == BtStatusConnected;
     if(s_bt_was_on) {
         ESP_LOGI(TAG, "start: stopping BLE stack to free RAM");
         bt_stop_stack(bt);
@@ -1585,12 +1590,18 @@ bool wlan_hal_evil_portal_start(const WlanHalEvilPortalConfig* cfg) {
 
     size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if(free_internal < EP_MIN_FREE_INTERNAL || largest_internal < EP_MIN_LARGEST_INTERNAL) {
+    const size_t min_free =
+        furi_hal_internal_budget(EP_MIN_FREE_INTERNAL, EP_PSRAM_MIN_FREE_INTERNAL);
+    const size_t min_largest =
+        furi_hal_internal_budget(EP_MIN_LARGEST_INTERNAL, EP_PSRAM_MIN_LARGEST_INTERNAL);
+    if(free_internal < min_free || largest_internal < min_largest) {
         ESP_LOGW(
             TAG,
-            "start refused: %u B free, %u B largest",
+            "start refused: %u B free, %u B largest (need %u / %u)",
             (unsigned)free_internal,
-            (unsigned)largest_internal);
+            (unsigned)largest_internal,
+            (unsigned)min_free,
+            (unsigned)min_largest);
         s_last_error = "low heap";
         if(s_bt_was_on) {
             Bt* bt2 = furi_record_open(RECORD_BT);
@@ -1684,11 +1695,14 @@ void wlan_hal_evil_portal_stop(void) {
     }
     wlan_hal_run_in_worker(evil_portal_stop_worker, NULL);
 
-    /* Do NOT restore Bluetooth here. Leaving the portal must return ALL SRAM
-     * immediately and reserve nothing for BT — the WiFi app fully released the
-     * BLE controller (mem_release) at entry, so bringing it back would both go
-     * against that and fail. Bluetooth returns only after a reboot. */
-    s_bt_was_on = false;
+    /* The worker stopped and deinitialised WiFi, so hand the radio back to
+     * Bluetooth if it was advertising/connected before the portal started. */
+    if(s_bt_was_on) {
+        s_bt_was_on = false;
+        Bt* bt = furi_record_open(RECORD_BT);
+        bt_start_stack_async(bt);
+        furi_record_close(RECORD_BT);
+    }
 }
 
 bool wlan_hal_evil_portal_is_running(void) {

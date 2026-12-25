@@ -7,24 +7,27 @@
 
 #include "desktop_settings_view_cc_preview.h"
 
-#define CC_PREVIEW_COLS 4
+#define CC_PREVIEW_COLS 3
 #define CC_PREVIEW_ROWS 2
 #define CC_PREVIEW_TILE_W 25
 #define CC_PREVIEW_TILE_H 18
 #define CC_PREVIEW_STEP_X 28
 #define CC_PREVIEW_STEP_Y 20
-#define CC_PREVIEW_X 9
+#define CC_PREVIEW_X 23
 #define CC_PREVIEW_Y 13
 
 typedef struct {
     uint8_t layout[DESKTOP_CONTROL_CENTER_TILE_COUNT];
     uint8_t selected;
+    bool apply_armed;
 } DesktopSettingsViewCcPreviewModel;
 
 struct DesktopSettingsViewCcPreview {
     View* view;
     DesktopSettingsViewCcPreviewChangeCallback callback;
+    DesktopSettingsViewCcPreviewApplyCallback apply_callback;
     void* context;
+    void* apply_context;
 };
 
 static const Icon* cc_preview_icon(uint8_t id) {
@@ -35,15 +38,12 @@ static const Icon* cc_preview_icon(uint8_t id) {
         return &I_CC_UsbStorage_16x16;
     case DesktopControlCenterBluetooth:
         return &I_CC_Bluetooth_16x16;
-    case DesktopControlCenterMeshClients:
-        return &I_CC_Mesh_16x16;
     case DesktopControlCenterBigFap:
         return &I_CC_Momentum_16x16;
     case DesktopControlCenterDarkMode:
         return &I_CC_DarkMode_16x16;
     case DesktopControlCenterLock:
         return &I_CC_Lock_16x16;
-    case DesktopControlCenterWebFs:
     case DesktopControlCenterWifi:
         return &I_CC_Wifi_16x16;
     default:
@@ -108,7 +108,13 @@ static void desktop_settings_view_cc_preview_draw(Canvas* canvas, void* model) {
         }
     }
 
-    canvas_draw_str_aligned(canvas, 64, 62, AlignCenter, AlignBottom, "OK: switch  BACK: edit");
+    canvas_draw_str_aligned(
+        canvas,
+        64,
+        62,
+        AlignCenter,
+        AlignBottom,
+        m->apply_armed ? "Press OK again to apply" : "OK x2: apply  BACK: edit");
 }
 
 static bool desktop_settings_view_cc_preview_input(InputEvent* event, void* context) {
@@ -117,8 +123,7 @@ static bool desktop_settings_view_cc_preview_input(InputEvent* event, void* cont
 
     DesktopSettingsViewCcPreview* instance = context;
     bool consumed = false;
-    uint8_t updated[DESKTOP_CONTROL_CENTER_TILE_COUNT];
-    bool layout_changed = false;
+    bool apply_now = false;
 
     with_view_model(
         instance->view,
@@ -134,10 +139,12 @@ static bool desktop_settings_view_cc_preview_input(InputEvent* event, void* cont
                 if(event->key == InputKeyLeft) {
                     col = (uint8_t)((col + CC_PREVIEW_COLS - 1) % CC_PREVIEW_COLS);
                     model->selected = (uint8_t)(row * CC_PREVIEW_COLS + col);
+                    model->apply_armed = false;
                     consumed = true;
                 } else if(event->key == InputKeyRight) {
                     col = (uint8_t)((col + 1U) % CC_PREVIEW_COLS);
                     model->selected = (uint8_t)(row * CC_PREVIEW_COLS + col);
+                    model->apply_armed = false;
                     consumed = true;
                 } else if(event->key == InputKeyUp || event->key == InputKeyDown) {
                     if(row == 0) {
@@ -146,35 +153,25 @@ static bool desktop_settings_view_cc_preview_input(InputEvent* event, void* cont
                         row = 0;
                     }
                     model->selected = (uint8_t)(row * CC_PREVIEW_COLS + col);
+                    model->apply_armed = false;
                     consumed = true;
                 }
             }
 
             if(event->type == InputTypeShort && event->key == InputKeyOk) {
-                const uint8_t tile = model->selected < DESKTOP_CONTROL_CENTER_TILE_COUNT ?
-                                         model->selected :
-                                         0;
-                const uint8_t old = model->layout[tile];
-                const uint8_t chosen =
-                    (uint8_t)((old + 1U) % DesktopControlCenterChoiceCount);
-                if(chosen != old && chosen != 0) {
-                    for(uint8_t i = 0; i < DESKTOP_CONTROL_CENTER_TILE_COUNT; i++) {
-                        if(i != tile && model->layout[i] == chosen) {
-                            model->layout[i] = old;
-                            break;
-                        }
-                    }
+                if(!model->apply_armed) {
+                    model->apply_armed = true;
+                } else {
+                    model->apply_armed = false;
+                    apply_now = true;
                 }
-                model->layout[tile] = chosen;
-                memcpy(updated, model->layout, sizeof(updated));
-                layout_changed = true;
                 consumed = true;
             }
         },
-        consumed || layout_changed);
+        consumed);
 
-    if(layout_changed && instance->callback) {
-        instance->callback(instance->context, updated);
+    if(apply_now && instance->apply_callback) {
+        instance->apply_callback(instance->apply_context);
     }
 
     return consumed;
@@ -193,6 +190,7 @@ void desktop_settings_view_cc_preview_set_layout(
         {
             memcpy(model->layout, layout, sizeof(model->layout));
             model->selected = selected < DESKTOP_CONTROL_CENTER_TILE_COUNT ? selected : 0;
+            model->apply_armed = false;
         },
         true);
 }
@@ -204,6 +202,15 @@ void desktop_settings_view_cc_preview_set_change_callback(
     furi_assert(instance);
     instance->callback = callback;
     instance->context = context;
+}
+
+void desktop_settings_view_cc_preview_set_apply_callback(
+    DesktopSettingsViewCcPreview* instance,
+    DesktopSettingsViewCcPreviewApplyCallback callback,
+    void* context) {
+    furi_assert(instance);
+    instance->apply_callback = callback;
+    instance->apply_context = context;
 }
 
 DesktopSettingsViewCcPreview* desktop_settings_view_cc_preview_alloc(void) {

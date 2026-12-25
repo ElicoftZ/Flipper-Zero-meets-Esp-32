@@ -12,6 +12,8 @@
 #include <dolphin/dolphin.h>
 #include <esp_bt.h>
 #include <esp_heap_caps.h>
+#include <esp_attr.h>
+#include <sdkconfig.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <stdio.h>
@@ -64,7 +66,11 @@
  * Bluedroid globals behind) and made the detector refuse to start after
  * running BLE Spam -- silently. Failures are now shown on screen with the
  * actual numbers, so this can be re-tuned from hardware reports. */
+#if defined(CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL)
+#define DETECTOR_MIN_HEAP (32 * 1024)
+#else
 #define DETECTOR_MIN_HEAP (48 * 1024)
+#endif
 #define DETECTOR_TIMEOUT_MS 2000
 
 typedef struct {
@@ -300,7 +306,7 @@ static bool radio_release(DetectorApp* app) {
     portENTER_CRITICAL(&detector_lock);
     accepting = false;
     portEXIT_CRITICAL(&detector_lock);
-    if(ble_gap_disc_active()) ble_gap_disc_cancel();
+    if(furi_ble_stack_is_up() && ble_gap_disc_active()) ble_gap_disc_cancel();
     /* Canonical teardown: stop the NimBLE host + controller and wait until the
      * radio is actually idle. The old direct furi_ble_stack_stop() could return
      * with the controller still alive, leaving btshim status Off for the next
@@ -330,9 +336,10 @@ static bool radio_start(DetectorApp* app) {
     bt_wait_radio_idle(500);
     if(esp_bt_controller_get_status() != ESP_BT_CONTROLLER_STATUS_IDLE ||
        furi_ble_stack_is_up()) {
-        /* It is not ours to tear down or replace. */
+        /* It is not ours to tear down or replace. Keep borrowed set: we
+         * already stopped the service stack above, so the exit path must
+         * restore it instead of leaving Bluetooth down for the rest of boot. */
         radio_fail(app, "BLE radio busy.\nExit other BLE apps\nand retry.");
-        app->borrowed = false;
         return false;
     }
     size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
@@ -347,12 +354,15 @@ static bool radio_start(DetectorApp* app) {
             (unsigned)(largest_internal / 1024),
             (unsigned)(DETECTOR_MIN_HEAP / 1024),
             (unsigned)(BT_MIN_LARGEST_INTERNAL / 1024));
+        radio_release(app);
         return false;
     }
     /* Bring up controller + NimBLE host (replaces the old controller init /
      * bluedroid init chain). The detector registers no GATT services. */
     if(!furi_ble_stack_start(&detector_stack_hooks, NULL)) {
         radio_fail(app, "BLE stack\nstart failed.");
+        /* A failed start can leave the controller inited without a host. */
+        radio_release(app);
         return false;
     }
     app->ready = true;
@@ -373,6 +383,10 @@ static void show_start_error(DetectorApp* app) {
 }
 
 static bool scan_start(DetectorApp* app) {
+    if(!app->ready || !furi_ble_stack_is_up()) {
+        app->scanning = false;
+        return false;
+    }
     portENTER_CRITICAL(&detector_lock);
     accepting = true;
     portEXIT_CRITICAL(&detector_lock);
@@ -440,6 +454,10 @@ static bool scan_stop(DetectorApp* app) {
     portENTER_CRITICAL(&detector_lock);
     accepting = false;
     portEXIT_CRITICAL(&detector_lock);
+    if(!app->ready || !furi_ble_stack_is_up()) {
+        app->scanning = false;
+        return true;
+    }
     /* cancel() fully aborts scanning on success and guarantees a new discovery
      * can start immediately. EALREADY means there was nothing to cancel. Both
      * leave no discovery running. A harder rc (EDISABLED, another HCI error)
@@ -471,7 +489,7 @@ static bool detector_device_kind(const DetectorDevice* d, DetectorKind filter, D
 
 /* Sorted view order, rebuilt by update_model on the GUI thread only. The table
  * itself stays in append order; this holds indices into it, nearest first. */
-static unsigned view_order[DETECTOR_MAX_DEVICES];
+static EXT_RAM_BSS_ATTR unsigned view_order[DETECTOR_MAX_DEVICES];
 
 static void update_model(DetectorApp* app) {
     DetectorModel snapshot = {
@@ -663,7 +681,14 @@ static bool custom(void* context, uint32_t event) {
 static void tick(void* context) {
     DetectorApp* app = context;
     if(!app->in_results) return;
-    if(app->scanning && !ble_gap_disc_active()) {
+    if(app->scanning && (!app->ready || !furi_ble_stack_is_up())) {
+        portENTER_CRITICAL(&detector_lock);
+        accepting = false;
+        portEXIT_CRITICAL(&detector_lock);
+        app->scanning = false;
+        app->error = true;
+        app->last_rc = BLE_HS_EDISABLED;
+    } else if(app->scanning && !ble_gap_disc_active()) {
         /* Discovery ended on its own (duration or preemption); start it again. */
         if(!scan_start(app)) app->error = true;
     } else if(

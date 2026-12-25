@@ -358,6 +358,16 @@ bool nrf24_app_scene_jam_on_event(void* context, SceneManagerEvent event) {
             scene_manager_next_scene(app->scene_manager, Nrf24AppSceneJamConfig);
         }
         return true;
+    case Nrf24JamEventCancel:
+        /* Back: cancel immediately, clear the running indicator and return to
+         * the previous scene. on_exit joins the worker, which powers the radio
+         * down via jam_teardown() before the scene releases it. */
+        app->jam.resume_running = false;
+        g_ctx->desired_running = false;
+        with_view_model(
+            app->jam_view, Nrf24JamModel * model, { model->running = false; }, true);
+        scene_manager_previous_scene(app->scene_manager);
+        return true;
     default:
         return false;
     }

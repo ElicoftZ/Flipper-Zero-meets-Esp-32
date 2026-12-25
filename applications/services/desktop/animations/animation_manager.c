@@ -10,6 +10,9 @@
 #include "views/bubble_animation_view.h"
 #include "views/one_shot_animation_view.h"
 #include "animation_storage.h"
+#include <strings.h>
+#include <string.h>
+
 #include "animation_manager.h"
 #include <momentum/momentum.h>
 
@@ -24,6 +27,20 @@
 #define SD_OK_ANIMATION_NAME    "L0_SdOk_128x51"
 #define URL_ANIMATION_NAME      "L0_Url_128x51"
 #define NEW_MAIL_ANIMATION_NAME "L0_NewMail_128x51"
+#define SWIRL_ANIMATION_NAME    "Swirl_128x64"
+
+static bool animation_manager_is_swirl_name(const char* name) {
+    return name &&
+           (strcasecmp(name, SWIRL_ANIMATION_NAME) == 0 || strcasecmp(name, "swirl") == 0);
+}
+
+/* Embedded fallback when the selected Flipper/OG Dolphin desktop animation
+ * cannot be loaded (no SD card, missing manifest, or unreadable frames). */
+static StorageAnimation* animation_manager_swirl_fallback(void) {
+    StorageAnimation* swirl = animation_storage_find_animation(SWIRL_ANIMATION_NAME);
+    if(swirl) return swirl;
+    return animation_storage_find_animation(HARDCODED_ANIMATION_NAME);
+}
 
 /* OFW animation metadata keeps one scene selected for several minutes. That is
  * useful on the original always-on display, but looks stuck on this port. Keep
@@ -80,8 +97,7 @@ static void animation_manager_arm_idle_timer(
     AnimationManager* animation_manager,
     const BubbleAnimation* animation,
     uint32_t remaining_ticks) {
-    furi_assert(animation_manager);
-    furi_assert(animation);
+    if(!animation_manager || !animation || !animation_manager->idle_animation_timer) return;
 
     furi_timer_stop(animation_manager->idle_animation_timer);
 
@@ -104,53 +120,57 @@ static void animation_manager_arm_idle_timer(
 }
 
 void animation_manager_set_context(AnimationManager* animation_manager, void* context) {
-    furi_assert(animation_manager);
+    if(!animation_manager) return;
     animation_manager->context = context;
 }
 
 void animation_manager_set_new_idle_callback(
     AnimationManager* animation_manager,
     AnimationManagerSetNewIdleAnimationCallback callback) {
-    furi_assert(animation_manager);
+    if(!animation_manager) return;
     animation_manager->new_idle_callback = callback;
 }
 
 void animation_manager_set_check_callback(
     AnimationManager* animation_manager,
     AnimationManagerCheckBlockingCallback callback) {
-    furi_assert(animation_manager);
+    if(!animation_manager) return;
     animation_manager->check_blocking_callback = callback;
 }
 
 void animation_manager_set_interact_callback(
     AnimationManager* animation_manager,
     AnimationManagerInteractCallback callback) {
-    furi_assert(animation_manager);
+    if(!animation_manager) return;
     animation_manager->interact_callback = callback;
 }
 
 void animation_manager_set_dummy_mode_state(AnimationManager* animation_manager, bool enabled) {
-    furi_assert(animation_manager);
+    if(!animation_manager) return;
     // Prevent change of animations if mode is the same
     if(animation_manager->dummy_mode != enabled) {
         animation_manager->dummy_mode = enabled;
-        animation_manager_start_new_idle(animation_manager);
+        // Never replace the frozen animation while an app is in the foreground.
+        if(animation_manager->state == AnimationManagerStateIdle) {
+            animation_manager_start_new_idle(animation_manager);
+        }
     }
 }
 
 static void animation_manager_storage_callback(const void* message, void* context) {
     const StorageEvent* storage_event = message;
+    if(!storage_event || !context) return;
 
     switch(storage_event->type) {
     case StorageEventTypeCardMount:
     case StorageEventTypeCardUnmount:
-    case StorageEventTypeCardMountError:
-        furi_assert(context);
+    case StorageEventTypeCardMountError: {
         AnimationManager* animation_manager = context;
         if(animation_manager->check_blocking_callback) {
             animation_manager->check_blocking_callback(animation_manager->context);
         }
         break;
+    }
 
     default:
         break;
@@ -159,22 +179,23 @@ static void animation_manager_storage_callback(const void* message, void* contex
 
 static void animation_manager_dolphin_callback(const void* message, void* context) {
     const DolphinPubsubEvent* dolphin_event = message;
+    if(!dolphin_event || !context) return;
 
     switch(*dolphin_event) {
-    case DolphinPubsubEventUpdate:
-        furi_assert(context);
+    case DolphinPubsubEventUpdate: {
         AnimationManager* animation_manager = context;
         if(animation_manager->check_blocking_callback) {
             animation_manager->check_blocking_callback(animation_manager->context);
         }
         break;
+    }
     default:
         break;
     }
 }
 
 static void animation_manager_timer_callback(void* context) {
-    furi_assert(context);
+    if(!context) return;
     AnimationManager* animation_manager = context;
     if(animation_manager->new_idle_callback) {
         animation_manager->new_idle_callback(animation_manager->context);
@@ -182,7 +203,7 @@ static void animation_manager_timer_callback(void* context) {
 }
 
 static void animation_manager_interact_callback(void* context) {
-    furi_assert(context);
+    if(!context) return;
     AnimationManager* animation_manager = context;
     if(animation_manager->interact_callback) {
         animation_manager->interact_callback(animation_manager->context);
@@ -191,19 +212,33 @@ static void animation_manager_interact_callback(void* context) {
 
 /* reaction to animation_manager->check_blocking_callback() */
 void animation_manager_check_blocking_process(AnimationManager* animation_manager) {
-    furi_assert(animation_manager);
+    if(!animation_manager) return;
 
     if(animation_manager->state == AnimationManagerStateIdle) {
         bool blocked = animation_manager_check_blocking(animation_manager);
 
         if(!blocked) {
+            if(!animation_manager->current_animation) {
+                animation_manager_start_new_idle(animation_manager);
+                return;
+            }
+
             Dolphin* dolphin = furi_record_open(RECORD_DOLPHIN);
             DolphinStats stats = dolphin_stats(dolphin);
             furi_record_close(RECORD_DOLPHIN);
 
             const StorageAnimationManifestInfo* manifest_info =
                 animation_storage_get_meta(animation_manager->current_animation);
-            bool valid = animation_manager_is_valid_idle_animation(manifest_info, &stats);
+            bool valid = manifest_info && manifest_info->name &&
+                         animation_manager_is_valid_idle_animation(manifest_info, &stats);
+            if(manifest_info && manifest_info->name) {
+                /* The Desktop Anim setting is authoritative: Swirl is the
+                 * optional swirl graphic, Flipper keeps the original Dolphin
+                 * animations regardless of the selected asset pack. */
+                if(animation_manager_is_swirl_name(manifest_info->name)) {
+                    valid = momentum_settings.boot_screen == BootScreenSwirl;
+                }
+            }
 
             if(!valid) {
                 animation_manager_start_new_idle(animation_manager);
@@ -214,7 +249,7 @@ void animation_manager_check_blocking_process(AnimationManager* animation_manage
 
 /* reaction to animation_manager->new_idle_callback() */
 void animation_manager_new_idle_process(AnimationManager* animation_manager) {
-    furi_assert(animation_manager);
+    if(!animation_manager) return;
 
     if(animation_manager->state == AnimationManagerStateIdle) {
         animation_manager_start_new_idle(animation_manager);
@@ -223,10 +258,18 @@ void animation_manager_new_idle_process(AnimationManager* animation_manager) {
 
 /* reaction to animation_manager->interact_callback() */
 bool animation_manager_interact_process(AnimationManager* animation_manager) {
-    furi_assert(animation_manager);
+    if(!animation_manager) return true;
     bool consumed = true;
 
-    if(animation_manager->levelup_pending) {
+    /* The desktop animation is frozen while an application owns the screen.
+     * A delayed timer/one-shot/input callback must never revive it in the
+     * background, otherwise the next app exit sees an already-idle manager. */
+    if((animation_manager->state != AnimationManagerStateIdle) &&
+       (animation_manager->state != AnimationManagerStateBlocked)) {
+        return consumed;
+    }
+
+    if(animation_manager->levelup_pending && !animation_manager->one_shot_view) {
         animation_manager->levelup_pending = false;
         bubble_animation_view_set_interact_pending(animation_manager->animation_view, false);
         animation_manager->levelup_active = true;
@@ -236,8 +279,14 @@ bool animation_manager_interact_process(AnimationManager* animation_manager) {
         furi_record_close(RECORD_DOLPHIN);
     } else if(animation_manager->levelup_active) {
         animation_manager->levelup_active = false;
-        animation_manager_start_new_idle(animation_manager);
-        animation_manager_switch_to_animation_view(animation_manager);
+        if(animation_manager->one_shot_view) {
+            animation_manager_start_new_idle(animation_manager);
+            animation_manager_switch_to_animation_view(animation_manager);
+        } else {
+            /* Recover from a lost one-shot view instead of leaving the
+             * desktop stuck in the level-up state. */
+            animation_manager_start_new_idle(animation_manager);
+        }
     } else if(animation_manager->state == AnimationManagerStateBlocked) {
         bool blocked = animation_manager_check_blocking(animation_manager);
 
@@ -252,18 +301,22 @@ bool animation_manager_interact_process(AnimationManager* animation_manager) {
 }
 
 static void animation_manager_start_new_idle(AnimationManager* animation_manager) {
-    furi_assert(animation_manager);
+    if(!animation_manager) return;
 
     StorageAnimation* new_animation = animation_manager_select_idle_animation(animation_manager);
-    animation_manager_replace_current_animation(animation_manager, new_animation);
-    const BubbleAnimation* bubble_animation =
-        animation_storage_get_bubble_animation(animation_manager->current_animation);
-    animation_manager->state = AnimationManagerStateIdle;
-    animation_manager_arm_idle_timer(animation_manager, bubble_animation, 0);
+    if(new_animation) {
+        animation_manager_replace_current_animation(animation_manager, new_animation);
+    }
+    if(animation_manager->current_animation) {
+        const BubbleAnimation* bubble_animation =
+            animation_storage_get_bubble_animation(animation_manager->current_animation);
+        animation_manager->state = AnimationManagerStateIdle;
+        animation_manager_arm_idle_timer(animation_manager, bubble_animation, 0);
+    }
 }
 
 static bool animation_manager_check_blocking(AnimationManager* animation_manager) {
-    furi_assert(animation_manager);
+    if(!animation_manager) return false;
 
     StorageAnimation* blocking_animation = NULL;
     Storage* storage = furi_record_open(RECORD_STORAGE);
@@ -272,7 +325,6 @@ static bool animation_manager_check_blocking(AnimationManager* animation_manager
     if(sd_status == FSE_INTERNAL) {
         if(!animation_manager->blocking_shown_sd_bad) {
             blocking_animation = animation_storage_find_animation(BAD_SD_ANIMATION_NAME);
-            furi_assert(blocking_animation);
             animation_manager->blocking_shown_sd_bad = true;
         }
     } else if(sd_status == FSE_NOT_READY) {
@@ -282,18 +334,15 @@ static bool animation_manager_check_blocking(AnimationManager* animation_manager
     } else if(sd_status == FSE_OK) {
         if(!animation_manager->blocking_shown_sd_ok) {
             blocking_animation = animation_storage_find_animation(SD_OK_ANIMATION_NAME);
-            furi_assert(blocking_animation);
             animation_manager->blocking_shown_sd_ok = true;
         } else if(!animation_manager->blocking_shown_no_db) {
             if(!storage_file_exists(storage, EXT_PATH("Manifest"))) {
                 blocking_animation = animation_storage_find_animation(NO_DB_ANIMATION_NAME);
-                furi_assert(blocking_animation);
                 animation_manager->blocking_shown_no_db = true;
                 animation_manager->blocking_shown_url = true;
             }
         } else if(animation_manager->blocking_shown_url) {
             blocking_animation = animation_storage_find_animation(URL_ANIMATION_NAME);
-            furi_assert(blocking_animation);
             animation_manager->blocking_shown_url = false;
         }
     }
@@ -303,7 +352,10 @@ static bool animation_manager_check_blocking(AnimationManager* animation_manager
     furi_record_close(RECORD_DOLPHIN);
     if(!blocking_animation && stats.level_up_is_pending) {
         blocking_animation = animation_storage_find_animation(NEW_MAIL_ANIMATION_NAME);
-        furi_check(blocking_animation);
+        if(!blocking_animation) {
+            furi_record_close(RECORD_STORAGE);
+            return false;
+        }
         animation_manager->levelup_pending = true;
         /* Tell the view a long OK now means "claim this", since Right is not
          * reachable on this board. */
@@ -325,30 +377,56 @@ static bool animation_manager_check_blocking(AnimationManager* animation_manager
 static void animation_manager_replace_current_animation(
     AnimationManager* animation_manager,
     StorageAnimation* storage_animation) {
-    furi_assert(storage_animation);
+    if(!animation_manager || !storage_animation) return;
     StorageAnimation* previous_animation = animation_manager->current_animation;
 
     const BubbleAnimation* animation = animation_storage_get_bubble_animation(storage_animation);
+    if(!animation) {
+        FURI_LOG_W(TAG, "Animation data unavailable, keeping current animation");
+        return;
+    }
     bubble_animation_view_set_animation(animation_manager->animation_view, animation);
-    const char* new_name = animation_storage_get_meta(storage_animation)->name;
+    const StorageAnimationManifestInfo* meta = animation_storage_get_meta(storage_animation);
+    const char* new_name = (meta && meta->name) ? meta->name : "unknown";
     FURI_LOG_I(TAG, "Select \'%s\' animation", new_name);
     animation_manager->current_animation = storage_animation;
 
-    if(previous_animation) {
+    if(previous_animation && previous_animation != storage_animation) {
         animation_storage_free_storage_animation(&previous_animation);
     }
 }
 
 AnimationManager* animation_manager_alloc(void) {
     AnimationManager* animation_manager = malloc(sizeof(AnimationManager));
+    if(!animation_manager) return NULL;
+    /* The bitfields (including levelup_active and the blocking flags) and the
+     * state/revision fields must not inherit stale heap contents. */
+    memset(animation_manager, 0, sizeof(AnimationManager));
+    animation_manager->state = AnimationManagerStateIdle;
     animation_manager->animation_view = bubble_animation_view_alloc();
     animation_manager->view_stack = view_stack_alloc();
-    View* animation_view = bubble_animation_get_view(animation_manager->animation_view);
-    view_stack_add_view(animation_manager->view_stack, animation_view);
     animation_manager->freezed_animation_name = furi_string_alloc();
-
     animation_manager->idle_animation_timer =
         furi_timer_alloc(animation_manager_timer_callback, FuriTimerTypeOnce, animation_manager);
+    if(!animation_manager->animation_view || !animation_manager->view_stack ||
+       !animation_manager->freezed_animation_name || !animation_manager->idle_animation_timer) {
+        if(animation_manager->idle_animation_timer) {
+            furi_timer_free(animation_manager->idle_animation_timer);
+        }
+        if(animation_manager->freezed_animation_name) {
+            furi_string_free(animation_manager->freezed_animation_name);
+        }
+        if(animation_manager->animation_view) {
+            bubble_animation_view_free(animation_manager->animation_view);
+        }
+        if(animation_manager->view_stack) {
+            view_stack_free(animation_manager->view_stack);
+        }
+        free(animation_manager);
+        return NULL;
+    }
+    View* animation_view = bubble_animation_get_view(animation_manager->animation_view);
+    view_stack_add_view(animation_manager->view_stack, animation_view);
     bubble_animation_view_set_interact_callback(
         animation_manager->animation_view, animation_manager_interact_callback, animation_manager);
 
@@ -371,7 +449,7 @@ AnimationManager* animation_manager_alloc(void) {
 }
 
 void animation_manager_free(AnimationManager* animation_manager) {
-    furi_assert(animation_manager);
+    if(!animation_manager) return;
 
     if(animation_manager->current_animation) {
         animation_storage_free_storage_animation(&animation_manager->current_animation);
@@ -397,7 +475,7 @@ void animation_manager_free(AnimationManager* animation_manager) {
 }
 
 View* animation_manager_get_animation_view(AnimationManager* animation_manager) {
-    furi_assert(animation_manager);
+    if(!animation_manager || !animation_manager->view_stack) return NULL;
 
     return view_stack_get_view(animation_manager->view_stack);
 }
@@ -406,8 +484,7 @@ static bool animation_manager_is_valid_idle_animation_relaxed(
     const StorageAnimationManifestInfo* info,
     const DolphinStats* stats,
     bool ignore_level) {
-    furi_assert(info);
-    furi_assert(info->name);
+    if(!info || !info->name) return false;
 
     bool result = true;
 
@@ -450,6 +527,11 @@ static StorageAnimation*
         return animation_storage_find_animation(HARDCODED_ANIMATION_NAME);
     }
 
+    if(momentum_settings.boot_screen == BootScreenSwirl) {
+        StorageAnimation* swirl = animation_storage_find_animation(SWIRL_ANIMATION_NAME);
+        if(swirl) return swirl;
+    }
+
     const char* avoid_animation = NULL;
     if(animation_manager->current_animation) {
         avoid_animation = animation_storage_get_meta(animation_manager->current_animation)->name;
@@ -469,6 +551,10 @@ static StorageAnimation*
         const StorageAnimationManifestInfo* manifest_info =
             animation_storage_get_meta(storage_animation);
         bool valid = animation_manager_is_valid_idle_animation(manifest_info, &stats);
+        if(animation_manager_is_swirl_name(manifest_info->name) &&
+           momentum_settings.boot_screen != BootScreenSwirl) {
+            valid = false;
+        }
         if(!strcmp(manifest_info->name, HARDCODED_ANIMATION_NAME)) {
             /* The compiled fallback is selected only after normal selection fails. */
             valid = false;
@@ -505,6 +591,10 @@ static StorageAnimation*
                 animation_storage_get_meta(storage_animation);
             bool valid =
                 animation_manager_is_valid_idle_animation_relaxed(manifest_info, &stats, true);
+            if(animation_manager_is_swirl_name(manifest_info->name) &&
+               momentum_settings.boot_screen != BootScreenSwirl) {
+                valid = false;
+            }
             if(!strcmp(manifest_info->name, HARDCODED_ANIMATION_NAME)) valid = false;
 
             if(valid) {
@@ -573,31 +663,53 @@ static StorageAnimation*
     /* cache animation, if failed - choose reliable animation */
     if(!selected) {
         FURI_LOG_E(TAG, "No selectable animation, using compiled fallback");
-        selected = animation_storage_find_animation(HARDCODED_ANIMATION_NAME);
+        selected = animation_manager_swirl_fallback();
+        if(!selected) selected = animation_storage_find_animation(HARDCODED_ANIMATION_NAME);
     } else if(!animation_storage_get_bubble_animation(selected)) {
-        const char* name = animation_storage_get_meta(selected)->name;
+        const StorageAnimationManifestInfo* meta = animation_storage_get_meta(selected);
+        const char* name = (meta && meta->name) ? meta->name : "unknown";
         FURI_LOG_E(TAG, "Can't upload animation described in manifest: \'%s\'", name);
         animation_storage_free_storage_animation(&selected);
-        selected = animation_storage_find_animation(HARDCODED_ANIMATION_NAME);
+        selected = animation_manager_swirl_fallback();
+        if(!selected) selected = animation_storage_find_animation(HARDCODED_ANIMATION_NAME);
     }
 
-    furi_assert(selected);
     return selected;
 }
 
 bool animation_manager_is_animation_loaded(AnimationManager* animation_manager) {
-    furi_assert(animation_manager);
+    if(!animation_manager) return false;
     return animation_manager->current_animation;
 }
 
 void animation_manager_unload_and_stall_animation(AnimationManager* animation_manager) {
-    furi_assert(animation_manager);
-    furi_assert(animation_manager->current_animation);
-    furi_assert(!furi_string_size(animation_manager->freezed_animation_name));
-    furi_assert(
-        (animation_manager->state == AnimationManagerStateIdle) ||
-        (animation_manager->state == AnimationManagerStateBlocked));
+    if(!animation_manager) return;
 
+    /* Apps can queue more than one loader transition. Freezing an already
+     * frozen manager is a harmless no-op rather than a crash. */
+    if((animation_manager->state == AnimationManagerStateFreezedIdle) ||
+       (animation_manager->state == AnimationManagerStateFreezedBlocked)) {
+        return;
+    }
+
+    /* Finish a level-up one-shot before freezing. Its completion callback
+     * otherwise fires while the app is running and flips the manager to Idle,
+     * which made the following resume hit the invalid-state crash. */
+    if(animation_manager->one_shot_view) {
+        animation_manager_switch_to_animation_view(animation_manager);
+        animation_manager->levelup_active = false;
+        animation_manager->levelup_pending = false;
+        if(animation_manager->current_animation) {
+            animation_manager_start_new_idle(animation_manager);
+        }
+    }
+
+    if(!animation_manager->current_animation) {
+        FURI_LOG_W(TAG, "Unload requested without a loaded animation");
+        return;
+    }
+
+    furi_string_reset(animation_manager->freezed_animation_name);
     animation_manager->freezed_settings_revision = momentum_settings_revision;
 
     if(animation_manager->state == AnimationManagerStateBlocked) {
@@ -616,102 +728,150 @@ void animation_manager_unload_and_stall_animation(AnimationManager* animation_ma
         }
         furi_timer_stop(animation_manager->idle_animation_timer);
     } else {
-        furi_crash();
+        FURI_LOG_W(
+            TAG,
+            "Normalizing unexpected animation state %d before unload",
+            (int)animation_manager->state);
+        animation_manager->state = AnimationManagerStateFreezedIdle;
+        animation_manager->freezed_animation_time_left = 0;
+        furi_timer_stop(animation_manager->idle_animation_timer);
     }
-
-    FURI_LOG_I(
-        TAG,
-        "Unload animation \'%s\'",
-        animation_storage_get_meta(animation_manager->current_animation)->name);
 
     StorageAnimationManifestInfo* meta =
         animation_storage_get_meta(animation_manager->current_animation);
+    const char* meta_name = (meta && meta->name) ? meta->name : "";
+    FURI_LOG_I(TAG, "Unload animation \'%s\'", meta_name);
+
     /* copy str, not move, because it can be internal animation */
-    furi_string_set(animation_manager->freezed_animation_name, meta->name);
+    furi_string_set(animation_manager->freezed_animation_name, meta_name);
 
     bubble_animation_freeze(animation_manager->animation_view);
     animation_storage_free_storage_animation(&animation_manager->current_animation);
 }
 
 void animation_manager_load_and_continue_animation(AnimationManager* animation_manager) {
-    furi_assert(animation_manager);
-    furi_assert(!animation_manager->current_animation);
-    furi_assert(furi_string_size(animation_manager->freezed_animation_name));
-    furi_assert(
-        (animation_manager->state == AnimationManagerStateFreezedIdle) ||
-        (animation_manager->state == AnimationManagerStateFreezedBlocked));
+    if(!animation_manager) return;
+
+    /* Defensive cleanup for an unfinished one-shot left by an older state. */
+    if(animation_manager->one_shot_view) {
+        animation_manager_switch_to_animation_view(animation_manager);
+        animation_manager->levelup_active = false;
+    }
+
+    if((animation_manager->state != AnimationManagerStateFreezedIdle) &&
+       (animation_manager->state != AnimationManagerStateFreezedBlocked)) {
+        if(animation_manager->current_animation) {
+            FURI_LOG_W(
+                TAG,
+                "Ignoring duplicate animation resume in state %d",
+                (int)animation_manager->state);
+            bubble_animation_unfreeze(animation_manager->animation_view);
+            furi_string_reset(animation_manager->freezed_animation_name);
+            return;
+        }
+
+        FURI_LOG_W(
+            TAG,
+            "Recovering animation resume from unexpected state %d",
+            (int)animation_manager->state);
+        animation_manager->state = AnimationManagerStateIdle;
+        if(!animation_manager_check_blocking(animation_manager)) {
+            animation_manager_start_new_idle(animation_manager);
+        }
+        bubble_animation_unfreeze(animation_manager->animation_view);
+        furi_string_reset(animation_manager->freezed_animation_name);
+        return;
+    }
 
     if(animation_manager->state == AnimationManagerStateFreezedBlocked) {
-        StorageAnimation* restore_animation = animation_storage_find_animation(
-            furi_string_get_cstr(animation_manager->freezed_animation_name));
-        /* all blocked animations must be in flipper -> we can
-         * always find blocking animation */
-        furi_assert(restore_animation);
-        animation_manager_replace_current_animation(animation_manager, restore_animation);
-        animation_manager->state = AnimationManagerStateBlocked;
-    } else if(animation_manager->state == AnimationManagerStateFreezedIdle) { //-V547
-        /* check if we missed some system notifications, and set current_animation */
-        bool blocked = animation_manager_check_blocking(animation_manager);
-        bool settings_changed =
-            animation_manager->freezed_settings_revision != momentum_settings_revision;
-        if(!blocked && !settings_changed) {
-            /* if no blocking - try restore last one idle */
-            StorageAnimation* restore_animation = animation_storage_find_animation(
+        StorageAnimation* restore_animation = NULL;
+        if(furi_string_size(animation_manager->freezed_animation_name)) {
+            restore_animation = animation_storage_find_animation(
                 furi_string_get_cstr(animation_manager->freezed_animation_name));
-            if(restore_animation) {
-                Dolphin* dolphin = furi_record_open(RECORD_DOLPHIN);
-                DolphinStats stats = dolphin_stats(dolphin);
-                furi_record_close(RECORD_DOLPHIN);
-                const StorageAnimationManifestInfo* manifest_info =
-                    animation_storage_get_meta(restore_animation);
-                bool valid = animation_manager_is_valid_idle_animation(manifest_info, &stats);
-                if(valid && strcmp(manifest_info->name, HARDCODED_ANIMATION_NAME)) {
-                    animation_manager_replace_current_animation(
-                        animation_manager, restore_animation);
-                    animation_manager->state = AnimationManagerStateIdle;
-
-                    const BubbleAnimation* animation = animation_storage_get_bubble_animation(
-                        animation_manager->current_animation);
-                    animation_manager_arm_idle_timer(
-                        animation_manager,
-                        animation,
-                        animation_manager->freezed_animation_time_left > 0 ?
-                            (uint32_t)animation_manager->freezed_animation_time_left :
-                            0);
-                } else {
-                    animation_storage_free_storage_animation(&restore_animation);
-                }
-            } else {
-                FURI_LOG_E(
-                    TAG,
-                    "Failed to restore \'%s\'",
-                    furi_string_get_cstr(animation_manager->freezed_animation_name));
-            }
-        } else if(!blocked && settings_changed) {
-            FURI_LOG_I(TAG, "Momentum animation settings changed; selecting a fresh idle");
         }
-    } else {
-        /* Unknown state is an error. But not in release version.*/
-        furi_crash();
+        if(restore_animation) {
+            animation_manager_replace_current_animation(animation_manager, restore_animation);
+            animation_manager->state = AnimationManagerStateBlocked;
+        } else if(animation_manager->current_animation) {
+            animation_manager->state = AnimationManagerStateBlocked;
+        } else {
+            FURI_LOG_E(TAG, "Failed to restore blocking animation, selecting idle");
+            animation_manager_start_new_idle(animation_manager);
+        }
+    } else if(animation_manager->state == AnimationManagerStateFreezedIdle) { //-V547
+        if(animation_manager->current_animation) {
+            animation_manager->state = AnimationManagerStateIdle;
+        } else {
+            /* check if we missed some system notifications, and set current_animation */
+            bool blocked = animation_manager_check_blocking(animation_manager);
+            bool settings_changed =
+                animation_manager->freezed_settings_revision != momentum_settings_revision;
+            if(!blocked && !settings_changed) {
+                /* if no blocking - try restore last one idle */
+                StorageAnimation* restore_animation = animation_storage_find_animation(
+                    furi_string_get_cstr(animation_manager->freezed_animation_name));
+                if(restore_animation) {
+                    Dolphin* dolphin = furi_record_open(RECORD_DOLPHIN);
+                    DolphinStats stats = dolphin_stats(dolphin);
+                    furi_record_close(RECORD_DOLPHIN);
+                    const StorageAnimationManifestInfo* manifest_info =
+                        animation_storage_get_meta(restore_animation);
+                    bool valid = manifest_info && manifest_info->name &&
+                                 animation_manager_is_valid_idle_animation(manifest_info, &stats);
+                    if(valid && strcmp(manifest_info->name, HARDCODED_ANIMATION_NAME)) {
+                        animation_manager_replace_current_animation(
+                            animation_manager, restore_animation);
+                        animation_manager->state = AnimationManagerStateIdle;
+
+                        const BubbleAnimation* animation =
+                            animation_storage_get_bubble_animation(
+                                animation_manager->current_animation);
+                        animation_manager_arm_idle_timer(
+                            animation_manager,
+                            animation,
+                            animation_manager->freezed_animation_time_left > 0 ?
+                                (uint32_t)animation_manager->freezed_animation_time_left :
+                                0);
+                    } else {
+                        animation_storage_free_storage_animation(&restore_animation);
+                    }
+                } else {
+                    FURI_LOG_E(
+                        TAG,
+                        "Failed to restore \'%s\'",
+                        furi_string_get_cstr(animation_manager->freezed_animation_name));
+                }
+            } else if(!blocked && settings_changed) {
+                FURI_LOG_I(TAG, "Momentum animation settings changed; selecting a fresh idle");
+            }
+        }
     }
 
     /* if can't restore previous animation - select new */
     if(!animation_manager->current_animation) {
         animation_manager_start_new_idle(animation_manager);
     }
+    /* Ensure no frozen state survives the resume path. */
+    if(animation_manager->state == AnimationManagerStateFreezedIdle) {
+        animation_manager->state = AnimationManagerStateIdle;
+    } else if(animation_manager->state == AnimationManagerStateFreezedBlocked) {
+        animation_manager->state = AnimationManagerStateBlocked;
+    }
+    const StorageAnimationManifestInfo* loaded_meta =
+        animation_manager->current_animation ?
+            animation_storage_get_meta(animation_manager->current_animation) :
+            NULL;
     FURI_LOG_I(
         TAG,
         "Load animation \'%s\'",
-        animation_storage_get_meta(animation_manager->current_animation)->name);
+        (loaded_meta && loaded_meta->name) ? loaded_meta->name : "(none)");
 
     bubble_animation_unfreeze(animation_manager->animation_view);
     furi_string_reset(animation_manager->freezed_animation_name);
-    furi_assert(animation_manager->current_animation);
 }
 
 static void animation_manager_switch_to_one_shot_view(AnimationManager* animation_manager) {
-    furi_assert(animation_manager);
-    furi_assert(!animation_manager->one_shot_view);
+    if(!animation_manager || animation_manager->one_shot_view) return;
     Dolphin* dolphin = furi_record_open(RECORD_DOLPHIN);
     DolphinStats stats = dolphin_stats(dolphin);
     furi_record_close(RECORD_DOLPHIN);
@@ -739,8 +899,7 @@ static void animation_manager_switch_to_one_shot_view(AnimationManager* animatio
 }
 
 static void animation_manager_switch_to_animation_view(AnimationManager* animation_manager) {
-    furi_assert(animation_manager);
-    furi_assert(animation_manager->one_shot_view);
+    if(!animation_manager || !animation_manager->one_shot_view) return;
 
     View* prev_view = one_shot_view_get_view(animation_manager->one_shot_view);
     View* next_view = bubble_animation_get_view(animation_manager->animation_view);

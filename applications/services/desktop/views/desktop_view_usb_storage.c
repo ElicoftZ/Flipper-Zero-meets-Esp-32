@@ -48,9 +48,9 @@ static void desktop_usb_storage_draw_callback(Canvas* canvas, void* model) {
             canvas, 64, 22, AlignCenter, AlignCenter, "SD visible as USB drive");
         canvas_set_font(canvas, FontBatteryPercent);
         canvas_draw_str_aligned(canvas, 64, 36, AlignCenter, AlignCenter, "Eject from PC first,");
-        canvas_draw_str_aligned(canvas, 64, 46, AlignCenter, AlignCenter, "then press Disconnect.");
+        canvas_draw_str_aligned(canvas, 64, 46, AlignCenter, AlignCenter, "then press Back.");
         canvas_set_font(canvas, FontSecondary);
-        elements_button_left(canvas, "Disconnect");
+        elements_button_left(canvas, "Back");
         break;
     case DesktopUsbStorageStateError:
         canvas_draw_str_aligned(
@@ -64,8 +64,7 @@ static bool desktop_usb_storage_input_callback(InputEvent* event, void* context)
     furi_assert(context);
     DesktopUsbStorageView* usb_storage = context;
 
-    if(event->type == InputTypeShort &&
-       (event->key == InputKeyBack || event->key == InputKeyUp)) {
+    if(event->type == InputTypeShort && event->key == InputKeyBack) {
         usb_storage->callback(DesktopUsbStorageEventExit, usb_storage->context);
         return true;
     }

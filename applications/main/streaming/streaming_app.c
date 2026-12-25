@@ -86,17 +86,20 @@ static void app_clip_text(
 }
 
 static bool app_have_playback_ram(StreamingApp* app) {
-    size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
-    const bool ok = free_internal >= STREAMING_PLAY_MIN_FREE_INTERNAL &&
-                    largest_internal >= STREAMING_PLAY_MIN_LARGEST_INTERNAL;
+    size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    const size_t min_free = furi_hal_internal_budget(
+        STREAMING_PLAY_MIN_FREE_INTERNAL, STREAMING_PLAY_PSRAM_MIN_FREE_INTERNAL);
+    const size_t min_largest = furi_hal_internal_budget(
+        STREAMING_PLAY_MIN_LARGEST_INTERNAL, STREAMING_PLAY_PSRAM_MIN_LARGEST_INTERNAL);
+    const bool ok = free_internal >= min_free && largest_internal >= min_largest;
     FURI_LOG_I(
         TAG,
         "play gate: %u/%u need %u/%u -> %s",
         (unsigned)free_internal,
         (unsigned)largest_internal,
-        (unsigned)STREAMING_PLAY_MIN_FREE_INTERNAL,
-        (unsigned)STREAMING_PLAY_MIN_LARGEST_INTERNAL,
+        (unsigned)min_free,
+        (unsigned)min_largest,
         ok ? "ok" : "refuse");
     if(!ok) {
         app_set_notice(app, "Not enough free RAM to play");
@@ -900,19 +903,22 @@ int32_t streaming_app(void* p) {
     FURI_LOG_I(TAG, "starting");
     wlan_hal_heap_trace(TAG, "Stream", "open");
 
-    size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     size_t free_psram = heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    const size_t min_free = furi_hal_internal_budget(
+        STREAMING_APP_MIN_FREE_INTERNAL, STREAMING_APP_PSRAM_MIN_FREE_INTERNAL);
+    const size_t min_largest = furi_hal_internal_budget(
+        STREAMING_APP_MIN_LARGEST_INTERNAL, STREAMING_APP_PSRAM_MIN_LARGEST_INTERNAL);
     FURI_LOG_I(
         TAG,
         "gate: internal %u/%u need %u/%u, psram %u",
         (unsigned)free_internal,
         (unsigned)largest_internal,
-        (unsigned)STREAMING_APP_MIN_FREE_INTERNAL,
-        (unsigned)STREAMING_APP_MIN_LARGEST_INTERNAL,
+        (unsigned)min_free,
+        (unsigned)min_largest,
         (unsigned)free_psram);
-    if(free_internal < STREAMING_APP_MIN_FREE_INTERNAL ||
-       largest_internal < STREAMING_APP_MIN_LARGEST_INTERNAL) {
+    if(free_internal < min_free || largest_internal < min_largest) {
         app_show_low_ram();
         return 0;
     }

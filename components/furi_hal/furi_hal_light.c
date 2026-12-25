@@ -28,9 +28,10 @@
 #define BACKLIGHT_LEDC_CHANNEL  LEDC_CHANNEL_0
 #define BACKLIGHT_LEDC_SPEED    LEDC_LOW_SPEED_MODE
 /* 256 Hz PWM with 8-bit resolution (0-255) and offset 16 gives a dim
- * Flipper-Zero-style standby glow without turning off. For Cardputer.
- * Boards with a directly-driven backlight LED can override the timer
- * frequency in board.h (the T-Embed needs 20 kHz to avoid visible flicker). */
+ * Flipper-Zero-style standby glow without turning off. M5Stack's M5GFX uses
+ * the same 256 Hz timer on both Cardputer models. Boards with a
+ * directly-driven backlight LED can override the timer frequency in board.h
+ * (the T-Embed needs 20 kHz to avoid visible flicker). */
 #ifndef BOARD_LCD_BACKLIGHT_PWM_FREQ_HZ
 #define BOARD_LCD_BACKLIGHT_PWM_FREQ_HZ 256
 #endif
@@ -59,7 +60,8 @@ static uint32_t furi_hal_light_backlight_duty_from_value(uint8_t value) {
     /* Active-low backlight (e.g. P-channel high-side switch) */
     return UINT8_MAX - mapped;
 #else
-    return mapped;
+    /* On 8-bit LEDC, duty=256 is true 100% DC high (255 leaves a ~15 us dip). */
+    return (value == 255) ? 256u : mapped;
 #endif
 }
 
@@ -117,6 +119,22 @@ void furi_hal_light_init(void) {
      * here before LEDC can drive the pin again. No-op on a cold boot. */
     gpio_hold_dis((gpio_num_t)gpio_lcd_bl.pin);
 
+#if defined(BOARD_LCD_SW_DIM) && BOARD_LCD_SW_DIM
+    /* Software-dimmed boards (Cardputer / Cardputer-ADV) route GPIO38 into a
+     * boost/load-switch stage that cuts off under PWM. Drive the pin as a plain
+     * steady digital output so the backlight rail stays solidly ON while awake
+     * and only cuts OFF during light/deep sleep. */
+    gpio_config_t bl_cfg = {
+        .pin_bit_mask = 1ULL << gpio_lcd_bl.pin,
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    ESP_ERROR_CHECK(gpio_config(&bl_cfg));
+    gpio_set_level((gpio_num_t)gpio_lcd_bl.pin, BOARD_LCD_BL_ACTIVE_LOW ? 0 : 1);
+    ESP_LOGI(TAG, "Backlight GPIO%d set to steady ON (software dimming)", gpio_lcd_bl.pin);
+#else
     /* Configure LEDC timer for backlight PWM */
     ledc_timer_config_t timer_conf = {
         .speed_mode = BACKLIGHT_LEDC_SPEED,
@@ -140,6 +158,7 @@ void furi_hal_light_init(void) {
     ESP_ERROR_CHECK(ledc_channel_config(&channel_conf));
 
     ESP_LOGI(TAG, "Backlight PWM initialized on GPIO%d", gpio_lcd_bl.pin);
+#endif
 
 #ifdef BOARD_PIN_WS2812_DATA
     furi_hal_light_ws2812_init();
@@ -158,11 +177,16 @@ void furi_hal_light_set(Light light, uint8_t value) {
     return;
 #else
     if(light & LightBacklight) {
+#if defined(BOARD_LCD_SW_DIM) && BOARD_LCD_SW_DIM
+        const int on_level = BOARD_LCD_BL_ACTIVE_LOW ? 0 : 1;
+        gpio_set_level((gpio_num_t)gpio_lcd_bl.pin, value > 0 ? on_level : !on_level);
+#else
         ledc_set_duty(
             BACKLIGHT_LEDC_SPEED,
             BACKLIGHT_LEDC_CHANNEL,
             furi_hal_light_backlight_duty_from_value(value));
         ledc_update_duty(BACKLIGHT_LEDC_SPEED, BACKLIGHT_LEDC_CHANNEL);
+#endif
     }
 #if defined(BOARD_LED_USER_ONLY) && BOARD_LED_USER_ONLY
     /* User-only ring boards reserve the WS2812 for ambient LED settings.
@@ -186,6 +210,9 @@ void furi_hal_light_backlight_hold(bool hold) {
 #else
     const gpio_num_t pin = (gpio_num_t)gpio_lcd_bl.pin;
     if(hold) {
+#if defined(BOARD_LCD_SW_DIM) && BOARD_LCD_SW_DIM
+        gpio_set_level(pin, BOARD_LCD_BL_ACTIVE_LOW ? 1 : 0);
+#else
         /* Pin the duty at 0 first: the hold latches the pad at its current
          * level, and the pad must be at the backlight-OFF level when the LEDC
          * clock stops. GPIO_HOLD keeps the IO_MUX output level through light
@@ -196,6 +223,7 @@ void furi_hal_light_backlight_hold(bool hold) {
             BACKLIGHT_LEDC_CHANNEL,
             furi_hal_light_backlight_duty_from_value(0));
         ledc_update_duty(BACKLIGHT_LEDC_SPEED, BACKLIGHT_LEDC_CHANNEL);
+#endif
         gpio_hold_en(pin);
     } else {
         gpio_hold_dis(pin);

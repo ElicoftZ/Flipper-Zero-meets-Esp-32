@@ -33,6 +33,10 @@
  * for streaming" instead of failing half-way. */
 #define HTTPD_MIN_FREE_INTERNAL    (HTTPD_STACK_INTERNAL_BYTES + 6 * 1024)
 #define HTTPD_MIN_LARGEST_INTERNAL (HTTPD_STACK_INTERNAL_BYTES + 2048)
+/* T-Embed (PSRAM): stack and IO chunk are PSRAM-first; internal RAM only holds
+ * the TCB and socket structures. */
+#define HTTPD_PSRAM_MIN_FREE_INTERNAL (8 * 1024)
+#define HTTPD_PSRAM_MIN_LARGEST_INTERNAL (4 * 1024)
 
 /* ---- served-file state (guarded by mutex) ---- */
 static FuriMutex* s_file_mtx = NULL;
@@ -369,15 +373,18 @@ bool dlna_render_httpd_start(uint32_t local_ip) {
     wlan_hal_heap_trace(TAG, "Cast", "httpd open");
     const size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     const size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
-    if(free_internal < HTTPD_MIN_FREE_INTERNAL ||
-       largest_internal < HTTPD_MIN_LARGEST_INTERNAL) {
+    const size_t min_free =
+        furi_hal_internal_budget(HTTPD_MIN_FREE_INTERNAL, HTTPD_PSRAM_MIN_FREE_INTERNAL);
+    const size_t min_largest =
+        furi_hal_internal_budget(HTTPD_MIN_LARGEST_INTERNAL, HTTPD_PSRAM_MIN_LARGEST_INTERNAL);
+    if(free_internal < min_free || largest_internal < min_largest) {
         ESP_LOGW(
             TAG,
             "httpd refused: %u B free, %u B largest (need %u / %u)",
             (unsigned)free_internal,
             (unsigned)largest_internal,
-            (unsigned)HTTPD_MIN_FREE_INTERNAL,
-            (unsigned)HTTPD_MIN_LARGEST_INTERNAL);
+            (unsigned)min_free,
+            (unsigned)min_largest);
         return false;
     }
     if(!s_file_mtx) s_file_mtx = furi_mutex_alloc(FuriMutexTypeNormal);

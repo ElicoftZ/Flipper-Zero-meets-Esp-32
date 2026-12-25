@@ -6,6 +6,7 @@
 #include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <btshim.h>
+#include <furi_hal_memory.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
@@ -30,6 +31,12 @@
  * dynamic_tx=4 plus the scan-time AP list needs ~45 KB contiguous. */
 #define WD_WIFI_MIN_FREE_INTERNAL (56 * 1024)
 #define WD_WIFI_MIN_LARGEST_INTERNAL (28 * 1024)
+/* T-Embed (PSRAM): WiFi/lwIP prefer PSRAM, so internal RAM only covers the
+ * driver task, DMA-capable buffers and the TCB. The app itself has already
+ * taken its 8 KB stack when this gate runs, so use the PSRAM budget instead of
+ * the Cardputer-measured 56/28 KB floor. */
+#define WD_WIFI_PSRAM_MIN_FREE_INTERNAL (16 * 1024)
+#define WD_WIFI_PSRAM_MIN_LARGEST_INTERNAL (8 * 1024)
 #define WD_WIFI_HEAP_WAIT_MS 2000
 #define WD_WIFI_HEAP_POLL_MS 50
 /* Post-init floor: init() has already taken its share of the 56 KB gate
@@ -40,8 +47,11 @@
  * ESP_ERR_NO_MEM. */
 #define WD_WIFI_POST_INIT_FREE_INTERNAL (16 * 1024)
 #define WD_WIFI_POST_INIT_LARGEST_INTERNAL (8 * 1024)
+#define WD_WIFI_PSRAM_POST_INIT_FREE_INTERNAL (8 * 1024)
+#define WD_WIFI_PSRAM_POST_INIT_LARGEST_INTERNAL (4 * 1024)
 /* Per-scan floor: the driver allocates the AP list on scan start. */
 #define WD_WIFI_SCAN_MIN_FREE_INTERNAL (10 * 1024)
+#define WD_WIFI_PSRAM_SCAN_MIN_FREE_INTERNAL (6 * 1024)
 #define WD_WIFI_INTERVAL_MS 3000
 #define WD_WIFI_TASK_STACK (6 * 1024)
 #define WD_WIFI_TASK_PRIO 5
@@ -69,6 +79,10 @@ static const char* s_fail_msg;
 /* Set when start() parked the Sub-GHz radio for the handover; stop() reads it
  * to decide whether the radio comes back. */
 static bool s_sg_parked;
+/* True once the Wi-Fi task has released the driver/netif/event loop. A stop
+ * that had to abandon a wedged task must not restore BLE while Wi-Fi still
+ * owns the radio. */
+static volatile bool s_hw_released = true;
 /* Scan results live in .bss for the whole session: a malloc/free every 3 s
  * fragmented the internal heap the next esp_wifi_init() needs. Only
  * wd_wifi_task touches this array. */
@@ -83,13 +97,22 @@ bool wd_radio_wifi_present(void) {
 static bool wd_bt_was_on_now(void) {
     if(bt_is_mem_released()) return false; /* BLE is dead for this boot */
     Bt* bt = furi_record_open(RECORD_BT);
+    /* Trust the user's Bluetooth setting too: a Wardriving BLE session stops
+     * the system stack (status Off) without changing that setting, so a direct
+     * BLE -> Wi-Fi handover must still restore Bluetooth when Wi-Fi ends. */
+    const bool enabled = bt_is_enabled(bt);
     BtStatus st = bt_get_status(bt);
     furi_record_close(RECORD_BT);
-    return st == BtStatusAdvertising || st == BtStatusConnected;
+    if(enabled) return true;
+    if(st == BtStatusAdvertising || st == BtStatusConnected) return true;
+    /* A restore requested by the previous radio stop may still be queued or
+     * mid-start on the BT service thread; count it as on so Wi-Fi stop does
+     * not lose the user's Bluetooth state. */
+    return bt_start_async_pending();
 }
 
-static void wd_bt_restore(bool was_on) {
-    if(!was_on || bt_is_mem_released()) return;
+static void wd_bt_restore(WardrivingApp* app, bool was_on) {
+    if(!was_on || (app && app->radio_handover) || bt_is_mem_released()) return;
     Bt* bt = furi_record_open(RECORD_BT);
     bt_start_stack_async(bt); /* non-blocking, BT service thread brings it up */
     furi_record_close(RECORD_BT);
@@ -130,7 +153,8 @@ static void wd_wifi_scan(WardrivingApp* app) {
     /* The driver allocates the scan result list before the radio sweeps.
      * Below this floor that allocation aborts inside ESP-IDF; skip the round
      * and let the next tick retry once the heap has recovered. */
-    if(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < WD_WIFI_SCAN_MIN_FREE_INTERNAL) {
+    if(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) <
+       furi_hal_internal_budget(WD_WIFI_SCAN_MIN_FREE_INTERNAL, WD_WIFI_PSRAM_SCAN_MIN_FREE_INTERNAL)) {
         wd_set_error(app, "WiFi RAM low");
         return;
     }
@@ -229,6 +253,8 @@ static void wd_wifi_scan(WardrivingApp* app) {
         wd_csv_wifi(app, line);
         app->wifi_count++;
     }
+    /* Offline AP DB geolocation: only used when the live GPS has no fix. */
+    wd_wifi_locate(app, s_scan_records, got);
 }
 
 /* Hands back the netif/event loop this session created. Task context only. */
@@ -260,7 +286,6 @@ static bool wd_wifi_hw_up(WardrivingApp* app) {
     }
 
     if(!app->netif_inited) {
-        furi_hal_rtc_boot_sync_abort();
         /* Remember ownership so teardown hands the loop/netif back instead of
          * leaking them for the rest of the boot (mirrors wlan_hal). */
         esp_err_t loop_err = esp_event_loop_create_default();
@@ -292,6 +317,9 @@ static bool wd_wifi_hw_up(WardrivingApp* app) {
     cfg.static_rx_buf_num = 2;
     cfg.dynamic_rx_buf_num = 4;
     cfg.dynamic_tx_buf_num = 4;
+    cfg.ampdu_rx_enable = 0;
+    cfg.ampdu_tx_enable = 0;
+    cfg.nvs_enable = 0;
 
     err = esp_wifi_init(&cfg);
     if(err != ESP_OK) {
@@ -306,15 +334,18 @@ static bool wd_wifi_hw_up(WardrivingApp* app) {
      * now, back out cleanly, and let the caller report it. */
     size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
-    if(free_internal < WD_WIFI_POST_INIT_FREE_INTERNAL ||
-       largest_internal < WD_WIFI_POST_INIT_LARGEST_INTERNAL) {
+    const size_t post_free = furi_hal_internal_budget(
+        WD_WIFI_POST_INIT_FREE_INTERNAL, WD_WIFI_PSRAM_POST_INIT_FREE_INTERNAL);
+    const size_t post_largest = furi_hal_internal_budget(
+        WD_WIFI_POST_INIT_LARGEST_INTERNAL, WD_WIFI_PSRAM_POST_INIT_LARGEST_INTERNAL);
+    if(free_internal < post_free || largest_internal < post_largest) {
         ESP_LOGE(
             TAG,
             "wifi_init left %u/%u B (need %u/%u)",
             (unsigned)free_internal,
             (unsigned)largest_internal,
-            (unsigned)WD_WIFI_POST_INIT_FREE_INTERNAL,
-            (unsigned)WD_WIFI_POST_INIT_LARGEST_INTERNAL);
+            (unsigned)post_free,
+            (unsigned)post_largest);
         esp_wifi_deinit();
         wd_wifi_hw_down(app);
         s_fail_msg = "WiFi OOM";
@@ -348,6 +379,7 @@ static void wd_wifi_task(void* arg) {
     WardrivingApp* app = arg;
     const uint32_t gen = s_gen;
     bool announced = false;
+    s_hw_released = false;
 
     if(!wd_wifi_hw_up(app)) goto out;
 
@@ -373,6 +405,7 @@ out:
         if(err != ESP_OK) ESP_LOGW(TAG, "wifi_deinit: %s", esp_err_to_name(err));
     }
     wd_wifi_hw_down(app);
+    s_hw_released = true;
     if(!announced && s_gen == gen) {
         s_start_ok = false;
         xSemaphoreGive(s_started);
@@ -419,6 +452,22 @@ static void wd_wifi_sg_restore(WardrivingApp* app) {
 bool wd_radio_wifi_start(WardrivingApp* app) {
     if(app->wifi_up) return true;
 
+    /* The boot time sync task owns the default event loop/netif until it
+     * finishes; cancel and wait for it before touching the radio or the heap
+     * gate so its Wi-Fi allocations are back. */
+    furi_hal_rtc_boot_sync_abort();
+
+    /* If Wardriving's own BLE scan/FindMy beacon still holds the radio, stop
+     * it and its NimBLE stack before the BT service/teardown. Its stop must
+     * not restart the system BT stack midway through this handover. */
+    const bool ble_was_active = app->ble_up || app->emu_running;
+    if(ble_was_active) {
+        app->radio_handover = true;
+        wd_radio_ble_emu_stop(app);
+        wd_radio_ble_stop(app);
+        app->radio_handover = false;
+    }
+
     /* The CC1101 keeps its SPI device and GPIO ISR resident once started.
      * Park it (idle, registry released) before the handover so Wi-Fi always
      * meets the same memory map; stop() re-arms it when the mode still wants
@@ -426,6 +475,10 @@ bool wd_radio_wifi_start(WardrivingApp* app) {
     s_sg_parked = app->sg_up;
     if(s_sg_parked) wd_radio_sg_stop(app);
 
+    /* Remember whether the system BT stack was up before we take the radio.
+     * Wardriving's own BLE/emulation is not the system BT service, so it does
+     * not count as "was on": do not start the serial stack just because a BLE
+     * scan was the previous radio. */
     bool bt_was_on = wd_bt_was_on_now();
 
     Bt* bt = furi_record_open(RECORD_BT);
@@ -438,9 +491,13 @@ bool wd_radio_wifi_start(WardrivingApp* app) {
      * satisfied instead of sampling once and racing the BT driver task. */
     size_t free_internal = 0;
     size_t largest_internal = 0;
+    const size_t min_free = furi_hal_internal_budget(
+        WD_WIFI_MIN_FREE_INTERNAL, WD_WIFI_PSRAM_MIN_FREE_INTERNAL);
+    const size_t min_largest = furi_hal_internal_budget(
+        WD_WIFI_MIN_LARGEST_INTERNAL, WD_WIFI_PSRAM_MIN_LARGEST_INTERNAL);
     if(!wd_wifi_heap_wait(
-           WD_WIFI_MIN_FREE_INTERNAL,
-           WD_WIFI_MIN_LARGEST_INTERNAL,
+           min_free,
+           min_largest,
            WD_WIFI_HEAP_WAIT_MS,
            &free_internal,
            &largest_internal)) {
@@ -450,7 +507,7 @@ bool wd_radio_wifi_start(WardrivingApp* app) {
             (unsigned long)(free_internal / 1024),
             (unsigned long)(largest_internal / 1024));
         wd_wifi_sg_restore(app);
-        wd_bt_restore(bt_was_on);
+        wd_bt_restore(app, bt_was_on);
         return false;
     }
 
@@ -471,21 +528,23 @@ bool wd_radio_wifi_start(WardrivingApp* app) {
         }
         wd_set_error(app, "WiFi sem alloc");
         wd_wifi_sg_restore(app);
-        wd_bt_restore(bt_was_on);
+        wd_bt_restore(app, bt_was_on);
         return false;
     }
 
+    s_hw_released = false;
     if(xTaskCreatePinnedToCore(
            wd_wifi_task, "WdWifi", WD_WIFI_TASK_STACK, app, WD_WIFI_TASK_PRIO, &s_task, 0) !=
        pdPASS) {
         s_task = NULL;
+        s_hw_released = true;
         vSemaphoreDelete(s_started);
         vSemaphoreDelete(s_done);
         s_started = NULL;
         s_done = NULL;
         wd_set_error(app, "WiFi task start");
         wd_wifi_sg_restore(app);
-        wd_bt_restore(bt_was_on);
+        wd_bt_restore(app, bt_was_on);
         return false;
     }
 
@@ -546,7 +605,9 @@ void wd_radio_wifi_stop(WardrivingApp* app) {
 
     bool was_on = app->bt_was_on;
     app->bt_was_on = false;
-    wd_bt_restore(was_on);
+    /* Do not hand the radio back to the BT service if Wi-Fi teardown had to
+     * abandon its task; the driver may still own it. */
+    if(s_hw_released) wd_bt_restore(app, was_on);
 }
 
 void wd_radio_wifi_tick(WardrivingApp* app, uint32_t now) {

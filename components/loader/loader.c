@@ -368,7 +368,7 @@ static LoaderStatus loader_start_external_fap(
         diag_flash_log(
             "FAP load %s psram=%u/%u",
             path,
-            (unsigned)furi_hal_psram_free(),
+            (unsigned)furi_hal_psram_free_size(),
             (unsigned)furi_hal_psram_largest());
         FlipperApplicationPreloadStatus preload_status =
             flipper_application_preload(app, path);

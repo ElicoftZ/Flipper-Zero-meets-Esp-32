@@ -1,5 +1,6 @@
 
 #include <stdint.h>
+#include <strings.h>
 #include <flipper_format/flipper_format.h>
 #include <furi.h>
 #include <core/dangerous_defines.h>
@@ -24,14 +25,15 @@ static void animation_storage_free_animation(BubbleAnimation** storage_animation
 static BubbleAnimation* animation_storage_load_animation(const char* name);
 
 static bool animation_storage_resolve_directory(Storage* storage, FuriString* directory) {
-    furi_assert(storage);
-    furi_assert(directory);
+    if(!storage || !directory) return false;
 
     furi_string_set(directory, BASE_ANIMATION_DIR);
 
     const char* asset_pack = momentum_settings.asset_pack;
     if(!asset_pack[0]) return false;
 
+    /* Asset packs are independent from the Swirl/Flipper desktop-animation
+     * choice: either graphic can use any valid pack, including "Swirl". */
     if(asset_pack[ASSET_PACKS_NAME_LEN - 1] ||
        !momentum_settings_asset_pack_is_safe(asset_pack)) {
         FURI_LOG_W(TAG, "Ignoring unsafe asset pack name");
@@ -71,8 +73,8 @@ static bool animation_storage_resolve_manifest(
 static bool animation_storage_load_single_manifest_info(
     StorageAnimationManifestInfo* manifest_info,
     const char* name) {
-    furi_assert(manifest_info);
-    furi_assert(name);
+    if(!manifest_info) return false;
+    if(!name || !*name) return false;
 
     memset(manifest_info, 0, sizeof(*manifest_info));
 
@@ -132,8 +134,8 @@ static bool animation_storage_load_single_manifest_info(
 }
 
 void animation_storage_fill_animation_list(StorageAnimationList_t* animation_list) {
-    furi_assert(sizeof(StorageAnimationList_t) == sizeof(void*));
-    furi_assert(!StorageAnimationList_size(*animation_list));
+    if(!animation_list) return;
+    if(StorageAnimationList_size(*animation_list)) return;
 
     Storage* storage = furi_record_open(RECORD_STORAGE);
     FlipperFormat* file = flipper_format_file_alloc(storage);
@@ -198,8 +200,7 @@ void animation_storage_fill_animation_list(StorageAnimationList_t* animation_lis
 }
 
 StorageAnimation* animation_storage_find_animation(const char* name) {
-    furi_assert(name);
-    furi_assert(strlen(name));
+    if(!name || !name[0]) return NULL;
     StorageAnimation* storage_animation = NULL;
 
     for(size_t i = 0; i < dolphin_blocking_size; ++i) {
@@ -243,22 +244,27 @@ StorageAnimation* animation_storage_find_animation(const char* name) {
 }
 
 StorageAnimationManifestInfo* animation_storage_get_meta(StorageAnimation* storage_animation) {
-    furi_assert(storage_animation);
+    static StorageAnimationManifestInfo empty_meta;
+    if(!storage_animation) return &empty_meta;
     return &storage_animation->manifest_info;
+}
+
+bool animation_storage_is_external(const StorageAnimation* storage_animation) {
+    return storage_animation && storage_animation->external;
 }
 
 const BubbleAnimation*
     animation_storage_get_bubble_animation(StorageAnimation* storage_animation) {
-    furi_assert(storage_animation);
+    if(!storage_animation) return NULL;
     animation_storage_cache_animation(storage_animation);
     return storage_animation->animation;
 }
 
 void animation_storage_cache_animation(StorageAnimation* storage_animation) {
-    furi_assert(storage_animation);
+    if(!storage_animation) return;
 
     if(storage_animation->external) {
-        if(!storage_animation->animation) {
+        if(!storage_animation->animation && storage_animation->manifest_info.name) {
             storage_animation->animation =
                 animation_storage_load_animation(storage_animation->manifest_info.name);
         }
@@ -266,7 +272,7 @@ void animation_storage_cache_animation(StorageAnimation* storage_animation) {
 }
 
 static void animation_storage_free_animation(BubbleAnimation** animation) {
-    furi_assert(animation);
+    if(!animation) return;
 
     if(*animation) {
         animation_storage_free_bubbles(*animation);
@@ -280,8 +286,7 @@ static void animation_storage_free_animation(BubbleAnimation** animation) {
 }
 
 void animation_storage_free_storage_animation(StorageAnimation** storage_animation) {
-    furi_assert(storage_animation);
-    furi_assert(*storage_animation);
+    if(!storage_animation || !*storage_animation) return;
 
     if((*storage_animation)->external) {
         animation_storage_free_animation((BubbleAnimation**)&(*storage_animation)->animation);
@@ -314,7 +319,7 @@ static bool animation_storage_cast_align(FuriString* align_str, Align* align) {
 }
 
 static void animation_storage_free_frames(BubbleAnimation* animation) {
-    furi_assert(animation);
+    if(!animation) return;
 
     const Icon* icon = &animation->icon_animation;
     if(!icon->frames) return;
@@ -489,10 +494,10 @@ static bool animation_storage_load_frames(
 
 static bool animation_storage_load_bubbles(BubbleAnimation* animation, FlipperFormat* ff) {
     uint32_t u32value;
+    if(!animation || !ff || animation->frame_bubble_sequences) return false;
     FuriString* str;
     str = furi_string_alloc();
     bool success = false;
-    furi_assert(!animation->frame_bubble_sequences);
 
     do {
         if(!flipper_format_read_uint32(ff, "Bubble slots", &u32value, 1)) break;
@@ -607,7 +612,7 @@ static bool animation_storage_load_bubbles(BubbleAnimation* animation, FlipperFo
 }
 
 static BubbleAnimation* animation_storage_load_animation(const char* name) {
-    furi_assert(name);
+    if(!name || !*name) return NULL;
     BubbleAnimation* animation = malloc(sizeof(BubbleAnimation));
     if(!animation) {
         return NULL;

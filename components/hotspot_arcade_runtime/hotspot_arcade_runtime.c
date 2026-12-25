@@ -1,6 +1,7 @@
 #include "hotspot_arcade_runtime.h"
 
 #include <furi.h>
+#include <btshim.h>
 #include <storage/storage.h>
 
 #include <esp_err.h>
@@ -78,6 +79,7 @@ typedef struct {
 
     bool wifi_initialized;
     bool wifi_started;
+    bool bt_was_on;
     esp_netif_t* ap_netif;
     httpd_handle_t http;
 
@@ -487,7 +489,11 @@ static HotspotArcadeRuntimeResult runtime_start_wifi(void) {
     wifi_init_config_t wifi_init = WIFI_INIT_CONFIG_DEFAULT();
     wifi_init.static_rx_buf_num = 2;
     wifi_init.dynamic_rx_buf_num = 4;
-    wifi_init.dynamic_tx_buf_num = 8;
+    wifi_init.dynamic_tx_buf_num =
+        heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > 0 ? 4 : 8;
+    wifi_init.ampdu_rx_enable = 0;
+    wifi_init.ampdu_tx_enable = 0;
+    wifi_init.nvs_enable = 0;
     error = esp_wifi_init(&wifi_init);
     if(error == ESP_ERR_WIFI_INIT_STATE) {
         /* The WLAN app reserves the WiFi driver during boot and keeps it
@@ -591,6 +597,23 @@ static HotspotArcadeRuntimeResult runtime_start_wifi(void) {
     }
 
     return HotspotArcadeRuntimeResultOk;
+}
+
+static bool runtime_suspend_bt(void) {
+    Bt* bt = furi_record_open(RECORD_BT);
+    const BtStatus st = bt_get_status(bt);
+    const bool was_on = st == BtStatusAdvertising || st == BtStatusConnected;
+    if(was_on) bt_stop_stack(bt);
+    furi_record_close(RECORD_BT);
+    if(was_on) bt_wait_radio_idle(500);
+    return was_on;
+}
+
+static void runtime_restore_bt(bool was_on) {
+    if(!was_on) return;
+    Bt* bt = furi_record_open(RECORD_BT);
+    bt_start_stack_async(bt);
+    furi_record_close(RECORD_BT);
 }
 
 static void runtime_stop_wifi(void) {
@@ -1189,6 +1212,7 @@ HotspotArcadeRuntimeResult
                                   HOTSPOT_ARCADE_RUNTIME_DEFAULT_MAX_CONNECTIONS;
     runtime.start_done = start_done;
     runtime.stop_done = stop_done;
+    runtime.bt_was_on = runtime_suspend_bt();
     runtime.start_result = HotspotArcadeRuntimeResultInternalError;
     runtime.callbacks_enabled = false;
     runtime.callbacks_inflight = 0;
@@ -1211,9 +1235,12 @@ HotspotArcadeRuntimeResult
         runtime.state = RuntimeStateStopped;
         runtime.start_done = NULL;
         runtime.stop_done = NULL;
+        const bool bt_was_on = runtime.bt_was_on;
+        runtime.bt_was_on = false;
         portEXIT_CRITICAL(&runtime_lock);
         vSemaphoreDelete(start_done);
         vSemaphoreDelete(stop_done);
+        runtime_restore_bt(bt_was_on);
         return HotspotArcadeRuntimeResultNoMemory;
     }
 
@@ -1241,8 +1268,11 @@ HotspotArcadeRuntimeResult
         runtime.on_ws_close = NULL;
         runtime.on_ws_text = NULL;
         runtime.state = RuntimeStateStopped;
+        const bool bt_was_on = runtime.bt_was_on;
+        runtime.bt_was_on = false;
         portEXIT_CRITICAL(&runtime_lock);
         vSemaphoreDelete(stop_done);
+        runtime_restore_bt(bt_was_on);
     }
     return result;
 }
@@ -1274,8 +1304,11 @@ HotspotArcadeRuntimeResult hotspot_arcade_runtime_stop(void) {
     runtime.on_ws_close = NULL;
     runtime.on_ws_text = NULL;
     runtime.state = RuntimeStateStopped;
+    const bool bt_was_on = runtime.bt_was_on;
+    runtime.bt_was_on = false;
     portEXIT_CRITICAL(&runtime_lock);
     vSemaphoreDelete(stop_done);
+    runtime_restore_bt(bt_was_on);
     return HotspotArcadeRuntimeResultOk;
 }
 

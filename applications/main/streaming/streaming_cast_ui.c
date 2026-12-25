@@ -123,12 +123,9 @@ static void ui_clip(const char* src, char* out, size_t out_size, size_t max_char
 
 static void ui_format_mmss(uint32_t ms, char* out, size_t out_size) {
     uint32_t total = ms / 1000;
-    snprintf(
-        out,
-        out_size,
-        "%02lu:%02lu",
-        (unsigned long)(total / 60),
-        (unsigned long)(total % 60));
+    uint32_t minutes = total / 60;
+    if(minutes > 99) minutes = 99;
+    snprintf(out, out_size, "%02u:%02u", (unsigned)minutes, (unsigned)(total % 60));
 }
 
 static const char* ui_device_type(CastDeviceType type) {
@@ -142,16 +139,6 @@ static const char* ui_device_type(CastDeviceType type) {
 /* ------------------------------------------------------------------------- */
 
 static void ui_wifi_release(void) {
-    if(wlan_hal_is_user_enabled()) {
-        /* The global WiFi service keeps the radio up across apps: do not tear
-         * its connection down, only kick a reconnect if a cast left it down. */
-        if(wlan_hal_is_started() && !wlan_hal_is_connected()) {
-            Wifi* wifi = furi_record_open(RECORD_WIFI);
-            wifi_enable(wifi);
-            furi_record_close(RECORD_WIFI);
-        }
-        return;
-    }
     wlan_hal_stop();
     wlan_hal_worker_release();
     wlan_hal_heap_trace(TAG, "Cast", "wifi off");
@@ -346,13 +333,6 @@ bool streaming_cast_ui_start(StreamingApp* app) {
     app->notice[0] = '\0';
     wlan_hal_heap_trace(TAG, "Cast", "open");
 
-    if(!wlan_hal_is_user_enabled()) {
-        /* The global WiFi switch is off: the radio stays off across apps, so
-         * explain it instead of failing to start WiFi silently. */
-        ui_set_error("WiFi is off", CastUiBackBrowser);
-        return true;
-    }
-
     if(!ui_wifi_start(app)) {
         ui_set_error("WiFi failed to start", CastUiBackBrowser);
         return true;
@@ -402,8 +382,7 @@ bool streaming_cast_ui_tick(StreamingApp* app) {
                     ui_ap_refresh_password_flag(cu.ssid, true);
                 }
             }
-            /* Persist this network as the last one so the global WiFi
-             * service auto-reconnects it after leaving the cast UI. */
+            /* Remember this network as the last successful one. */
             Wifi* wifi = furi_record_open(RECORD_WIFI);
             wifi_mark_connected(wifi, cu.ssid);
             furi_record_close(RECORD_WIFI);

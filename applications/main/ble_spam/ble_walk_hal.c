@@ -3,7 +3,9 @@
 #include <esp_bt.h>
 #include <esp_log.h>
 #include <esp_heap_caps.h>
+#include <esp_attr.h>
 #include <furi.h>
+#include <sdkconfig.h>
 #include <btshim.h>
 #include <string.h>
 
@@ -22,20 +24,26 @@
  * (discovery allocates more than spam's advertising), so the "HAL ready
  * free=..." log is left in to confirm walk keeps enough runtime headroom; raise
  * this if discovery is seen to OOM. */
+#if defined(CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL)
+/* T-Embed (PSRAM): NimBLE host buffers are external; internal RAM only covers
+ * the controller pool (~22 KB) plus app headroom. */
+#define BLE_WALK_MIN_FREE_INTERNAL (32 * 1024)
+#else
 #define BLE_WALK_MIN_FREE_INTERNAL (54 * 1024)
+#endif
 
 #define TAG "BleWalkHal"
 
-static BleWalkDevice s_devices[BLE_WALK_MAX_DEVICES];
+static EXT_RAM_BSS_ATTR BleWalkDevice s_devices[BLE_WALK_MAX_DEVICES];
 static uint16_t s_device_count = 0;
 static volatile bool s_scanning = false;
 static volatile bool s_disc_active = false;
 
-static BleWalkService s_services[BLE_WALK_MAX_SERVICES];
+static EXT_RAM_BSS_ATTR BleWalkService s_services[BLE_WALK_MAX_SERVICES];
 static uint16_t s_service_count = 0;
 static volatile bool s_services_ready = false;
 
-static BleWalkChar s_chars[BLE_WALK_MAX_CHARS];
+static EXT_RAM_BSS_ATTR BleWalkChar s_chars[BLE_WALK_MAX_CHARS];
 static uint16_t s_char_count = 0;
 static volatile bool s_chars_ready = false;
 
@@ -267,10 +275,27 @@ static int walk_write_cb(uint16_t conn_handle, const struct ble_gatt_error* erro
 // Lifecycle
 // ---------------------------------------------------------------------------
 
+static void ble_walk_hal_restore_bt(void) {
+    Bt* bt = furi_record_open(RECORD_BT);
+    bt_start_stack(bt);
+    furi_record_close(RECORD_BT);
+}
+
+/* Undo a failed borrow: clean up any partially initialized controller before
+ * asking btshim to bring its own stack back. */
+static void ble_walk_hal_abort_bringup(void) {
+    bt_radio_teardown(1000);
+    ble_walk_hal_restore_bt();
+}
+
 bool ble_walk_hal_start(void) {
     if(s_hal_started) {
-        ESP_LOGI(TAG, "BLE Walk HAL already started");
-        return true;
+        if(furi_ble_stack_is_up()) {
+            ESP_LOGI(TAG, "BLE Walk HAL already started");
+            return true;
+        }
+        ESP_LOGW(TAG, "BLE Walk HAL stale (stack down), restarting");
+        s_hal_started = false;
     }
 
     // WiFi released the BLE controller's RAM this boot — it cannot be re-inited
@@ -296,6 +321,7 @@ bool ble_walk_hal_start(void) {
             "Not enough RAM for BLE walk: %u free, need >= %u",
             (unsigned)free_internal,
             (unsigned)BLE_WALK_MIN_FREE_INTERNAL);
+        ble_walk_hal_abort_bringup();
         return false;
     }
 
@@ -304,6 +330,7 @@ bool ble_walk_hal_start(void) {
      * registration — each procedure carries its own callback). */
     if(!furi_ble_stack_start(&walk_stack_hooks, NULL)) {
         ESP_LOGE(TAG, "BLE stack start failed");
+        ble_walk_hal_abort_bringup();
         return false;
     }
 
@@ -319,30 +346,34 @@ bool ble_walk_hal_start(void) {
 }
 
 void ble_walk_hal_stop(void) {
+    /* Idempotent: on_exit handlers can run again after Back cleanup, and a
+     * scene may be unwound twice. Only the module that owns the borrowed
+     * stack may tear it down. */
+    if(!s_hal_started) return;
+
     ESP_LOGI(TAG, "Stopping BLE Walk HAL...");
 
-    if(s_connected) {
-        ble_gap_terminate(s_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
-        furi_delay_ms(100);
-    }
-    if(s_disc_active) {
-        ble_gap_disc_cancel();
-        furi_delay_ms(50);
+    if(furi_ble_stack_is_up()) {
+        if(s_connected) {
+            ble_gap_terminate(s_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+            furi_delay_ms(100);
+        }
+        if(s_disc_active) {
+            ble_gap_disc_cancel();
+            furi_delay_ms(50);
+        }
     }
     s_connected = false;
     s_disc_active = false;
     s_scanning = false;
+    s_hal_started = false;
 
     /* Centralized teardown with bounded status polling; this also fixes the
      * old dead "deinit when already IDLE" branch that left the controller
      * INITED (RAM not reclaimed) on this path. */
     bt_radio_teardown(1000);
+    ble_walk_hal_restore_bt();
 
-    Bt* bt = furi_record_open(RECORD_BT);
-    bt_start_stack(bt);
-    furi_record_close(RECORD_BT);
-
-    s_hal_started = false;
     ESP_LOGI(TAG, "BLE Walk HAL stopped");
 }
 
@@ -351,6 +382,7 @@ void ble_walk_hal_stop(void) {
 // ---------------------------------------------------------------------------
 
 bool ble_walk_hal_start_scan(void) {
+    if(!s_hal_started || !furi_ble_stack_is_up()) return false;
     // Preserve the existing device list — the scan keeps populating it. On
     // first start after ble_walk_hal_start() the list is already empty (HAL
     // init zeroes it), so no explicit clear is needed here. Callers that
@@ -387,6 +419,14 @@ bool ble_walk_hal_start_scan(void) {
 }
 
 void ble_walk_hal_stop_scan(void) {
+    s_scanning = false;
+    /* Back handlers may stop the HAL before scene_manager calls on_exit, so
+     * on_exit can reach here with the NimBLE host already deinitialized.
+     * Never call a NimBLE GAP API after teardown. */
+    if(!furi_ble_stack_is_up()) {
+        s_disc_active = false;
+        return;
+    }
     if(s_disc_active || ble_gap_disc_active()) {
         /* ble_gap_disc_cancel() disables scanning synchronously and clears the
          * host state, but it does NOT emit BLE_GAP_EVENT_DISC_COMPLETE, so the
@@ -397,7 +437,6 @@ void ble_walk_hal_stop_scan(void) {
         ble_gap_disc_cancel();
     }
     s_disc_active = false;
-    s_scanning = false;
 }
 
 bool ble_walk_hal_is_scanning(void) {
@@ -414,6 +453,7 @@ BleWalkDevice* ble_walk_hal_get_devices(uint16_t* count) {
 // ---------------------------------------------------------------------------
 
 bool ble_walk_hal_connect(BleWalkDevice* device, volatile bool* abort_flag) {
+    if(!s_hal_started || !furi_ble_stack_is_up()) return false;
     ble_walk_hal_stop_scan();
     furi_delay_ms(100);
 
@@ -440,9 +480,9 @@ bool ble_walk_hal_connect(BleWalkDevice* device, volatile bool* abort_flag) {
         return false;
     }
 
-    // Wait for connection (max 4s) — abortable
+    // Wait for connection (max 4s) — abortable, and bail if the host drops
     bool aborted = false;
-    for(int i = 0; i < 80 && !s_connected; i++) {
+    for(int i = 0; i < 80 && !s_connected && furi_ble_stack_is_up(); i++) {
         if(abort_flag && *abort_flag) {
             aborted = true;
             ESP_LOGW(TAG, "connect aborted after %d ms", i * 50);
@@ -453,6 +493,8 @@ bool ble_walk_hal_connect(BleWalkDevice* device, volatile bool* abort_flag) {
 
     if(!s_connected) {
         ESP_LOGW(TAG, "Connection %s, cancelling", aborted ? "aborted" : "timeout after 4s");
+        /* Never call NimBLE after the shared host was torn down. */
+        if(!furi_ble_stack_is_up()) return false;
         /* Cancel the pending attempt (or terminate if the link came up in
          * between the flag poll and this check). */
         if(ble_gap_conn_cancel() != 0) {
@@ -462,7 +504,7 @@ bool ble_walk_hal_connect(BleWalkDevice* device, volatile bool* abort_flag) {
             // Normal timeout path: short grace window for stack callbacks,
             // but stay abortable so the GUI thread doesn't have to wait the
             // full window when the user backs out.
-            for(int i = 0; i < 10; i++) {
+            for(int i = 0; i < 10 && furi_ble_stack_is_up(); i++) {
                 if(abort_flag && *abort_flag) break;
                 furi_delay_ms(20);
             }
@@ -473,6 +515,10 @@ bool ble_walk_hal_connect(BleWalkDevice* device, volatile bool* abort_flag) {
 
 void ble_walk_hal_disconnect(void) {
     if(!s_connected) return;
+    if(!furi_ble_stack_is_up()) {
+        s_connected = false;
+        return;
+    }
 
     ESP_LOGI(TAG, "Disconnecting conn_handle=%u...", s_conn_handle);
     ble_gap_terminate(s_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
@@ -491,7 +537,7 @@ bool ble_walk_hal_is_connected(void) {
 }
 
 bool ble_walk_hal_discover_services(void) {
-    if(!s_connected) return false;
+    if(!s_connected || !furi_ble_stack_is_up()) return false;
 
     s_service_count = 0;
     s_services_ready = false;
@@ -515,7 +561,7 @@ BleWalkService* ble_walk_hal_get_services(uint16_t* count) {
 }
 
 bool ble_walk_hal_discover_chars(BleWalkService* service) {
-    if(!s_connected) return false;
+    if(!s_connected || !furi_ble_stack_is_up()) return false;
 
     s_char_count = 0;
     s_chars_ready = false;
@@ -541,7 +587,7 @@ BleWalkChar* ble_walk_hal_get_chars(uint16_t* count) {
 }
 
 bool ble_walk_hal_read_char(uint16_t handle) {
-    if(!s_connected) return false;
+    if(!s_connected || !furi_ble_stack_is_up()) return false;
 
     s_read_ready = false;
     s_read_len = 0;
@@ -568,7 +614,7 @@ uint8_t ble_walk_hal_get_read_status(void) {
 }
 
 bool ble_walk_hal_write_char(uint16_t handle, const uint8_t* data, uint16_t len) {
-    if(!s_connected) return false;
+    if(!s_connected || !furi_ble_stack_is_up()) return false;
 
     /* Write WITH response, like the old ESP_GATT_WRITE_TYPE_RSP path. */
     struct os_mbuf* om = ble_hs_mbuf_from_flat(data, len);

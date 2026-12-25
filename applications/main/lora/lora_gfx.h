@@ -40,23 +40,33 @@
 #define LORA_GFX_FONT_HEIGHT  7
 
 typedef struct {
-    uint16_t* buf; /* width * (y1 - y0) pixels; row 0 is y0 */
-    int16_t width;
-    int16_t height;
-    int16_t y0;
+    uint16_t* buf; /* physical stripe: stride * stripe_rows pixels */
+    int16_t stride; /* physical panel row stride */
+    int16_t stripe_y0; /* physical first row of this stripe */
+    int16_t stripe_rows; /* physical rows in this stripe */
+    int16_t x_off; /* physical column of logical x=0 */
+    int16_t y_off; /* physical row of logical y=0 */
+    int16_t width; /* logical view width (240) */
+    int16_t height; /* logical view height (135) */
+    int16_t y0; /* logical y clipped to this stripe */
     int16_t y1;
 } LoraGfx;
 
-/* Point the canvas at one stripe: rows [y0, y0 + rows) of the screen. */
+/* Point the canvas at one physical stripe and a centered logical viewport. */
 void lora_gfx_begin(
     LoraGfx* gfx,
     uint16_t* buf,
-    int16_t width,
-    int16_t height,
-    int16_t y0,
-    int16_t rows);
+    int16_t stride,
+    int16_t stripe_y0,
+    int16_t rows,
+    int16_t x_off,
+    int16_t y_off,
+    int16_t view_width,
+    int16_t view_height);
 
+/* Clear the whole physical stripe (panel bars) / the logical viewport. */
 void lora_gfx_clear(LoraGfx* gfx, uint16_t color);
+void lora_gfx_clear_view(LoraGfx* gfx, uint16_t color);
 
 void lora_gfx_fill(LoraGfx* gfx, int x, int y, int w, int h, uint16_t color);
 void lora_gfx_frame(LoraGfx* gfx, int x, int y, int w, int h, uint16_t color);

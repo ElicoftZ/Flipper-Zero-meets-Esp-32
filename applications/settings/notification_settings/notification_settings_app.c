@@ -109,11 +109,11 @@ const uint32_t delay_value[DELAY_COUNT] =
 
 
 // --- NIGHT SHIFT ---
-#define NIGHT_SHIFT_COUNT 7
-const char* const night_shift_text[NIGHT_SHIFT_COUNT] =
-    {"OFF", "-10%", "-20%", "-30%", "-40%", "-50%", "-60%"};
+#define NIGHT_SHIFT_COUNT 9
+const char* const night_shift_text[NIGHT_SHIFT_COUNT] = {
+    "OFF", "-10%", "-20%", "-30%", "-40%", "-50%", "-60%", "-70%", "-80%"};
 const float night_shift_value[NIGHT_SHIFT_COUNT] = {
-    1.0f, 0.9f, 0.8f, 0.7f, 0.6f, 0.5f, 0.4f,
+    1.0f, 0.9f, 0.8f, 0.7f, 0.6f, 0.5f, 0.4f, 0.3f, 0.2f,
 };
 
 #define NIGHT_SHIFT_START_COUNT 14

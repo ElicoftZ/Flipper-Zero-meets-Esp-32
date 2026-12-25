@@ -1,6 +1,7 @@
 #include "nrf24_wifi_scan.h"
 
 #include <furi_hal_rtc.h>
+#include <btshim.h>
 #include <esp_event.h>
 #include <esp_log.h>
 #include <esp_netif.h>
@@ -54,12 +55,28 @@ static void wifi_scan_task(void* arg) {
     req->result = false;
 
     furi_hal_rtc_boot_sync_abort();
+
+    /* BLE and WiFi share the radio/RAM: suspend the BLE stack for the scan
+     * (reversible, restored on every exit path below). */
+    bool bt_was_on = false;
+    {
+        Bt* bt = furi_record_open(RECORD_BT);
+        const BtStatus st = bt_get_status(bt);
+        bt_was_on = st == BtStatusAdvertising || st == BtStatusConnected;
+        if(bt_was_on) bt_stop_stack(bt);
+        furi_record_close(RECORD_BT);
+        if(bt_was_on) bt_wait_radio_idle(500);
+    }
+
     if(!wifi_init_once()) goto done;
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     cfg.static_rx_buf_num = 2;
     cfg.dynamic_rx_buf_num = 4;
     cfg.dynamic_tx_buf_num = 4;
+    cfg.ampdu_rx_enable = 0;
+    cfg.ampdu_tx_enable = 0;
+    cfg.nvs_enable = 0;
 
     esp_err_t err = esp_wifi_init(&cfg);
     if(err != ESP_OK) {
@@ -111,6 +128,11 @@ static void wifi_scan_task(void* arg) {
     req->result = true;
 
 done:
+    if(bt_was_on) {
+        Bt* bt = furi_record_open(RECORD_BT);
+        bt_start_stack_async(bt);
+        furi_record_close(RECORD_BT);
+    }
     taskENTER_CRITICAL(&req->mux);
     req->task_done = true;
     bool gone = req->caller_gone;

@@ -2,6 +2,7 @@
 #include "lora_app.h"
 
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <furi_hal_power.h>
 #include <furi_hal_version.h>
 
@@ -1167,15 +1168,18 @@ bool lora_ble_start(LoraApp* app) {
 
     const size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     const size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
-    if(free_internal < LORA_BLE_MIN_FREE_INTERNAL ||
-       largest_internal < LORA_BLE_MIN_LARGEST_INTERNAL) {
+    const size_t ble_min_free =
+        furi_hal_internal_budget(LORA_BLE_MIN_FREE_INTERNAL, LORA_BLE_PSRAM_MIN_FREE_INTERNAL);
+    const size_t ble_min_largest = furi_hal_internal_budget(
+        LORA_BLE_MIN_LARGEST_INTERNAL, LORA_BLE_PSRAM_MIN_LARGEST_INTERNAL);
+    if(free_internal < ble_min_free || largest_internal < ble_min_largest) {
         FURI_LOG_W(
             TAG,
             "ble gate: %u B free, %u B largest; need %u B free, %u B largest",
             (unsigned)free_internal,
             (unsigned)largest_internal,
-            (unsigned)LORA_BLE_MIN_FREE_INTERNAL,
-            (unsigned)LORA_BLE_MIN_LARGEST_INTERNAL);
+            (unsigned)ble_min_free,
+            (unsigned)ble_min_largest);
         lora_app_notice(
             app,
             "Phone BLE",
@@ -1349,18 +1353,22 @@ void lora_ble_node_info(
 }
 
 bool lora_ble_take_text(LoraApp* app, LoraBleTx* out) {
-    LoraBle* ble = app ? app->ble : NULL;
-    if(!ble || !out) return false;
+    if(!app || !out) return false;
 
     bool got = false;
-    furi_mutex_acquire(ble->lock, FuriWaitForever);
-    if(ble->tx_pending) {
-        out->to = ble->tx_to;
-        out->length = ble->tx_len;
-        memcpy(out->text, ble->tx_text, ble->tx_len);
-        ble->tx_pending = false;
-        got = true;
+    furi_mutex_acquire(app->lock, FuriWaitForever);
+    LoraBle* ble = app->ble;
+    if(ble) {
+        furi_mutex_acquire(ble->lock, FuriWaitForever);
+        if(ble->tx_pending) {
+            out->to = ble->tx_to;
+            out->length = ble->tx_len;
+            memcpy(out->text, ble->tx_text, ble->tx_len);
+            ble->tx_pending = false;
+            got = true;
+        }
+        furi_mutex_release(ble->lock);
     }
-    furi_mutex_release(ble->lock);
+    furi_mutex_release(app->lock);
     return got;
 }

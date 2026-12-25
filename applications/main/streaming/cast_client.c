@@ -37,6 +37,10 @@
 #define SESSION_MIN_FREE_INTERNAL \
     (SESSION_STACK_INTERNAL_BYTES + RX_BUF + PL_BUF + 8192)
 #define SESSION_MIN_LARGEST_INTERNAL (SESSION_STACK_INTERNAL_BYTES + 2048)
+/* T-Embed (PSRAM): session stack, RX/TX buffers and TLS heap prefer PSRAM;
+ * internal RAM only needs TCB/socket control blocks. */
+#define SESSION_PSRAM_MIN_FREE_INTERNAL (8 * 1024)
+#define SESSION_PSRAM_MIN_LARGEST_INTERNAL (4 * 1024)
 
 #define NS_CONNECTION "urn:x-cast:com.google.cast.tp.connection"
 #define NS_HEARTBEAT  "urn:x-cast:com.google.cast.tp.heartbeat"
@@ -656,16 +660,19 @@ bool cast_start(
     wlan_hal_heap_trace(TAG, "Cast", "session open");
     const size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     const size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
-    if(free_internal < SESSION_MIN_FREE_INTERNAL ||
-       largest_internal < SESSION_MIN_LARGEST_INTERNAL) {
+    const size_t min_free =
+        furi_hal_internal_budget(SESSION_MIN_FREE_INTERNAL, SESSION_PSRAM_MIN_FREE_INTERNAL);
+    const size_t min_largest =
+        furi_hal_internal_budget(SESSION_MIN_LARGEST_INTERNAL, SESSION_PSRAM_MIN_LARGEST_INTERNAL);
+    if(free_internal < min_free || largest_internal < min_largest) {
         set_cast_err("Not enough RAM");
         ESP_LOGW(
             TAG,
             "session refused: %u B free, %u B largest (need %u / %u)",
             (unsigned)free_internal,
             (unsigned)largest_internal,
-            (unsigned)SESSION_MIN_FREE_INTERNAL,
-            (unsigned)SESSION_MIN_LARGEST_INTERNAL);
+            (unsigned)min_free,
+            (unsigned)min_largest);
         return false;
     }
 

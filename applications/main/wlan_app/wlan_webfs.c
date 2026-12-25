@@ -9,7 +9,6 @@
 #include "wlan_webfs.h"
 #include "wlan_hal.h"
 #include "wlan_mitm_server.h"
-#include "wifi.h"
 
 #include <esp_wifi.h>
 #include <esp_netif.h>
@@ -51,6 +50,8 @@
 
 #define WEBFS_MIN_FREE_INTERNAL    (56 * 1024)
 #define WEBFS_MIN_LARGEST_INTERNAL (28 * 1024)
+#define WEBFS_PSRAM_MIN_FREE_INTERNAL (24 * 1024)
+#define WEBFS_PSRAM_MIN_LARGEST_INTERNAL (12 * 1024)
 
 /* STA mode runs beside an already-started WiFi stack: the HTTP task stack, its
  * TCB and the bounded IO chunk are all that is allocated here. Refuse below
@@ -58,6 +59,8 @@
 #define WEBFS_STA_MIN_FREE_INTERNAL \
     (WEBFS_STACK_INTERNAL_BYTES + WEBFS_IO_CHUNK_INTERNAL + 4096)
 #define WEBFS_STA_MIN_LARGEST_INTERNAL (WEBFS_STACK_INTERNAL_BYTES + 2048)
+#define WEBFS_STA_PSRAM_MIN_FREE_INTERNAL (8 * 1024)
+#define WEBFS_STA_PSRAM_MIN_LARGEST_INTERNAL (4 * 1024)
 
 /* ---- state ------------------------------------------------ */
 
@@ -1524,10 +1527,10 @@ static void webfs_sta_stop_worker(void* arg) {
 
 static void webfs_restore_bt_if_needed(void) {
     if(s_bt_was_on) {
-        Bt* bt = furi_record_open(RECORD_BT);
-        bt_start_stack(bt);
-        furi_record_close(RECORD_BT);
         s_bt_was_on = false;
+        Bt* bt = furi_record_open(RECORD_BT);
+        bt_start_stack_async(bt);
+        furi_record_close(RECORD_BT);
     }
 }
 
@@ -1562,7 +1565,9 @@ bool wlan_webfs_start_ap(const char* ssid, const char* password) {
     }
 
     Bt* bt = furi_record_open(RECORD_BT);
-    s_bt_was_on = bt_is_enabled(bt);
+    const BtStatus bt_status = bt_get_status(bt);
+    s_bt_was_on =
+        bt_status == BtStatusAdvertising || bt_status == BtStatusConnected;
     if(s_bt_was_on) bt_stop_stack(bt);
     furi_record_close(RECORD_BT);
 
@@ -1570,13 +1575,18 @@ bool wlan_webfs_start_ap(const char* ssid, const char* password) {
         heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     size_t largest_internal =
         heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if(free_internal < WEBFS_MIN_FREE_INTERNAL ||
-       largest_internal < WEBFS_MIN_LARGEST_INTERNAL) {
+    const size_t ap_min_free = furi_hal_internal_budget(
+        WEBFS_MIN_FREE_INTERNAL, WEBFS_PSRAM_MIN_FREE_INTERNAL);
+    const size_t ap_min_largest = furi_hal_internal_budget(
+        WEBFS_MIN_LARGEST_INTERNAL, WEBFS_PSRAM_MIN_LARGEST_INTERNAL);
+    if(free_internal < ap_min_free || largest_internal < ap_min_largest) {
         ESP_LOGW(
             TAG,
-            "start AP refused: %u B free, %u B largest",
+            "start AP refused: %u B free, %u B largest (need %u / %u)",
             (unsigned)free_internal,
-            (unsigned)largest_internal);
+            (unsigned)largest_internal,
+            (unsigned)ap_min_free,
+            (unsigned)ap_min_largest);
         status_fail(WlanWebFsErrorHeap);
         webfs_restore_bt_if_needed();
         return false;
@@ -1623,13 +1633,18 @@ bool wlan_webfs_start_sta(void) {
         heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     size_t largest_internal =
         heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if(free_internal < WEBFS_STA_MIN_FREE_INTERNAL ||
-       largest_internal < WEBFS_STA_MIN_LARGEST_INTERNAL) {
+    const size_t sta_min_free = furi_hal_internal_budget(
+        WEBFS_STA_MIN_FREE_INTERNAL, WEBFS_STA_PSRAM_MIN_FREE_INTERNAL);
+    const size_t sta_min_largest = furi_hal_internal_budget(
+        WEBFS_STA_MIN_LARGEST_INTERNAL, WEBFS_STA_PSRAM_MIN_LARGEST_INTERNAL);
+    if(free_internal < sta_min_free || largest_internal < sta_min_largest) {
         ESP_LOGW(
             TAG,
-            "start STA refused: %u B free, %u B largest",
+            "start STA refused: %u B free, %u B largest (need %u / %u)",
             (unsigned)free_internal,
-            (unsigned)largest_internal);
+            (unsigned)largest_internal,
+            (unsigned)sta_min_free,
+            (unsigned)sta_min_largest);
         status_fail(WlanWebFsErrorHeap);
         return false;
     }
@@ -1651,17 +1666,9 @@ void wlan_webfs_stop(void) {
     bool ap = s_is_ap;
     if(ap) {
         wlan_hal_run_in_worker(webfs_ap_stop_worker, NULL);
-        /* Same policy as Evil Portal: leaving an AP session returns its RAM
-         * without reserving anything for Bluetooth; BLE returns after a
-         * reboot or when the user re-enables it. */
-        s_bt_was_on = false;
-        if(wlan_hal_is_user_enabled()) {
-            /* The built-in SoftAP took the radio away from the global STA:
-             * hand it back so the WiFi service reconnects the saved network. */
-            Wifi* wifi = furi_record_open(RECORD_WIFI);
-            wifi_enable(wifi);
-            furi_record_close(RECORD_WIFI);
-        }
+        /* The AP worker has torn WiFi down, so hand the radio back to BLE if
+         * it was advertising/connected before the AP started. */
+        webfs_restore_bt_if_needed();
     } else {
         wlan_hal_run_in_worker(webfs_sta_stop_worker, NULL);
     }

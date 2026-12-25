@@ -4,6 +4,10 @@
 #include <applications.h>
 #include <loader/loader.h>
 #include <storage/storage.h>
+#include <gui/canvas.h>
+#include <gui/gui.h>
+#include <gui/icon_i.h>
+#include <assets_icons.h>
 #include <momentum/momentum.h>
 #include <btshim.h>
 #include <wifi/wlan_hal.h>
@@ -25,6 +29,39 @@
 
 
 static const char* TAG = "Main";
+
+static void momentum_boot_screen_show(void) {
+    /* Keep the stock striped Apps glyph on boot. */
+    const Icon boot_apps_icon = I_Apps_10px;
+    Gui* gui = furi_record_open(RECORD_GUI);
+    Canvas* canvas = gui_direct_draw_acquire(gui);
+    canvas_reset(canvas);
+    canvas_set_color(canvas, ColorBlack);
+
+    /* Direct port of Momentum-Firmware boot drawing. Local canvas colour
+     * handling applies the selected LCD/UI foreground colour (and dark mode),
+     * so the MNTN wordmark keeps the same colour behaviour without swapping
+     * the display palette underneath the GUI service. */
+    canvas_draw_icon(canvas, 33, 16, &I_Updating_Logo_62x15);
+    canvas_draw_icon(canvas, 19, 44, &I_SDcardMounted_11x8);
+    canvas_commit(canvas);
+    furi_delay_ms(100);
+    canvas_draw_icon(canvas, 39, 43, &I_dir_10px);
+    canvas_commit(canvas);
+    furi_delay_ms(100);
+    canvas_draw_icon(canvas, 59, 42, &boot_apps_icon);
+    canvas_commit(canvas);
+    furi_delay_ms(100);
+    canvas_draw_icon(canvas, 79, 44, &I_Rpc_active_7x8);
+    canvas_commit(canvas);
+    furi_delay_ms(100);
+    canvas_draw_icon(canvas, 99, 44, &I_Hidden_window_9x8);
+    canvas_commit(canvas);
+    furi_delay_ms(500);
+
+    gui_direct_draw_release(gui);
+    furi_record_close(RECORD_GUI);
+}
 
 /* Event/render services that never initiate flash or NVS writes from their
  * own tasks. Keeping their stacks in PSRAM preserves scarce internal DRAM for
@@ -271,14 +308,6 @@ static bool boot_sync_connect_ap(const char* ssid, const char* pswd) {
 
 static void boot_time_sync_task(void* arg) {
     UNUSED(arg);
-    if(wlan_hal_is_user_enabled()) {
-        /* The WiFi service owns the radio while its global switch is on: it
-         * reconnects the saved network and runs the NTP sync on connect, so a
-         * second esp_wifi_init from this task would fight the service's STA. */
-        ESP_LOGI(TAG, "BootTimeSync: WiFi service is on, skipping");
-        vTaskDelete(NULL);
-        return;
-    }
     if(!has_any_boot_wifi_creds()) {
         ESP_LOGI(TAG, "BootTimeSync: no WiFi creds in /ext/wifi or NVS, skipping");
         vTaskDelete(NULL);
@@ -496,6 +525,16 @@ void app_main(void) {
     heap_caps_print_heap_info(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
 
     for(size_t i = 0; i < FLIPPER_SERVICES_COUNT; i++) {
+        /* Draw the Momentum splash immediately before the desktop service so
+         * no desktop frame can flash underneath it. Storage (and therefore
+         * momentum_settings_load()) has already run before desktop in the
+         * service order. */
+        if(FLIPPER_SERVICES[i].appid &&
+           strcmp(FLIPPER_SERVICES[i].appid, "desktop") == 0) {
+            furi_delay_ms(100);
+            momentum_boot_screen_show();
+        }
+
         FuriThread* thread;
         if(service_stack_is_psram_safe(FLIPPER_SERVICES[i].appid)) {
             thread = furi_thread_alloc_service_psram(

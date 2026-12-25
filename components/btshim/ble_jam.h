@@ -21,6 +21,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <sdkconfig.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -31,7 +32,13 @@ extern "C" {
  * host, the rest is the floor for the running app/GUI. Below this,
  * nimble_port_init() runs out of internal RAM and aborts inside ESP-IDF
  * instead of returning an error, so every start path checks first. */
+#if defined(CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL)
+/* T-Embed (PSRAM): NimBLE host buffers are external; only the controller pool
+ * needs internal RAM. */
+#define BLE_JAM_MIN_FREE_INTERNAL (32 * 1024)
+#else
 #define BLE_JAM_MIN_FREE_INTERNAL (48 * 1024)
+#endif
 
 /* Advertising interval, in milliseconds. 20 ms is the fastest non-connectable
  * interval this controller accepts (HCI min for ADV_NONCONN_IND is 100 ms; the

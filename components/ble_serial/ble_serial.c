@@ -840,7 +840,9 @@ void ble_serial_free(BleSerial* serial) {
 
     serial_lock_global();
     if(serial_state.advertising) {
-        ble_gap_adv_stop();
+        if(furi_ble_stack_is_up()) {
+            ble_gap_adv_stop();
+        }
         serial_state.advertising = false;
     }
     serial_state.advertising_requested = false;
@@ -983,7 +985,9 @@ void ble_serial_stop_advertising(void) {
     serial_lock_global();
     serial_state.advertising_requested = false;
     if(serial_state.advertising) {
-        ble_gap_adv_stop();
+        if(furi_ble_stack_is_up()) {
+            ble_gap_adv_stop();
+        }
         serial_state.advertising = false;
     }
     serial_unlock_global();

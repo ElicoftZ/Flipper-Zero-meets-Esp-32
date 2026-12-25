@@ -20,6 +20,7 @@
 #include <string.h>
 
 #include <furi.h>
+#include <esp_attr.h>
 #include <input/input.h>
 
 extern "C" int wolf3d_is_ingame(void);
@@ -45,7 +46,7 @@ namespace sc {
 namespace {
 
 constexpr int EVENT_QUEUE_SIZE = 32;
-SDL_Event       s_queue[EVENT_QUEUE_SIZE];
+EXT_RAM_BSS_ATTR SDL_Event       s_queue[EVENT_QUEUE_SIZE];
 volatile uint8_t s_q_wr = 0;
 volatile uint8_t s_q_rd = 0;
 FuriMutex*      s_q_mutex = nullptr;

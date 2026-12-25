@@ -61,6 +61,8 @@
  * instead of failing half-way through mbedTLS setup. */
 #define ATV_MIN_FREE_INTERNAL (28 * 1024)
 #define ATV_MIN_LARGEST_INTERNAL (ATV_WORKER_STACK_INTERNAL_BYTES + 2048)
+#define ATV_PSRAM_MIN_FREE_INTERNAL (10 * 1024)
+#define ATV_PSRAM_MIN_LARGEST_INTERNAL (4 * 1024)
 
 // Client-cert persistence (shared across all TVs — the TV remembers our cert).
 #define ATV_DIR "/ext/wifi/androidtv"
@@ -1173,15 +1175,18 @@ WlanAndroidTv* wlan_androidtv_alloc(void) {
     wlan_hal_heap_trace(TAG, "ATV", "open");
     const size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     const size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
-    if(free_internal < ATV_MIN_FREE_INTERNAL ||
-       largest_internal < ATV_MIN_LARGEST_INTERNAL) {
+    const size_t min_free =
+        furi_hal_internal_budget(ATV_MIN_FREE_INTERNAL, ATV_PSRAM_MIN_FREE_INTERNAL);
+    const size_t min_largest =
+        furi_hal_internal_budget(ATV_MIN_LARGEST_INTERNAL, ATV_PSRAM_MIN_LARGEST_INTERNAL);
+    if(free_internal < min_free || largest_internal < min_largest) {
         ESP_LOGW(
             TAG,
             "alloc refused: %u B free, %u B largest (need %u / %u)",
             (unsigned)free_internal,
             (unsigned)largest_internal,
-            (unsigned)ATV_MIN_FREE_INTERNAL,
-            (unsigned)ATV_MIN_LARGEST_INTERNAL);
+            (unsigned)min_free,
+            (unsigned)min_largest);
         return NULL;
     }
     FuriHalPsramStatus alloc_status = FuriHalPsramNoPsram;

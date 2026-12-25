@@ -106,22 +106,44 @@ static const uint8_t python_font5x7[95][5] = {
 void python_gfx_begin(
     PythonGfx* gfx,
     uint16_t* buf,
-    int16_t width,
-    int16_t height,
-    int16_t y0,
-    int16_t rows) {
+    int16_t stride,
+    int16_t stripe_y0,
+    int16_t rows,
+    int16_t x_off,
+    int16_t y_off,
+    int16_t view_width,
+    int16_t view_height) {
     furi_check(gfx);
     gfx->buf = buf;
-    gfx->width = width;
-    gfx->height = height;
-    gfx->y0 = y0;
-    gfx->y1 = (int16_t)(y0 + rows);
+    gfx->stride = stride;
+    gfx->stripe_y0 = stripe_y0;
+    gfx->stripe_rows = rows;
+    gfx->x_off = x_off;
+    gfx->y_off = y_off;
+    gfx->width = view_width;
+    gfx->height = view_height;
+
+    int ly0 = stripe_y0 - y_off;
+    if(ly0 < 0) ly0 = 0;
+    int ly1 = stripe_y0 + rows - y_off;
+    if(ly1 > view_height) ly1 = view_height;
+    gfx->y0 = (int16_t)ly0;
+    gfx->y1 = (int16_t)ly1;
 }
 
 void python_gfx_clear(PythonGfx* gfx, uint16_t color) {
     if(!gfx || !gfx->buf) return;
-    const size_t count = (size_t)gfx->width * (size_t)(gfx->y1 - gfx->y0);
+    const size_t count = (size_t)gfx->stride * (size_t)gfx->stripe_rows;
     for(size_t i = 0; i < count; i++) gfx->buf[i] = color;
+}
+
+void python_gfx_clear_view(PythonGfx* gfx, uint16_t color) {
+    if(!gfx || !gfx->buf || gfx->y0 >= gfx->y1) return;
+    for(int yy = gfx->y0; yy < gfx->y1; yy++) {
+        const int phys_y = yy + gfx->y_off - gfx->stripe_y0;
+        uint16_t* row = &gfx->buf[(size_t)phys_y * (size_t)gfx->stride + gfx->x_off];
+        for(int xx = 0; xx < gfx->width; xx++) row[xx] = color;
+    }
 }
 
 void python_gfx_fill(PythonGfx* gfx, int x, int y, int w, int h, uint16_t color) {
@@ -136,7 +158,8 @@ void python_gfx_fill(PythonGfx* gfx, int x, int y, int w, int h, uint16_t color)
     if(x0 >= x1 || y0 >= y1) return;
 
     for(int yy = y0; yy < y1; yy++) {
-        uint16_t* row = &gfx->buf[(size_t)(yy - gfx->y0) * (size_t)gfx->width];
+        const int phys_y = yy + gfx->y_off - gfx->stripe_y0;
+        uint16_t* row = &gfx->buf[(size_t)phys_y * (size_t)gfx->stride + gfx->x_off];
         for(int xx = x0; xx < x1; xx++) row[xx] = color;
     }
 }

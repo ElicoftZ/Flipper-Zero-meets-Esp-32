@@ -20,6 +20,8 @@
 #include "wlan_sd_update.h"
 #include "wlan_androidtv.h"
 #include "wlan_webfs.h"
+#include "wlan_airprint.h"
+#include "wlan_printhijack.h"
 #include "views/wlan_lan_view.h"
 #include "views/wlan_connect_view.h"
 #include "views/wlan_portscan_view.h"
@@ -292,6 +294,15 @@ struct WlanApp {
     char webfs_ssid[WLAN_WEBFS_SSID_MAX + 1];
     char webfs_pw[WLAN_WEBFS_PW_MAX + 1];
     bool webfs_flow;
+
+    // AirPrint: Puffer für die Namens-Eingabe in der Config-Scene.
+    char airprint_name[WLAN_AIRPRINT_NAME_MAX + 1];
+
+    // AirPrint Hijack: gewähltes Ziel (aus der Scan-Scene an die Hijack-Scene).
+    uint32_t airprint_hijack_ip; // network byte order
+    char airprint_hijack_name[WLAN_PRINTHIJACK_NAME_MAX];
+    uint8_t airprint_hijack_mac[6];
+    bool airprint_hijack_has_mac;
 };
 
 /** Lazily allocate the ~15 KB credential sniffer (deferred at app start so

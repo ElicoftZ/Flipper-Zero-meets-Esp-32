@@ -657,26 +657,12 @@ static bool dualboot_pick_saved_ssid(char* out, size_t out_size) {
 }
 
 static void dualboot_wifi_stop(void) {
-    if(wlan_hal_is_user_enabled()) {
-        /* Global WiFi service keeps the radio and its auto-reconnect; only
-         * kick it if a previous step left the STA down. */
-        if(wlan_hal_is_started() && !wlan_hal_is_connected()) {
-            Wifi* wifi = furi_record_open(RECORD_WIFI);
-            wifi_enable(wifi);
-            furi_record_close(RECORD_WIFI);
-        }
-        return;
-    }
     if(wlan_hal_is_started()) wlan_hal_disconnect();
     if(wlan_hal_is_started()) wlan_hal_stop();
     wlan_hal_worker_release();
 }
 
 static bool dualboot_wifi_connect(DualBoot* app, DualBootState error_return) {
-    if(!wlan_hal_is_user_enabled()) {
-        dualboot_worker_error(app, "WiFi is off", error_return);
-        return false;
-    }
     if(wlan_hal_is_started() && wlan_hal_is_connected()) return true;
 
     char ssid[33];
@@ -717,7 +703,7 @@ static bool dualboot_wifi_connect(DualBoot* app, DualBootState error_return) {
         dualboot_worker_error(app, "WiFi connect failed", error_return);
         return false;
     }
-    /* Persist the network for the global WiFi service auto-reconnect. */
+    /* Record the last connected network for status/menu metadata. */
     Wifi* wifi = furi_record_open(RECORD_WIFI);
     wifi_mark_connected(wifi, ssid);
     furi_record_close(RECORD_WIFI);
@@ -1251,10 +1237,9 @@ static int32_t dualboot_worker(void* context) {
 
 /* HTTPS/TLS and lwIP sockets need a real xTaskCreate task with an internal
  * stack on this port; the install/delete work keeps its FuriThread worker. */
-static int32_t dualboot_task_worker(void* context) {
+static void dualboot_task_worker(void* context) {
     dualboot_worker(context);
     vTaskDelete(NULL);
-    return 0;
 }
 
 static void dualboot_start_worker(DualBoot* app, DualBootWork work, bool boot_after) {

@@ -44,7 +44,7 @@ static inline size_t furi_hal_psram_total(void) {
 #endif
 }
 
-static inline size_t furi_hal_psram_free(void) {
+static inline size_t furi_hal_psram_free_size(void) {
 #ifdef ESP_PLATFORM
     if(furi_hal_psram_total() == 0) return 0;
     return heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -66,6 +66,14 @@ static inline bool furi_hal_psram_available(void) {
     return furi_hal_psram_total() > 0;
 }
 
+/* Pick an internal-RAM budget for the active board. The Cardputer has no PSRAM
+ * and needs the full no-PSRAM threshold; the T-Embed has PSRAM, so WiFi, the
+ * NimBLE host and large streaming buffers live in external RAM while internal
+ * RAM only needs to cover DMA/ISR/TCB work. */
+static inline size_t furi_hal_internal_budget(size_t no_psram_bytes, size_t psram_bytes) {
+    return furi_hal_psram_available() ? psram_bytes : no_psram_bytes;
+}
+
 static inline FuriHalPsramStatus furi_hal_psram_gate(
     size_t bytes,
     size_t* out_free,
@@ -77,7 +85,7 @@ static inline FuriHalPsramStatus furi_hal_psram_gate(
         return FuriHalPsramNoPsram;
     }
 
-    const size_t free_bytes = furi_hal_psram_free();
+    const size_t free_bytes = furi_hal_psram_free_size();
     const size_t largest = furi_hal_psram_largest();
     if(out_free) *out_free = free_bytes;
     if(out_largest) *out_largest = largest;

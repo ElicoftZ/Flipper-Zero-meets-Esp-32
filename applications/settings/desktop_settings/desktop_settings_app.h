@@ -62,7 +62,9 @@ typedef struct {
     uint8_t cc_editor_layout[DESKTOP_CONTROL_CENTER_TILE_COUNT];
     uint8_t cc_editor_tile;
     uint8_t cc_editor_selected;
+    uint8_t cc_editor_pending_choice;
     bool cc_editor_menu_tile;
+    bool cc_editor_confirm_replace;
     bool cc_editor_preview;
     bool cc_editor_custom;
     bool cc_editor_dirty;

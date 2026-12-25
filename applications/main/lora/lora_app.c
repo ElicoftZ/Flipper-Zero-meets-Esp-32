@@ -3,6 +3,7 @@
 
 #include <furi.h>
 #include <furi_hal.h>
+#include <furi_hal_memory.h>
 #include <furi_hal_version.h>
 
 #include <dialogs/dialogs.h>
@@ -438,10 +439,13 @@ void lora_app_append_log(
     app->log_head = (uint8_t)((app->log_head + 1) % LORA_LOG_COUNT);
     if(app->log_count < LORA_LOG_COUNT) app->log_count++;
     app->dirty = true;
-
-    lora_history_append_message(app, entry);
+    const LoraLogEntry saved = *entry;
 
     furi_mutex_release(app->lock);
+
+    /* SD I/O must never run while the app lock is held: the BLE/radio
+     * callbacks also take this lock and app teardown waits on them. */
+    lora_history_append_message(app, &saved);
 }
 
 static void lora_app_set_dm_unread(LoraApp* app, uint32_t src, bool unread) {
@@ -520,6 +524,9 @@ void lora_app_remember_node(
 
 void lora_app_note_ack(LoraApp* app, uint32_t id, uint8_t error) {
     if(!app || id == 0) return;
+    bool found = false;
+    uint32_t dst = 0;
+    uint32_t entry_id = 0;
     furi_mutex_acquire(app->lock, FuriWaitForever);
     for(uint8_t i = 0; i < LORA_LOG_COUNT; i++) {
         LoraLogEntry* entry = &app->log[i];
@@ -527,10 +534,13 @@ void lora_app_note_ack(LoraApp* app, uint32_t id, uint8_t error) {
         entry->ack = error == LORA_MT_ROUTING_NONE ? 1 : 2;
         entry->ack_error = error;
         app->dirty = true;
-        lora_history_append_ack(app, entry->dst, entry->id, error);
+        dst = entry->dst;
+        entry_id = entry->id;
+        found = true;
         break;
     }
     furi_mutex_release(app->lock);
+    if(found) lora_history_append_ack(app, dst, entry_id, error);
 }
 
 void lora_app_peer_name(LoraApp* app, uint32_t src, char* out, size_t out_size) {
@@ -835,15 +845,18 @@ bool lora_app_start_radio(LoraApp* app) {
     app->radio_low_ram = false;
     const size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     const size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
-    if(free_internal < LORA_RADIO_MIN_FREE_INTERNAL ||
-       largest_internal < LORA_RADIO_MIN_LARGEST_INTERNAL) {
+    const size_t radio_min_free = furi_hal_internal_budget(
+        LORA_RADIO_MIN_FREE_INTERNAL, LORA_RADIO_PSRAM_MIN_FREE_INTERNAL);
+    const size_t radio_min_largest = furi_hal_internal_budget(
+        LORA_RADIO_MIN_LARGEST_INTERNAL, LORA_RADIO_PSRAM_MIN_LARGEST_INTERNAL);
+    if(free_internal < radio_min_free || largest_internal < radio_min_largest) {
         FURI_LOG_W(
             TAG,
             "radio gate: %u B free, %u B largest; need %u B free, %u B largest",
             (unsigned)free_internal,
             (unsigned)largest_internal,
-            (unsigned)LORA_RADIO_MIN_FREE_INTERNAL,
-            (unsigned)LORA_RADIO_MIN_LARGEST_INTERNAL);
+            (unsigned)radio_min_free,
+            (unsigned)radio_min_largest);
         app->radio_low_ram = true;
         app->radio_error = true;
         return false;
@@ -1117,8 +1130,11 @@ static void lora_app_suspend_radios(void) {
 static bool lora_app_have_ram(void) {
     const size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     const size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
-    if(free_internal >= LORA_APP_MIN_FREE_INTERNAL &&
-       largest_internal >= LORA_APP_MIN_LARGEST_INTERNAL) {
+    const size_t app_min_free =
+        furi_hal_internal_budget(LORA_APP_MIN_FREE_INTERNAL, LORA_APP_PSRAM_MIN_FREE_INTERNAL);
+    const size_t app_min_largest = furi_hal_internal_budget(
+        LORA_APP_MIN_LARGEST_INTERNAL, LORA_APP_PSRAM_MIN_LARGEST_INTERNAL);
+    if(free_internal >= app_min_free && largest_internal >= app_min_largest) {
         return true;
     }
     FURI_LOG_W(
@@ -1126,8 +1142,8 @@ static bool lora_app_have_ram(void) {
         "app gate: %u B free, %u B largest; need %u B free, %u B largest",
         (unsigned)free_internal,
         (unsigned)largest_internal,
-        (unsigned)LORA_APP_MIN_FREE_INTERNAL,
-        (unsigned)LORA_APP_MIN_LARGEST_INTERNAL);
+        (unsigned)app_min_free,
+        (unsigned)app_min_largest);
     return false;
 }
 
@@ -1139,7 +1155,7 @@ static void lora_app_show_low_ram(void) {
     dialog_message_set_header(message, "Meshtasic Unavailable", 64, 8, AlignCenter, AlignTop);
     dialog_message_set_text(
         message,
-        "Not enough free RAM to\nstart the SX1262 radio on\nthis board (no PSRAM).",
+        "Not enough free RAM to\nstart the SX1262 radio.\nClose apps and retry.",
         64,
         34,
         AlignCenter,

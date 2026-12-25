@@ -2,6 +2,7 @@
 
 #include <esp_log.h>
 #include <furi.h>
+#include <esp_attr.h>
 #include <string.h>
 #include <dolphin/dolphin.h>
 
@@ -14,11 +15,6 @@
 
 #define TAG "BleTracker"
 
-/* Stack bring-up hooks: the tracker only scans, it registers no GATT
- * services. furi_ble_stack_start() is idempotent, so this is a no-op when
- * another BLE app (e.g. walk) already brought the stack up. */
-static const FuriBleStackHooks tracker_stack_hooks = {0};
-
 /* One discovery procedure at a time: the disc callback of the running one.
  * (NimBLE routes reports through the callback passed to ble_gap_disc, not a
  * global registered callback like the old Bluedroid code.) */
@@ -27,13 +23,13 @@ static volatile bool s_disc_active = false;
  * events; NimBLE starts/stops synchronously, so it is set directly. */
 static volatile bool s_scanning = false;
 
-static TrackerDevice s_devices[TRACKER_MAX_DEVICES];
+static EXT_RAM_BSS_ATTR TrackerDevice s_devices[TRACKER_MAX_DEVICES];
 static uint16_t s_device_count = 0;
 /* The table is written on the NimBLE host task (discovery callback) and read on
  * the GUI thread. get_devices() hands out a copy so a reader can never see a
  * half-written name or a row being replaced in place; only the writer touches
  * s_devices. */
-static TrackerDevice s_snapshot[TRACKER_MAX_DEVICES];
+static EXT_RAM_BSS_ATTR TrackerDevice s_snapshot[TRACKER_MAX_DEVICES];
 static StaticSemaphore_t s_table_mutex_storage;
 static SemaphoreHandle_t s_table_mutex;
 
@@ -243,11 +239,11 @@ bool ble_tracker_hal_start_scan(void) {
     if(lock) xSemaphoreGive(lock);
 
     /* The tracker owns no stack lifecycle of its own: the scenes bring the
-     * radio up through ble_walk_hal_start() (which now uses furi_ble_stack)
-     * or a previous scan session. Make sure the NimBLE host is up either way
-     * (furi_ble_stack_start is idempotent). */
-    if(!furi_ble_stack_start(&tracker_stack_hooks, NULL)) {
-        ESP_LOGE(TAG, "BLE stack start failed");
+     * radio up through ble_walk_hal_start() and tear it down through
+     * ble_walk_hal_stop(). Never start a host here behind the walk HAL's back:
+     * if it is not up, the BT service may own the radio. */
+    if(!furi_ble_stack_is_up()) {
+        ESP_LOGE(TAG, "BLE stack not up; tracker cannot scan");
         return false;
     }
 
@@ -282,6 +278,13 @@ bool ble_tracker_hal_start_scan(void) {
 }
 
 void ble_tracker_hal_stop_scan(void) {
+    s_scanning = false;
+    /* Never touch NimBLE after the shared host was torn down. Back handlers
+     * may stop the walk HAL first, then scene_manager calls on_exit here. */
+    if(!furi_ble_stack_is_up()) {
+        s_disc_active = false;
+        return;
+    }
     if(s_disc_active || ble_gap_disc_active()) {
         /* ble_gap_disc_cancel() clears the host state synchronously but does
          * not emit BLE_GAP_EVENT_DISC_COMPLETE, so the shadow flag has to be
@@ -289,7 +292,6 @@ void ble_tracker_hal_stop_scan(void) {
         ble_gap_disc_cancel();
     }
     s_disc_active = false;
-    s_scanning = false;
 }
 
 TrackerDevice* ble_tracker_hal_get_devices(uint16_t* count) {

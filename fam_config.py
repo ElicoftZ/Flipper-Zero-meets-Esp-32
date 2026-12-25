@@ -9,6 +9,7 @@ MANIFEST_ROOTS = [
 
 APP_SOURCE_OVERRIDES = {
     "desktop": "applications",
+    "desktop_settings": "applications",
     "storage": "applications",
 }
 
@@ -41,6 +42,7 @@ APPS = [
     "backup_settings",
     "module_pins_settings",
     "animation_customize",
+    "desktop_settings",
     "bt_settings",
     "clock",
     "bad_usb",
@@ -126,8 +128,16 @@ if _board == "lilygo_t_embed_cc1101":
     # WebSocket service and runtime built from components/ for PSRAM boards
     # only. No Hotspot Arcade on the Cardputer profiles.
     APPS.append("hotspot_arcade")
+    # Power Profiler: live BQ27220 fuel-gauge trace; the T-Embed carries the
+    # coulomb counter, the Cardputer profiles do not.
+    APPS.append("power_profiler")
+    # Geometry Dash: built-in T-Embed game (level files live on the SD card
+    # under /ext/apps_data/geometry_flip).
+    APPS.append("geometry_dash")
+    # Macro Pad: T-Embed encoder/keyboard pad; also enabled for Cardputer ADV
+    # above. Only boards with the shared app implementation are listed.
+    APPS.append("macro_pad")
 if _board == "m5stack_cardputer_adv":
-    APPS.append("desktop_settings")
     APPS.append("macro_pad")
     # Meshtasic (Meshtastic node) on the SX1262. Only the ADV board exposes the
     # Cap LoRa pins (BOARD_PIN_LORA_NSS and friends), so it is not built

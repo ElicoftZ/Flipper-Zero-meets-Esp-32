@@ -521,7 +521,11 @@ void furi_hal_power_shutdown(void) {
     gpio_deep_sleep_hold_en();
 #endif
 
-    /* Configure BOOT/encoder button (GPIO0) as wake-up source (active low) */
+    /* Configure BOOT/encoder button (GPIO0) as the only wake-up source (active
+     * low). Clear any wake sources left armed by the light-sleep path (timer,
+     * GPIO/encoder wake) first: they survive into deep sleep and would wake the
+     * device without an OK/BOOT press. */
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
 #if SOC_PM_SUPPORT_EXT0_WAKEUP
     esp_sleep_enable_ext0_wakeup((gpio_num_t)BOARD_PIN_BUTTON_BOOT, 0);
 #else

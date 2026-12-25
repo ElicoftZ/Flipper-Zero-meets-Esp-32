@@ -303,6 +303,10 @@ static void gui_input(Gui* gui, InputEvent* input_event) {
      * currently focused view port and return. */
     if(input_event->type == InputTypeText) {
         gui_lock(gui);
+        if(gui->direct_draw) {
+            gui_unlock(gui);
+            return;
+        }
         ViewPort* view_port = NULL;
         if(gui_is_lockdown(gui)) {
             view_port = gui_view_port_find_enabled(gui->layers[GuiLayerDesktop]);
@@ -335,7 +339,11 @@ static void gui_input(Gui* gui, InputEvent* input_event) {
     gui_lock(gui);
 
     do {
-        if(gui->direct_draw && !gui->ongoing_input_view_port) {
+        /* A direct-draw app owns the panel and consumes input through its own
+         * subscription. Never dispatch GUI events to the loader menu left
+         * underneath it: Back would close that menu and drop the user on the
+         * Desktop instead of returning to the main menu when the app exits. */
+        if(gui->direct_draw) {
             break;
         }
 
@@ -569,6 +577,10 @@ Canvas* gui_direct_draw_acquire(Gui* gui) {
 
     gui_lock(gui);
     gui->direct_draw = true;
+    /* Drop any in-flight key state from the menu underneath so it cannot keep
+     * receiving events while the direct-draw app owns the screen. */
+    gui->ongoing_input = 0;
+    gui->ongoing_input_view_port = NULL;
     gui_unlock(gui);
 
     canvas_set_orientation(gui->canvas, CanvasOrientationHorizontal);
@@ -582,11 +594,18 @@ Canvas* gui_direct_draw_acquire(Gui* gui) {
 void gui_direct_draw_release(Gui* gui) {
     furi_check(gui);
 
+    /* Direct drawing may have bypassed the GUI HAL entirely (Doom, Wolf3D use
+     * the raw panel too). Force the clear commit below to repaint the whole
+     * panel and its background margins instead of leaving app pixels behind. */
+    furi_hal_display_invalidate();
+
     canvas_reset(gui->canvas);
     canvas_commit(gui->canvas);
 
     gui_lock(gui);
     gui->direct_draw = false;
+    gui->ongoing_input = 0;
+    gui->ongoing_input_view_port = NULL;
     gui_unlock(gui);
 
     gui_update(gui);

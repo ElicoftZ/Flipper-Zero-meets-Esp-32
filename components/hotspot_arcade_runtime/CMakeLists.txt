@@ -1,9 +1,9 @@
-if(NOT DEFINED FLIPPER_BOARD)
-    set(FLIPPER_BOARD "m5stack_cardputer_adv")
-endif()
-
 # Hotspot Arcade is a T-Embed-only port; Cardputer profiles build nothing.
-if(FLIPPER_BOARD STREQUAL "lilygo_t_embed_cc1101")
+# ESP-IDF's early requirement pass does not forward -DFLIPPER_BOARD (and
+# furi_hal defaults it to Cardputer), so always capture the T-Embed dependency
+# superset there. The real configure/build pass still selects the empty branch
+# for Cardputer boards.
+if(CMAKE_BUILD_EARLY_EXPANSION OR FLIPPER_BOARD STREQUAL "lilygo_t_embed_cc1101")
     idf_component_register(
         SRCS
             "hotspot_arcade_runtime.c"

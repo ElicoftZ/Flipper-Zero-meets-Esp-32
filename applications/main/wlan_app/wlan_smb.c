@@ -47,8 +47,9 @@
 #define WLAN_SMB_SNAP_MAX_PSRAM 512
 #define WLAN_SMB_SNAP_MAX_INTERNAL 32
 #define WLAN_SMB_TIMEOUT_S 8
-#define WLAN_SMB_MIN_FREE_PSRAM (36 * 1024)
+#define WLAN_SMB_MIN_FREE_PSRAM (12 * 1024)
 #define WLAN_SMB_MIN_FREE_INTERNAL (42 * 1024)
+#define WLAN_SMB_MIN_LARGEST_PSRAM (4 * 1024)
 
 typedef enum {
     SmbCmdNone = 0,
@@ -860,7 +861,7 @@ WlanSmb* wlan_smb_alloc(void) {
     size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
     size_t min_free = psram ? WLAN_SMB_MIN_FREE_PSRAM : WLAN_SMB_MIN_FREE_INTERNAL;
-    size_t min_largest = internal_min_largest;
+    size_t min_largest = psram ? WLAN_SMB_MIN_LARGEST_PSRAM : internal_min_largest;
     if(free_internal < min_free || largest_internal < min_largest) {
         if(largest_internal < min_largest) {
             snprintf(

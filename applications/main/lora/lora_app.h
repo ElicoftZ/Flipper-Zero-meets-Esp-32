@@ -33,6 +33,15 @@
 #define LORA_RADIO_MIN_LARGEST_INTERNAL (8 * 1024)
 #define LORA_BLE_MIN_FREE_INTERNAL     (48 * 1024)
 #define LORA_BLE_MIN_LARGEST_INTERNAL  (12 * 1024)
+/* T-Embed (PSRAM): the app object/message log and SX1262 driver state live in
+ * PSRAM and the radio worker stack is PSRAM-first; NimBLE host buffers are
+ * external too, so internal RAM only covers UI DMA scratch and small TCBs. */
+#define LORA_APP_PSRAM_MIN_FREE_INTERNAL     (12 * 1024)
+#define LORA_APP_PSRAM_MIN_LARGEST_INTERNAL  (6 * 1024)
+#define LORA_RADIO_PSRAM_MIN_FREE_INTERNAL   (8 * 1024)
+#define LORA_RADIO_PSRAM_MIN_LARGEST_INTERNAL (6 * 1024)
+#define LORA_BLE_PSRAM_MIN_FREE_INTERNAL     (16 * 1024)
+#define LORA_BLE_PSRAM_MIN_LARGEST_INTERNAL  (8 * 1024)
 
 typedef enum {
     LoraInputMessage = 0,

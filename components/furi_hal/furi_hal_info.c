@@ -3,6 +3,7 @@
 #include <furi.h>
 #include <version.h>
 #include <protobuf_version.h>
+#include <esp_heap_caps.h>
 
 #include "furi_hal_version.h"
 #include "furi_hal_bt.h"
@@ -33,6 +34,17 @@ void furi_hal_info_get(PropertyValueCallback out, char sep, void* context) {
     /* Hardware identification */
     property_value_out(
         &property_context, NULL, 2, "hardware", "model", furi_hal_version_get_model_name());
+
+    /* PSRAM capability for QPuter T-Embed desktop auto-detection:
+     * hardware.psram.size in KB (0 = no PSRAM / Cardputer, >0 = T-Embed). */
+    property_value_out(
+        &property_context,
+        "%u",
+        3,
+        "hardware",
+        "psram",
+        "size",
+        (unsigned int)(heap_caps_get_total_size(MALLOC_CAP_SPIRAM) / 1024));
 
     /* UID from ESP32 MAC */
     const uint8_t* uid = furi_hal_version_uid();
@@ -93,6 +105,8 @@ void furi_hal_info_get(PropertyValueCallback out, char sep, void* context) {
             (unsigned int)api_minor);
         property_value_out(&property_context, NULL, 2, "firmware", "origin.fork", "unleashed");
         property_value_out(&property_context, NULL, 2, "firmware", "origin.git", "");
+        property_value_out(
+            &property_context, NULL, 3, "firmware", "esp32", "board", furi_hal_version_get_model_name());
     }
 
     /* Radio/BLE information */

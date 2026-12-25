@@ -116,6 +116,7 @@ static FuriMutex* pcm_mutex = NULL;
 static FuriSemaphore* pcm_sem = NULL;
 static int16_t* pcm_tx_buf = NULL;
 static volatile uint32_t pcm_sample_rate = SPEAKER_SAMPLE_RATE;
+static volatile bool pcm_rate_dirty = false;
 
 /* Background writer thread */
 static FuriThread* speaker_thread = NULL;
@@ -313,13 +314,32 @@ static int32_t speaker_writer_thread(void* context) {
         }
 
         if(mode == SpeakerModePcm) {
-            if(!pcm_tx_buf) {
+            if(!pcm_mutex) {
                 furi_delay_ms(5);
                 continue;
             }
+            furi_mutex_acquire(pcm_mutex, FuriWaitForever);
+            if(speaker_mode != SpeakerModePcm || !pcm_tx_buf) {
+                furi_mutex_release(pcm_mutex);
+                furi_delay_ms(5);
+                continue;
+            }
+
+            /* Clock changes run on the writer thread so they can never race
+             * a blocking i2s_channel_write() in this same loop. */
+            if(pcm_rate_dirty) {
+                pcm_rate_dirty = false;
+                const uint32_t rate = pcm_sample_rate ? pcm_sample_rate : SPEAKER_SAMPLE_RATE;
+                if(i2s_tx_handle && i2s_channel_enabled) {
+                    i2s_channel_disable(i2s_tx_handle);
+                    i2s_std_clk_config_t clk = I2S_STD_CLK_DEFAULT_CONFIG(rate);
+                    i2s_channel_reconfig_std_clock(i2s_tx_handle, &clk);
+                    i2s_channel_enable(i2s_tx_handle);
+                }
+            }
+
             size_t got = 0;
-            if(pcm_mutex && pcm_ring && pcm_ring_frames) {
-                furi_mutex_acquire(pcm_mutex, FuriWaitForever);
+            if(pcm_ring && pcm_ring_frames) {
                 size_t avail = pcm_count;
                 size_t take = avail < SPEAKER_PCM_CHUNK_FRAMES ? avail : SPEAKER_PCM_CHUNK_FRAMES;
                 for(size_t i = 0; i < take; i++) {
@@ -328,7 +348,6 @@ static int32_t speaker_writer_thread(void* context) {
                     pcm_tail = (pcm_tail + 1) % pcm_ring_frames;
                 }
                 pcm_count -= take;
-                furi_mutex_release(pcm_mutex);
                 got = take;
             }
 
@@ -361,6 +380,7 @@ static int32_t speaker_writer_thread(void* context) {
             if(got == 0 && pcm_sem) {
                 furi_semaphore_acquire(pcm_sem, 10);
             }
+            furi_mutex_release(pcm_mutex);
             continue;
         }
 
@@ -475,6 +495,17 @@ void furi_hal_speaker_deinit(void) {
     es8311_adc_inited = false;
 #endif
 
+    /* PCM synchronization objects are kept across stop/start and only freed
+     * here after the writer thread is gone. */
+    if(pcm_sem) {
+        furi_semaphore_free(pcm_sem);
+        pcm_sem = NULL;
+    }
+    if(pcm_mutex) {
+        furi_mutex_free(pcm_mutex);
+        pcm_mutex = NULL;
+    }
+
     /* Free buffer */
     if(wave_buffer) {
         heap_caps_free(wave_buffer);
@@ -571,7 +602,10 @@ void furi_hal_speaker_start_gdo_mirror(const GpioPin* gdo_pin, float volume) {
 bool furi_hal_speaker_pcm_start(uint32_t sample_rate) {
     if(!speaker_inited) return false;
     if(!i2s_tx_handle) return false;
+    if(sample_rate == 0) sample_rate = SPEAKER_SAMPLE_RATE;
 
+    /* Sync objects are allocated once and kept until deinit, after the
+     * writer thread is joined, so stop/start cannot free one in use. */
     if(!pcm_mutex) pcm_mutex = furi_mutex_alloc(FuriMutexTypeNormal);
     if(!pcm_sem) pcm_sem = furi_semaphore_alloc(1, 0);
     if(!pcm_mutex || !pcm_sem) return false;
@@ -580,13 +614,7 @@ bool furi_hal_speaker_pcm_start(uint32_t sample_rate) {
         pcm_tx_buf = heap_caps_malloc(
             SPEAKER_PCM_CHUNK_FRAMES * 2 * sizeof(int16_t),
             MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-        if(!pcm_tx_buf) {
-            furi_semaphore_free(pcm_sem);
-            pcm_sem = NULL;
-            furi_mutex_free(pcm_mutex);
-            pcm_mutex = NULL;
-            return false;
-        }
+        if(!pcm_tx_buf) return false;
     }
 
     if(!pcm_ring) {
@@ -617,10 +645,6 @@ bool furi_hal_speaker_pcm_start(uint32_t sample_rate) {
             if(pcm_ring) pcm_ring_frames = internal_candidates[i];
         }
         if(!pcm_ring) {
-            furi_semaphore_free(pcm_sem);
-            pcm_sem = NULL;
-            furi_mutex_free(pcm_mutex);
-            pcm_mutex = NULL;
             if(pcm_tx_buf) {
                 heap_caps_free(pcm_tx_buf);
                 pcm_tx_buf = NULL;
@@ -629,64 +653,60 @@ bool furi_hal_speaker_pcm_start(uint32_t sample_rate) {
         }
     }
 
+    furi_mutex_acquire(pcm_mutex, FuriWaitForever);
     pcm_head = pcm_tail = pcm_count = 0;
     pcm_sample_rate = sample_rate;
-    furi_hal_speaker_pcm_set_sample_rate(sample_rate);
+    pcm_rate_dirty = true;
     speaker_mode = SpeakerModePcm;
+    furi_mutex_release(pcm_mutex);
     FURI_LOG_I(TAG, "PCM start @%lu Hz (%u-frame ring)", (unsigned long)sample_rate, (unsigned)pcm_ring_frames);
     return true;
 }
 
 void furi_hal_speaker_pcm_stop(void) {
-    if(speaker_mode == SpeakerModePcm) {
-        speaker_mode = SpeakerModeIdle;
-        /* Give the writer thread one iteration to leave the PCM branch
-         * before its buffers are freed. */
-        furi_delay_ms(50);
-    }
-    furi_hal_speaker_pcm_flush();
-    if(pcm_ring) {
-        heap_caps_free(pcm_ring);
-        pcm_ring = NULL;
-        pcm_ring_frames = 0;
-    }
-    if(pcm_tx_buf) {
-        heap_caps_free(pcm_tx_buf);
-        pcm_tx_buf = NULL;
-    }
-    if(pcm_sem) {
-        furi_semaphore_free(pcm_sem);
-        pcm_sem = NULL;
-    }
+    speaker_mode = SpeakerModeIdle;
     if(pcm_mutex) {
-        furi_mutex_free(pcm_mutex);
-        pcm_mutex = NULL;
+        /* Waiting on the lock guarantees the writer is not inside the PCM
+         * branch before its buffers are released. */
+        furi_mutex_acquire(pcm_mutex, FuriWaitForever);
+        pcm_head = pcm_tail = pcm_count = 0;
+        pcm_rate_dirty = false;
+        if(pcm_ring) {
+            heap_caps_free(pcm_ring);
+            pcm_ring = NULL;
+            pcm_ring_frames = 0;
+        }
+        if(pcm_tx_buf) {
+            heap_caps_free(pcm_tx_buf);
+            pcm_tx_buf = NULL;
+        }
+        furi_mutex_release(pcm_mutex);
     }
 }
 
 void furi_hal_speaker_pcm_set_sample_rate(uint32_t sample_rate) {
-    if(!i2s_tx_handle) return;
+    if(!speaker_inited || !i2s_tx_handle) return;
     if(sample_rate == 0) sample_rate = SPEAKER_SAMPLE_RATE;
-    if(sample_rate == pcm_sample_rate && speaker_mode == SpeakerModePcm) return;
+    if(sample_rate == pcm_sample_rate && !pcm_rate_dirty) return;
     pcm_sample_rate = sample_rate;
-    if(i2s_channel_enabled) {
-        i2s_channel_disable(i2s_tx_handle);
-        i2s_std_clk_config_t clk = I2S_STD_CLK_DEFAULT_CONFIG(sample_rate);
-        i2s_channel_reconfig_std_clock(i2s_tx_handle, &clk);
-        i2s_channel_enable(i2s_tx_handle);
-    }
+    /* Applied by the writer thread before its next PCM write. */
+    pcm_rate_dirty = true;
 }
 
 size_t furi_hal_speaker_pcm_push(
     const int16_t* stereo_pcm,
     size_t n_frames,
     uint32_t timeout_ms) {
-    if(!pcm_ring || !pcm_mutex || !pcm_ring_frames || !stereo_pcm) return 0;
+    if(!pcm_mutex || !stereo_pcm) return 0;
     size_t pushed = 0;
     uint32_t start = furi_get_tick();
 
     while(pushed < n_frames) {
         furi_mutex_acquire(pcm_mutex, FuriWaitForever);
+        if(!pcm_ring || !pcm_ring_frames || speaker_mode != SpeakerModePcm) {
+            furi_mutex_release(pcm_mutex);
+            break;
+        }
         size_t free_slots = pcm_ring_frames - pcm_count;
         size_t take = n_frames - pushed;
         if(take > free_slots) take = free_slots;
@@ -717,7 +737,7 @@ void furi_hal_speaker_pcm_flush(void) {
 bool furi_hal_speaker_pcm_has_pending(void) {
     if(!pcm_mutex) return false;
     furi_mutex_acquire(pcm_mutex, FuriWaitForever);
-    bool any = pcm_count > 0;
+    bool any = pcm_ring && pcm_count > 0;
     furi_mutex_release(pcm_mutex);
     return any;
 }

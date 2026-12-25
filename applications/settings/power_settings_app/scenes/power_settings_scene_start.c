@@ -8,12 +8,12 @@ enum PowerSettingsSubmenuIndex {
     PowerSettingsSubmenuIndexAutoPowerOff,
 };
 
-#define AUTO_POWEROFF_DELAY_COUNT 8
+#define AUTO_POWEROFF_DELAY_COUNT 9
 const char* const auto_poweroff_delay_text[AUTO_POWEROFF_DELAY_COUNT] =
-    {"OFF", "5min", "10min", "15min", "30min", "45min", "60min", "90min"};
+    {"OFF", "2min", "5min", "10min", "15min", "30min", "45min", "60min", "90min"};
 
 const uint32_t auto_poweroff_delay_value[AUTO_POWEROFF_DELAY_COUNT] =
-    {0, 300000, 600000, 900000, 1800000, 2700000, 3600000, 5400000};
+    {0, 120000, 300000, 600000, 900000, 1800000, 2700000, 3600000, 5400000};
 
 #define CHARGE_SUPRESS_PERCENT_COUNT 6
 const char* const charge_supress_percent_text[CHARGE_SUPRESS_PERCENT_COUNT] =

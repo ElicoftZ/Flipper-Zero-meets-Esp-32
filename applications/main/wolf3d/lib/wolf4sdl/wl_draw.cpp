@@ -1,6 +1,7 @@
 // WL_DRAW.C
 
 #include "wl_def.h"
+#include <esp_attr.h>
 
 #include "wl_cloudsky.h"
 #include "wl_atmos.h"
@@ -43,7 +44,7 @@ int min_wallheight;
 // math tables
 //
 short *pixelangle;
-int32_t finetangent[FINEANGLES/4];
+EXT_RAM_BSS_ATTR int32_t finetangent[FINEANGLES/4];
 fixed sintable[ANGLES+ANGLES/4];
 fixed *costable = sintable+(ANGLES/4);
 

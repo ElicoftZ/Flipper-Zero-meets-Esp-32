@@ -1,6 +1,7 @@
 // WL_PLAY.C
 
 #include "wl_def.h"
+#include <esp_attr.h>
 
 #include "wl_cloudsky.h"
 #include "wl_shade.h"
@@ -936,8 +937,8 @@ void ContinueMusic (int offs)
 #define WHITETICS       6
 
 
-SDL_Color redshifts[NUMREDSHIFTS][256];
-SDL_Color whiteshifts[NUMWHITESHIFTS][256];
+EXT_RAM_BSS_ATTR SDL_Color redshifts[NUMREDSHIFTS][256];
+EXT_RAM_BSS_ATTR SDL_Color whiteshifts[NUMWHITESHIFTS][256];
 
 int damagecount, bonuscount;
 boolean palshifted;

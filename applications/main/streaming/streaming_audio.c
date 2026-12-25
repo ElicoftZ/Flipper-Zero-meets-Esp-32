@@ -170,11 +170,9 @@ static void audio_skip_id3v2(StreamingAudio* a) {
         a->read_ptr += total;
         a->read_left -= (int)total;
     } else {
-        uint32_t skip_in_buf = (uint32_t)a->read_left;
-        uint32_t skip_in_file = total - skip_in_buf;
         a->read_left = 0;
         a->read_ptr = a->read_buf;
-        storage_file_seek(a->file, skip_in_file, false);
+        storage_file_seek(a->file, total, true);
     }
 }
 
@@ -269,6 +267,10 @@ static int32_t audio_decoder_task(void* context) {
         int err = MP3Decode(a->hmp3, &in_ptr, &bytes_left, (short*)a->pcm, 0);
         if(err != ERR_MP3_NONE) {
             if(err == ERR_MP3_INDATA_UNDERFLOW || err == ERR_MP3_MAINDATA_UNDERFLOW) {
+                if(a->eof) {
+                    /* No more bytes can arrive; stop spinning on a truncated tail. */
+                    break;
+                }
                 /* Not enough bytes — refill and retry without advancing. */
                 continue;
             }
@@ -406,7 +408,14 @@ static StreamingAudio* audio_alloc(
     bool is_mp4,
     char* reason,
     size_t reason_size) {
-    StreamingAudio* a = heap_caps_calloc(1, sizeof(StreamingAudio), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    const uint32_t pref_caps =
+        heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > 0 ?
+            (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) :
+            (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    StreamingAudio* a = heap_caps_calloc(1, sizeof(StreamingAudio), pref_caps);
+    if(!a && pref_caps != (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)) {
+        a = heap_caps_calloc(1, sizeof(StreamingAudio), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    }
     if(!a) {
         if(reason) snprintf(reason, reason_size, "Not enough RAM for audio");
         return NULL;
@@ -422,7 +431,10 @@ static StreamingAudio* audio_alloc(
             PCM_FRAMES_MAX * 2 * sizeof(int16_t),
             MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     }
-    a->read_buf = heap_caps_malloc(READ_BUF_SIZE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    a->read_buf = heap_caps_malloc(READ_BUF_SIZE, pref_caps);
+    if(!a->read_buf && pref_caps != (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)) {
+        a->read_buf = heap_caps_malloc(READ_BUF_SIZE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    }
     if(!a->pcm || !a->read_buf) {
         audio_free(a);
         if(reason) snprintf(reason, reason_size, "Not enough RAM for audio");

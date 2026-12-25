@@ -57,6 +57,7 @@ const MomentumSettingsEntry momentum_settings_entries[] = {
     ENTRY_STR(ntp_server),
     ENTRY_BOOL(wifi_auto_sync, false),
     ENTRY_BOOL(dst, false),
+    ENTRY_ENUM(boot_screen, BootScreenStyleCount, BootScreenRandomFlipper),
 };
 
 const size_t momentum_settings_entry_count =

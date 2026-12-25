@@ -1,6 +1,7 @@
 #include "ble_spam_app.h"
 #include "ble_uuid_db.h"
 #include "ble_spam_hal.h"
+#include "ble_walk_hal.h"
 #include <dialogs/dialogs.h>
 #include "views/ble_spam_view.h"
 #include "views/ble_walk_scan_view.h"
@@ -190,10 +191,12 @@ int32_t ble_spam_app(void* args) {
     scene_manager_next_scene(app->scene_manager, BleSpamSceneMain);
     view_dispatcher_run(app->view_dispatcher);
 
+    // Free app heap before synchronously restarting the BT stack.
+    ble_spam_app_free(app);
+    ble_uuid_db_deinit();
     // Safety net: tear down the radio if the app exits with it still up
     // (idempotent — scene_main on_enter normally does this first).
     ble_spam_hal_stop();
-    ble_spam_app_free(app);
-    ble_uuid_db_deinit();
+    ble_walk_hal_stop();
     return 0;
 }

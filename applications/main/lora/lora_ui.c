@@ -366,9 +366,11 @@ void lora_ui_free(LoraApp* app) {
 
     lora_ui_map_leave(app);
 
-    if(ui->stripe) free(ui->stripe);
+    /* Release direct draw before freeing the DMA stripe: a timed-out flush
+     * must never leave the panel holding a pointer to freed memory. */
     app->ui = NULL;
     gui_direct_draw_release(app->gui);
+    if(ui->stripe) free(ui->stripe);
     free(ui);
 }
 
@@ -1244,6 +1246,12 @@ void lora_ui_draw(LoraApp* app) {
 
     lora_ui_prepare(app);
 
+    /* Keep Meshtasic's original 240x135 layout at native size. On larger
+     * panels (T-Embed 320x170) center it and leave the surrounding panel bars
+     * black instead of reflowing the UI. */
+    const int16_t x_off = ui->width > LORA_UI_W ? (int16_t)((ui->width - LORA_UI_W) / 2) : 0;
+    const int16_t y_off = ui->height > LORA_UI_H ? (int16_t)((ui->height - LORA_UI_H) / 2) : 0;
+
     for(uint16_t y0 = 0; y0 < ui->height; y0 += LORA_GFX_STRIPE) {
         uint16_t rows = (uint16_t)(ui->height - y0);
         if(rows > LORA_GFX_STRIPE) rows = LORA_GFX_STRIPE;
@@ -1252,10 +1260,14 @@ void lora_ui_draw(LoraApp* app) {
             &ui->gfx,
             ui->stripe,
             (int16_t)ui->width,
-            (int16_t)ui->height,
             (int16_t)y0,
-            (int16_t)rows);
-        lora_gfx_clear(&ui->gfx, LORA_COLOR_BG);
+            (int16_t)rows,
+            x_off,
+            y_off,
+            LORA_UI_W,
+            LORA_UI_H);
+        lora_gfx_clear(&ui->gfx, 0x0000); /* panel bars outside the original view */
+        lora_gfx_clear_view(&ui->gfx, LORA_COLOR_BG);
         lora_ui_draw_screen(app, &ui->gfx);
 
         /* The LCD backend queues this stripe asynchronously; wait for its DMA

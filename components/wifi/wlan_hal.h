@@ -8,9 +8,7 @@
  *  (geteiltes Radio). Idempotent — gibt true zurück, wenn der Stack bereits
  *  läuft oder erfolgreich initialisiert wurde.
  *
- *  Refuses when the global WiFi user switch is off (wlan_hal_is_user_enabled()
- *  == false), so WiFi stays off across every app while the switch is off. The
- *  WiFi service sets the switch before calling this for a user enable. */
+ *  WiFi is app-local now: there is no global on/off switch blocking tools. */
 bool wlan_hal_start(void);
 
 /** Beende den WiFi-Stack und stelle BT wieder her. Idempotent. Der BT-Stack
@@ -21,19 +19,6 @@ bool wlan_hal_start(void);
 void wlan_hal_stop(void);
 
 bool wlan_hal_is_started(void);
-
-/** Steuert, ob wlan_hal_stop() den BT-Stack wiederherstellt. wlan_hal_start()
- *  setzt dieses Flag automatisch auf true, wenn es BT beim Start abgeschaltet
- *  hat (transiente WiFi-Nutzung → BT kommt beim Stop zurück). Der WiFi-Service
- *  löscht es (false), sobald WiFi global/„sticky" wird (Lock-Menü „Enable WiFi"
- *  oder erfolgreicher STA-Connect), damit BT dann bewusst aus bleibt. */
-void wlan_hal_set_bt_restore(bool restore);
-
-/** Globaler Benutzer-Schalter (persistiert vom WiFi-Service). Solange er aus
- *  ist, verweigert wlan_hal_start() jeden Bring-up, damit WiFi über
- *  App-Grenzen hinweg aus bleibt. Lock-freier Read. */
-void wlan_hal_set_user_enabled(bool enabled);
-bool wlan_hal_is_user_enabled(void);
 
 /** Füllt out mit dem AP, mit dem die STA aktuell verbunden ist (SSID, BSSID,
  *  Channel, Authmode, RSSI via esp_wifi_sta_get_ap_info). Liefert false, wenn

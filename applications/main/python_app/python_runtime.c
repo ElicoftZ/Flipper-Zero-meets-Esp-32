@@ -1,6 +1,7 @@
 #include "python_runtime.h"
 
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <storage/storage.h>
 
 #include <esp_heap_caps.h>
@@ -184,7 +185,16 @@ static int32_t python_worker(void* context) {
      * worker stack and source buffer are live. Step down through fixed sizes
      * rather than failing outright; a smaller heap still runs small scripts
      * and MemoryError is reported through the normal script exception path. */
-    static const size_t heap_candidates[] = {
+    const bool use_psram = furi_hal_psram_available();
+    static const size_t heap_candidates_psram[] = {
+        128 * 1024,
+        96 * 1024,
+        64 * 1024,
+        48 * 1024,
+        32 * 1024,
+        24 * 1024,
+    };
+    static const size_t heap_candidates_internal[] = {
         48 * 1024,
         40 * 1024,
         32 * 1024,
@@ -192,12 +202,20 @@ static int32_t python_worker(void* context) {
         16 * 1024,
         12 * 1024,
     };
+    const size_t* heap_candidates =
+        use_psram ? heap_candidates_psram : heap_candidates_internal;
+    const size_t heap_candidates_count =
+        use_psram ? sizeof(heap_candidates_psram) / sizeof(heap_candidates_psram[0]) :
+                    sizeof(heap_candidates_internal) / sizeof(heap_candidates_internal[0]);
+    const uint32_t heap_caps =
+        use_psram ? (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) :
+                    (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     void* heap = NULL;
     size_t heap_size = 0;
-    const size_t largest_before = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
-    for(size_t i = 0; i < sizeof(heap_candidates) / sizeof(heap_candidates[0]); i++) {
+    const size_t largest_before = heap_caps_get_largest_free_block(heap_caps);
+    for(size_t i = 0; i < heap_candidates_count; i++) {
         if(heap_candidates[i] > largest_before) continue;
-        heap = heap_caps_malloc(heap_candidates[i], MALLOC_CAP_INTERNAL);
+        heap = heap_caps_malloc(heap_candidates[i], heap_caps);
         if(heap) {
             heap_size = heap_candidates[i];
             break;
@@ -212,7 +230,7 @@ static int32_t python_worker(void* context) {
             "not enough contiguous RAM for MicroPython\n"
             "need %u KB heap, largest free block %u KB\n",
             (unsigned)(PYTHON_HEAP_MIN / 1024),
-            (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024));
+            (unsigned)(heap_caps_get_largest_free_block(heap_caps) / 1024));
         python_runtime_output_push(runtime, msg, strlen(msg));
         runtime->state = PythonRunError;
         runtime->heartbeat = furi_get_tick();
@@ -221,8 +239,9 @@ static int32_t python_worker(void* context) {
 
     FURI_LOG_I(
         TAG,
-        "MicroPython heap %u KB (largest block before alloc %u KB)",
+        "MicroPython heap %u KB in %s (largest block before alloc %u KB)",
         (unsigned)(heap_size / 1024),
+        use_psram ? "PSRAM" : "internal",
         (unsigned)(largest_before / 1024));
 
     volatile uint32_t stack_marker = 0;
@@ -304,7 +323,12 @@ static bool python_runtime_launch(
     }
     runtime->source = source;
 
-    runtime->thread = furi_thread_alloc_ex("PythonWorker", 12 * 1024, python_worker, runtime);
+    /* Prefer PSRAM for the script worker stack on PSRAM boards so the 12 KB
+     * does not come out of the internal pool WiFi/BLE need; falls back to
+     * internal on the no-PSRAM Cardputer. Scripts use SD storage (SPI), not
+     * internal NVS/flash writes, so a PSRAM stack is safe here. */
+    runtime->thread =
+        furi_thread_alloc_ex_psram("PythonWorker", 12 * 1024, python_worker, runtime);
     if(!runtime->thread) {
         runtime->source = NULL;
         runtime->state = PythonRunError;

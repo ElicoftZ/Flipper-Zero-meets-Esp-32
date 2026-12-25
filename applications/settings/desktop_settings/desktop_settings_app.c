@@ -1,4 +1,5 @@
 #include <furi.h>
+#include <string.h>
 #include <gui/modules/popup.h>
 #include <gui/modules/dialog_ex.h>
 #include <gui/scene_manager.h>
@@ -28,7 +29,8 @@ static bool desktop_settings_back_event_callback(void* context) {
 }
 
 DesktopSettingsApp* desktop_settings_app_alloc(void) {
-    DesktopSettingsApp* app = malloc(sizeof(DesktopSettingsApp));
+    DesktopSettingsApp* app = calloc(1, sizeof(DesktopSettingsApp));
+    furi_check(app);
 
     app->gui = furi_record_open(RECORD_GUI);
     app->dialogs = furi_record_open(RECORD_DIALOGS);
@@ -149,14 +151,18 @@ void desktop_settings_app_free(DesktopSettingsApp* app) {
 }
 
 extern int32_t desktop_settings_app(void* p) {
-    UNUSED(p);
+    const char* args = (const char*)p;
 
     DesktopSettingsApp* app = desktop_settings_app_alloc();
     Desktop* desktop = furi_record_open(RECORD_DESKTOP);
 
     desktop_api_get_settings(desktop, &app->settings);
 
-    scene_manager_next_scene(app->scene_manager, DesktopSettingsAppSceneStart);
+    if(args && strcmp(args, "control_center") == 0) {
+        scene_manager_next_scene(app->scene_manager, DesktopSettingsAppSceneControlCenter);
+    } else {
+        scene_manager_next_scene(app->scene_manager, DesktopSettingsAppSceneStart);
+    }
 
     view_dispatcher_run(app->view_dispatcher);
 

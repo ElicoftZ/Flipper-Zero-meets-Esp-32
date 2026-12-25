@@ -156,6 +156,14 @@ uint16_t furi_hal_display_get_v_res(void);
  */
 esp_lcd_panel_handle_t furi_hal_display_get_panel_handle(void);
 
+/** Drop the cached GUI frame and margin state after direct panel drawing.
+ *
+ * Direct-draw apps bypass the 128x64 framebuffer, so the partial-refresh
+ * comparison and margin cache no longer describe what is on the glass. The
+ * next GUI commit will repaint every stripe plus the outer background bars.
+ */
+void furi_hal_display_invalidate(void);
+
 /** Queue one RGB565 rectangle and wait for its DMA transfer to finish.
  *
  * esp_lcd_panel_draw_bitmap() queues the colour transfer asynchronously and

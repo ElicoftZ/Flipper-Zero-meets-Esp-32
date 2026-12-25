@@ -22,9 +22,16 @@ typedef struct {
 } OneShotViewModel;
 
 static void one_shot_view_update_timer_callback(void* context) {
+    if(!context) return;
     OneShotView* view = context;
 
     OneShotViewModel* model = view_get_model(view->view);
+    if(!model->icon || model->icon->frame_count < 2 || !model->icon->frames) {
+        model->block_input = false;
+        furi_timer_stop(view->update_timer);
+        view_commit_model(view->view, true);
+        return;
+    }
     if((model->index + 1) < model->icon->frame_count) {
         ++model->index;
     } else {
@@ -35,11 +42,13 @@ static void one_shot_view_update_timer_callback(void* context) {
 }
 
 static void one_shot_view_draw(Canvas* canvas, void* model_) {
-    furi_assert(canvas);
-    furi_assert(model_);
+    if(!canvas || !model_) return;
 
     OneShotViewModel* model = model_;
-    furi_check(model->index < model->icon->frame_count);
+    if(!model->icon || !model->icon->frames || model->icon->frame_count == 0 ||
+       model->index >= model->icon->frame_count || !model->icon->frames[model->index]) {
+        return;
+    }
     uint8_t y_offset = canvas_height(canvas) - model->icon->height;
     canvas_draw_bitmap(
         canvas,
@@ -51,8 +60,7 @@ static void one_shot_view_draw(Canvas* canvas, void* model_) {
 }
 
 static bool one_shot_view_input(InputEvent* event, void* context) {
-    furi_assert(context);
-    furi_assert(event);
+    if(!context || !event) return false;
 
     OneShotView* view = context;
     bool consumed = false;
@@ -92,7 +100,7 @@ OneShotView* one_shot_view_alloc(void) {
 }
 
 void one_shot_view_free(OneShotView* view) {
-    furi_assert(view);
+    if(!view) return;
 
     furi_timer_free(view->update_timer);
     view_free(view->view);
@@ -104,27 +112,27 @@ void one_shot_view_set_interact_callback(
     OneShotView* view,
     OneShotInteractCallback callback,
     void* context) {
-    furi_assert(view);
+    if(!view) return;
 
     view->interact_callback_context = context;
     view->interact_callback = callback;
 }
 
 void one_shot_view_start_animation(OneShotView* view, const Icon* icon) {
-    furi_assert(view);
-    furi_assert(icon);
-    furi_check(icon->frame_count >= 2);
+    if(!view || !icon || !icon->frames || icon->frame_count < 2) return;
 
     OneShotViewModel* model = view_get_model(view->view);
     model->index = 0;
     model->icon = icon;
     model->block_input = true;
+    const uint8_t frame_rate = icon->frame_rate;
     view_commit_model(view->view, true);
-    furi_timer_start(view->update_timer, 1000 / model->icon->frame_rate);
+    furi_timer_stop(view->update_timer);
+    if(frame_rate) furi_timer_start(view->update_timer, 1000 / frame_rate);
 }
 
 View* one_shot_view_get_view(OneShotView* view) {
-    furi_assert(view);
+    if(!view) return NULL;
 
     return view->view;
 }

@@ -7,11 +7,19 @@
 #include <gui/gui.h>
 #include <gui/view.h>
 #include <gui/view_dispatcher.h>
+#include <gui/modules/variable_item_list.h>
 #include <storage/storage.h>
 #include <esp_netif.h>
+#include <esp_wifi.h>
 #include <subghz/devices/devices.h>
 
 #define WD_DIR "/ext/wardriving"
+#define WD_FINDMY_CONFIG EXT_PATH("apps_data/wardriving/findmy.txt")
+#define WD_APDB_PATH EXT_PATH("apps_data/wardriving/apdb.bin")
+#define WD_APDB_MAGIC "WRAPDB1\0"
+#define WD_APDB_HEADER 16U
+#define WD_APDB_RECORD 14U
+#define WD_LOG_SYNC_ROWS 8U
 #define WD_WIFI_MAX 24 /* Wi-Fi scan records and seen-BSSID table (one per AP) */
 #define WD_BLE_MAX 48 /* BLE device table, one MAC per discovered peer */
 #define WD_BLE_RING 24 /* BLE hit ring drained by the worker */
@@ -26,8 +34,17 @@ typedef enum {
     WdModeWifi,
     WdModeBle,
     WdModeSubGhz,
+    WdModeEmulate, /* FindMy tracker beacon */
     WdModeCount,
 } WdMode;
+
+/* FindMy tracker brands tagged during BLE wardriving and emulated as beacons. */
+typedef enum {
+    WdTrackerNone = 0,
+    WdTrackerAirTag,
+    WdTrackerGoogle,
+    WdTrackerSamsung,
+} WdTracker;
 
 typedef struct {
     bool recording;
@@ -35,6 +52,7 @@ typedef struct {
     uint8_t mode;
     uint8_t active_mask;
     uint8_t avail_mask;
+    uint8_t emu_tag;
     bool gps_fix; /* the last UI tick read a position off the receiver */
     uint8_t gps_sats;
     uint32_t wifi_count;
@@ -50,15 +68,18 @@ typedef struct {
 typedef struct {
     uint8_t mac[6];
     int8_t rssi;
+    int8_t best_rssi;
+    uint8_t brand;
+    char name[25];
 } WardrivingBleHit;
 
-/* sizeof(WardrivingApp) is 840 B on this 32-bit target (4-byte pointers,
- * 4-byte struct alignment). It is malloc'd once per app run; re-check this
- * number whenever a WD_* size or a field below changes. */
+/* sizeof(WardrivingApp) is malloc'd once per app run; the size only needs to
+ * stay within a sane bound for the target's heap. */
 struct WardrivingApp {
     Gui* gui;
     ViewDispatcher* dispatcher;
     View* view;
+    VariableItemList* settings_view;
     Storage* storage;
 
     FuriThread* worker;
@@ -69,6 +90,14 @@ struct WardrivingApp {
     FuriMutex* csv_lock;
     File* csv_wifi;
     File* csv_sg;
+    File* findmy_file;
+    File* apdb_file;
+    File* location_file;
+    uint32_t findmy_rows_since_sync;
+    uint32_t apdb_count;
+    uint8_t save_map;
+    uint8_t emu_tag_type;
+    bool emu_running;
     char file_label[96];
     bool sd_ok;
 
@@ -92,6 +121,9 @@ struct WardrivingApp {
     uint32_t wifi_n;
     uint32_t wifi_scan_tick;
     bool bt_was_on;
+    /* True while a radio module is handing the shared radio to another one, so
+     * the stop path does not restart the system BT stack in between. */
+    bool radio_handover;
 
     /* BLE */
     bool ble_up;
@@ -134,3 +166,13 @@ void wd_fmt_alt(char* out, size_t len, float altitude_m);
 void wd_csv_wifi(WardrivingApp* app, const char* line);
 void wd_csv_sg(WardrivingApp* app, const char* line);
 void wd_set_error(WardrivingApp* app, const char* fmt, ...);
+const char* wd_tracker_label(uint8_t tracker);
+void wd_findmy_load(WardrivingApp* app);
+void wd_findmy_save(WardrivingApp* app);
+void wd_findmy_log_hit(WardrivingApp* app, const WardrivingBleHit* hit);
+void wd_findmy_close(WardrivingApp* app);
+void wd_apdb_open(WardrivingApp* app);
+void wd_apdb_close(WardrivingApp* app);
+void wd_wifi_locate(WardrivingApp* app, const wifi_ap_record_t* records, uint16_t count);
+bool wd_radio_ble_emu_start(WardrivingApp* app);
+void wd_radio_ble_emu_stop(WardrivingApp* app);

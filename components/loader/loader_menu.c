@@ -157,6 +157,14 @@ static void loader_menu_start(const char* name) {
     furi_record_close(RECORD_LOADER);
 }
 
+static void loader_menu_start_args(const char* name, const char* args) {
+    Loader* loader = furi_record_open(RECORD_LOADER);
+    loader_start_with_gui_error(loader, name, args);
+    furi_record_close(RECORD_LOADER);
+}
+
+#define LOADER_MENU_CONTROL_CENTER_ITEM "@customize_control_center"
+
 static void loader_menu_apps_callback(void* context, uint32_t index) {
     LoaderMenuApp* app = context;
     loader_menu_start(MenuAppList_get(app->apps_list, index)->launch);
@@ -177,10 +185,17 @@ static void loader_menu_applications_callback(void* context, uint32_t index) {
 static void
     loader_menu_settings_menu_callback(void* context, InputType input_type, uint32_t index) {
     UNUSED(context);
+    const char* target = (const char*)index;
     if(input_type == InputTypeShort) {
-        loader_menu_start((const char*)index);
+        if(strcmp(target, LOADER_MENU_CONTROL_CENTER_ITEM) == 0) {
+            loader_menu_start_args("desktop_settings", "control_center");
+        } else {
+            loader_menu_start(target);
+        }
     } else if(input_type == InputTypeLong) {
-        archive_favorites_handle_setting_pin_unpin((const char*)index, NULL);
+        if(strcmp(target, LOADER_MENU_CONTROL_CENTER_ITEM) != 0) {
+            archive_favorites_handle_setting_pin_unpin(target, NULL);
+        }
     }
 }
 
@@ -646,6 +661,14 @@ static void loader_menu_build_submenu(LoaderMenuApp* app, LoaderMenu* loader_men
             break;
         }
     }
+    /* Direct shortcut to the Control Centre tile editor, directly below
+     * Firmware Update. */
+    submenu_add_item_ex(
+        app->settings_menu,
+        "Customize Control Center",
+        (uint32_t)LOADER_MENU_CONTROL_CENTER_ITEM,
+        loader_menu_settings_menu_callback,
+        loader_menu);
 
     for(size_t i = 0; i < FLIPPER_EXTSETTINGS_APPS_COUNT; i++) {
         if(loader_menu_extsetting_hidden(FLIPPER_EXTSETTINGS_APPS[i].path)) continue;

@@ -23,6 +23,7 @@
 #include "../wlan_airsnitch.h"
 
 #include <esp_heap_caps.h>
+#include <furi_hal_memory.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -33,6 +34,8 @@
  * half-way through the bring-up. */
 #define AIRSNITCH_MIN_FREE_INTERNAL    (14 * 1024)
 #define AIRSNITCH_MIN_LARGEST_INTERNAL (8 * 1024)
+#define AIRSNITCH_PSRAM_MIN_FREE_INTERNAL (12 * 1024)
+#define AIRSNITCH_PSRAM_MIN_LARGEST_INTERNAL (6 * 1024)
 
 #define AIRSNITCH_ACTION_RERUN 0
 
@@ -99,14 +102,17 @@ static void airsnitch_start(WlanApp* app) {
     wlan_netscan_reset();
     wlan_airsnitch_reset();
 
-    if(!wlan_hal_is_user_enabled() || !wlan_hal_is_started() || !wlan_hal_is_connected()) {
+    if(!wlan_hal_is_started() || !wlan_hal_is_connected()) {
         airsnitch_show_notice(app, "WiFi is off", "Connect to WiFi first");
         return;
     }
 
     const size_t freeh = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     const size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
-    if(freeh < AIRSNITCH_MIN_FREE_INTERNAL || largest < AIRSNITCH_MIN_LARGEST_INTERNAL) {
+    if(freeh <
+           furi_hal_internal_budget(AIRSNITCH_MIN_FREE_INTERNAL, AIRSNITCH_PSRAM_MIN_FREE_INTERNAL) ||
+       largest <
+           furi_hal_internal_budget(AIRSNITCH_MIN_LARGEST_INTERNAL, AIRSNITCH_PSRAM_MIN_LARGEST_INTERNAL)) {
         airsnitch_show_notice(app, "Not enough RAM", "Free up RAM first");
         return;
     }
@@ -204,7 +210,7 @@ bool wlan_app_scene_airsnitch_on_event(void* context, SceneManagerEvent event) {
 
     if(event.type == SceneManagerEventTypeTick) {
         if(s_state == AirSnitchStateProbe) {
-            if(!wlan_hal_is_user_enabled() || !wlan_hal_is_connected()) {
+            if(!wlan_hal_is_connected()) {
                 wlan_airsnitch_stop();
                 airsnitch_show_notice(app, "WiFi is off", "Connect to WiFi first");
             } else if(s_finished) {
@@ -281,15 +287,13 @@ void wlan_app_scene_airsnitch_on_exit(void* context) {
     wlan_netscan_reset();
     wlan_airsnitch_reset();
 
-    /* AirSnitch only borrows the shared STA: with the global WiFi switch on,
-     * the WiFi service keeps the radio. A WiFi-off session releases it here. */
-    if(!wlan_hal_is_user_enabled()) {
-        if(wlan_hal_is_started()) {
-            wlan_hal_disconnect();
-            wlan_hal_stop();
-        }
-        wlan_hal_worker_release();
+    /* AirSnitch borrowed the shared STA: stop it and release the worker on
+     * exit since WiFi is app-local. */
+    if(wlan_hal_is_started()) {
+        wlan_hal_disconnect();
+        wlan_hal_stop();
     }
+    wlan_hal_worker_release();
 
     s_state = AirSnitchStateProbe;
     s_ticks = 0;

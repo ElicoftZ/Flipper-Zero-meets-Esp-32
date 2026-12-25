@@ -1,0 +1,11 @@
+App(
+    appid="geometry_dash",
+    name="Geometry Dash",
+    entry_point="geometry_dash_app",
+    requires=["gui", "input", "storage"],
+    stack_size=4096,
+    icon="A_Plugins_14",
+    apptype=FlipperAppType.SYSTEM,
+    fap_category="Games",
+    fap_icon="geometry_flip.png",
+)

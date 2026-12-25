@@ -23,6 +23,8 @@ loaded into the data segment
 #endif
 
 #include "wl_def.h"
+#include <esp_attr.h>
+#include <esp_attr.h>
 
 #define THREEBYTEGRSTARTS
 
@@ -56,13 +58,13 @@ typedef PACKED_STRUCT(
 */
 
 #define BUFFERSIZE 0x1000
-static int32_t bufferseg[BUFFERSIZE/4];
+static EXT_RAM_BSS_ATTR int32_t bufferseg[BUFFERSIZE/4];
 
 int     mapon;
 
 word    *mapsegs[MAPPLANES];
 static maptype* mapheaderseg[NUMMAPS];
-byte    *audiosegs[NUMSNDCHUNKS];
+EXT_RAM_BSS_ATTR byte    *audiosegs[NUMSNDCHUNKS];
 byte    *grsegs[NUMCHUNKS];
 
 word    RLEWtag;
@@ -89,13 +91,13 @@ static const char afilename[] = "audiot.";
 
 void CA_CannotOpen(const char *string);
 
-static int32_t  grstarts[NUMCHUNKS + 1];
+static EXT_RAM_BSS_ATTR int32_t  grstarts[NUMCHUNKS + 1];
 static int32_t* audiostarts; // array of offsets in audio / audiot
 
 #ifdef GRHEADERLINKED
 huffnode *grhuffman;
 #else
-huffnode grhuffman[255];
+EXT_RAM_BSS_ATTR huffnode grhuffman[255];
 #endif
 
 int    grhandle = -1;               // handle to EGAGRAPH

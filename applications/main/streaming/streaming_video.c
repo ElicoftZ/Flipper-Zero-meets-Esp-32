@@ -72,16 +72,22 @@ bool streaming_video_have_ram(uint16_t width, uint16_t height) {
     const size_t pic = video_picture_bytes(width, height);
     const size_t internal_need = 40 * 1024;
     const bool has_psram = heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > 0;
-    size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
 
     if(has_psram) {
+        /* StreamH264 (including its 16 KB NAL scratch) and the picture planes
+         * live in PSRAM on PSRAM boards; internal RAM only holds
+         * StreamingVideo, the MP4 reader and small UI/DMA blocks. */
+        const size_t psram_internal_need = 14 * 1024;
+        const size_t psram_internal_largest = 6 * 1024;
         size_t free_psram = heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         size_t largest_psram =
             heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         const size_t largest_plane = (size_t)video_round_dim(width) * video_round_dim(height);
         const bool ok = free_psram >= pic && largest_psram >= largest_plane &&
-                        free_internal >= internal_need && largest_internal >= 16 * 1024;
+                        free_internal >= psram_internal_need &&
+                        largest_internal >= psram_internal_largest;
         FURI_LOG_I(
             TAG,
             "video gate: psram %u/%u need %u, internal %u/%u need %u -> %s",
@@ -90,7 +96,7 @@ bool streaming_video_have_ram(uint16_t width, uint16_t height) {
             (unsigned)pic,
             (unsigned)free_internal,
             (unsigned)largest_internal,
-            (unsigned)internal_need,
+            (unsigned)psram_internal_need,
             ok ? "ok" : "refuse");
         return ok;
     }

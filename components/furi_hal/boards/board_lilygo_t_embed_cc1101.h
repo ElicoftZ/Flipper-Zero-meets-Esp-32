@@ -122,6 +122,14 @@
 /* ---- Power Enable (controls CC1101 + WS2812 power) ---- */
 #define BOARD_PIN_PWR_EN        15      /* Must be HIGH to power CC1101 and WS2812 */
 
+/* Idle deep sleep: after two minutes without an input event the T-Embed powers
+ * down into ESP32-S3 deep sleep. The OK/BOOT encoder button (BOARD_PIN_BUTTON_BOOT,
+ * GPIO0 active low) is the only wake source, so rotary turns and the side key do
+ * not wake the device. The timeout is user-adjustable (including OFF) in
+ * Settings -> Power -> Auto PowerOff once the new settings version is saved. */
+#define BOARD_DEFAULT_AUTO_POWEROFF_DELAY_MS 120000U
+#define BOARD_AUTO_POWEROFF_IN_APPS          1
+
 /* ---- IR ---- */
 #define BOARD_PIN_IR_TX         2       /* IR_EN */
 #define BOARD_PIN_IR_RX         1       /* IR_RX */
@@ -155,6 +163,20 @@
 #define I2C_SCL_GPIO            BOARD_PIN_QWIIC_SCL
 #define BOARD_GPIO_SDA_NAME     "G8 (SDA)"
 #define BOARD_GPIO_SCL_NAME     "G18 (SCL)"
+
+/* ---- External NMEA GPS on header pins (optional, shared with NRF24) ----
+ * IO43/IO44 are the board's NRF24 CE/CSN pins. The same pins can be configured
+ * as UART1 TX/RX at 9600 baud for an external GPS receiver while Wardriving is
+ * active. Only one function can own the pins at a time: furi_hal_gps_init()
+ * claims them as UART and furi_hal_gps_deinit() (or a failed probe) parks them
+ * as inputs so the NRF24 driver can reclaim them through its normal init.
+ * The built-in NRF24 remains the default peripheral when GPS is not in use. */
+#define BOARD_HAS_GPS                 1
+#define BOARD_GPS_SHARED_UART_PINS    1
+#define BOARD_PIN_GPS_UART            1
+#define BOARD_PIN_GPS_TX              43
+#define BOARD_PIN_GPS_RX              44
+#define BOARD_PIN_GPS_BAUD            9600
 
 /* ---- Features ---- */
 #define BOARD_HAS_TOUCH         0

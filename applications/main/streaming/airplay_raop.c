@@ -6,6 +6,7 @@
 #include <esp_timer.h>
 #include <esp_log.h>
 #include <esp_heap_caps.h>
+#include <esp_attr.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <freertos/semphr.h>
@@ -41,10 +42,14 @@
  * shows "Not enough RAM" on screen instead of failing half-way. */
 #define RAOP_MIN_FREE_INTERNAL    (SENDER_STACK_INTERNAL_BYTES + 10 * 1024)
 #define RAOP_MIN_LARGEST_INTERNAL (SENDER_STACK_INTERNAL_BYTES + 1024)
+/* T-Embed (PSRAM): sender stack, ring and scratch are PSRAM-first; internal
+ * RAM only needs the TCB and small socket/task control blocks. */
+#define RAOP_PSRAM_MIN_FREE_INTERNAL (8 * 1024)
+#define RAOP_PSRAM_MIN_LARGEST_INTERNAL (4 * 1024)
 
 /* Small request scratch kept off the task stack (single sender task, no
  * reentry). */
-static char s_rtsp_req[RTSP_BUF];
+static EXT_RAM_BSS_ATTR char s_rtsp_req[RTSP_BUF];
 static volatile bool s_volume_dirty = false;
 
 /* metadata / progress (sent to the receiver via SET_PARAMETER) */
@@ -717,16 +722,19 @@ bool airplay_raop_start(uint32_t receiver_ip, uint16_t rtsp_port, uint32_t local
 
     const size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     const size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
-    if(free_internal < RAOP_MIN_FREE_INTERNAL ||
-       largest_internal < RAOP_MIN_LARGEST_INTERNAL) {
+    const size_t min_free =
+        furi_hal_internal_budget(RAOP_MIN_FREE_INTERNAL, RAOP_PSRAM_MIN_FREE_INTERNAL);
+    const size_t min_largest =
+        furi_hal_internal_budget(RAOP_MIN_LARGEST_INTERNAL, RAOP_PSRAM_MIN_LARGEST_INTERNAL);
+    if(free_internal < min_free || largest_internal < min_largest) {
         snprintf(s_last_error, sizeof(s_last_error), "Not enough RAM");
         ESP_LOGW(
             TAG,
             "airplay refused: %u B free, %u B largest (need %u / %u)",
             (unsigned)free_internal,
             (unsigned)largest_internal,
-            (unsigned)RAOP_MIN_FREE_INTERNAL,
-            (unsigned)RAOP_MIN_LARGEST_INTERNAL);
+            (unsigned)min_free,
+            (unsigned)min_largest);
         return false;
     }
 

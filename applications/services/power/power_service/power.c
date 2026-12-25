@@ -1,6 +1,7 @@
 #include "desktop/desktop_settings.h"
 #include "power_i.h"
 
+#include <boards/board.h>
 #include <furi.h>
 #include <furi_hal.h>
 
@@ -10,6 +11,10 @@
 #include <loader/loader.h>
 
 #define TAG "Power"
+
+#ifndef BOARD_DEFAULT_AUTO_POWEROFF_DELAY_MS
+#define BOARD_DEFAULT_AUTO_POWEROFF_DELAY_MS (0U)
+#endif
 
 #define POWER_OFF_TIMEOUT_S  (90U)
 #define POWER_POLL_PERIOD_MS (1000UL)
@@ -484,22 +489,40 @@ static void power_loader_callback(const void* message, void* context) {
     // disarm timer if some apps started
     if(event->type == LoaderEventTypeApplicationBeforeLoad) {
         power->app_running = true;
+#if !defined(BOARD_AUTO_POWEROFF_IN_APPS) || !BOARD_AUTO_POWEROFF_IN_APPS
         power_auto_poweroff_disarm(power);
+#endif
         // arm timer if some apps was not loaded or was stoped
     } else if(event->type == LoaderEventTypeNoMoreAppsInQueue) {
         power->app_running = false;
+#if defined(BOARD_AUTO_POWEROFF_IN_APPS) && BOARD_AUTO_POWEROFF_IN_APPS
+        // Keep the idle timer armed across app transitions on boards where the
+        // 2-minute deep-sleep timeout applies everywhere (T-Embed).
+        if(power->settings.auto_poweroff_delay_ms) {
+            power_auto_poweroff_arm(power);
+        }
+#else
         power_auto_poweroff_arm(power);
+#endif
     }
 }
 
 // apply power settings
 static void power_settings_apply(Power* power) {
     //apply auto_poweroff settings
+#if defined(BOARD_AUTO_POWEROFF_IN_APPS) && BOARD_AUTO_POWEROFF_IN_APPS
+    if(power->settings.auto_poweroff_delay_ms) {
+        power_auto_poweroff_arm(power);
+    } else if(power_is_running_auto_poweroff_timer(power)) {
+        power_auto_poweroff_disarm(power);
+    }
+#else
     if(power->settings.auto_poweroff_delay_ms && !power->app_running) {
         power_auto_poweroff_arm(power);
     } else if(power_is_running_auto_poweroff_timer(power)) {
         power_auto_poweroff_disarm(power);
     }
+#endif
 }
 
 // do something depend from power queue message
@@ -648,6 +671,10 @@ static void power_init_settings(Power* power) {
 
     if(storage_sd_status(storage) != FSE_OK) {
         FURI_LOG_D(TAG, "SD Card not ready, skipping settings");
+        /* Keep the board default idle timeout active even without an SD card;
+         * when the card mounts later, the storage callback reloads settings. */
+        power_settings_apply(power);
+        furi_record_close(RECORD_STORAGE);
         return;
     }
 
@@ -659,6 +686,8 @@ static void power_init_settings(Power* power) {
 
 static Power* power_alloc(void) {
     Power* power = malloc(sizeof(Power));
+    memset(&power->settings, 0, sizeof(PowerSettings));
+    power->settings.auto_poweroff_delay_ms = BOARD_DEFAULT_AUTO_POWEROFF_DELAY_MS;
     // Pubsub
     power->event_pubsub = furi_pubsub_alloc();
     // State initialization

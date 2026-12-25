@@ -28,6 +28,13 @@
 #define STREAMING_APP_MIN_LARGEST_INTERNAL (10 * 1024)
 #define STREAMING_PLAY_MIN_FREE_INTERNAL (32 * 1024)
 #define STREAMING_PLAY_MIN_LARGEST_INTERNAL (8 * 1024)
+/* T-Embed (PSRAM): the app stack is already allocated when the gate runs and
+ * entries/queue/video buffers live in PSRAM, so the internal floor only covers
+ * UI/DMA scratch and task TCBs. */
+#define STREAMING_APP_PSRAM_MIN_FREE_INTERNAL (16 * 1024)
+#define STREAMING_APP_PSRAM_MIN_LARGEST_INTERNAL (8 * 1024)
+#define STREAMING_PLAY_PSRAM_MIN_FREE_INTERNAL (12 * 1024)
+#define STREAMING_PLAY_PSRAM_MIN_LARGEST_INTERNAL (6 * 1024)
 
 /* UI timer tick: 10 Hz keeps the video preview smooth without repainting
  * the display at decode speed. */

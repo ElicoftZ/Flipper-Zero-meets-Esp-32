@@ -69,7 +69,8 @@ static uint8_t notification_scale_display_brightness(
 }
 
 static uint8_t notification_settings_get_display_brightness(NotificationApp* app, uint8_t value) {
-    return notification_clamp_u8(value * app->settings.display_brightness);
+    return notification_scale_display_brightness(
+        app, value, app->settings.display_brightness);
 }
 
 static uint32_t notification_settings_display_off_delay_ticks(NotificationApp* app) {
@@ -113,7 +114,12 @@ static void notification_reset_notification_layer(
     float display_brightness_setting) {
     if(!reset_display) return;
 
-    if(display_brightness_setting != app->settings.display_brightness) {
+    /* ForceOn/Backlight already applied the current (night-shift-aware) level
+     * at message time. Only restore the normal brightness when a sequence
+     * overrode it with ForceDisplayBrightnessSetting, and never override an
+     * EnforceOn internal-layer lock. */
+    if(!app->display_led_lock &&
+       display_brightness_setting != app->settings.display_brightness) {
         furi_hal_display_set_backlight(
             notification_clamp_u8(
                 app->settings.display_brightness * 255.0f * app->current_night_shift));
@@ -136,6 +142,25 @@ static void night_shift_demo_timer_callback(void* context) {
     notification_message(app, &sequence_display_backlight_force_on);
 }
 
+static bool notification_message_send(
+    NotificationApp* app,
+    NotificationAppMessageType type,
+    const NotificationSequence* sequence,
+    FuriEventFlag* back_event,
+    uint32_t timeout);
+
+static float notification_calc_night_shift(const NotificationApp* app) {
+    DateTime current_date_time;
+
+    furi_hal_rtc_get_datetime(&current_date_time);
+    uint32_t time = current_date_time.hour * 60 + current_date_time.minute;
+
+    if((time > app->settings.night_shift_end) && (time < app->settings.night_shift_start)) {
+        return 1.0f;
+    }
+    return app->settings.night_shift;
+}
+
 void night_shift_timer_start(NotificationApp* app) {
     if(app->settings.night_shift != 1.0f) {
         if(furi_timer_is_running(app->night_shift_timer)) {
@@ -154,15 +179,21 @@ void night_shift_timer_stop(NotificationApp* app) {
 static void night_shift_timer_callback(void* context) {
     furi_assert(context);
     NotificationApp* app = context;
-    DateTime current_date_time;
+    const float night_shift = notification_calc_night_shift(app);
 
-    furi_hal_rtc_get_datetime(&current_date_time);
-    uint32_t time = current_date_time.hour * 60 + current_date_time.minute;
-
-    if((time > app->settings.night_shift_end) && (time < app->settings.night_shift_start)) {
-        app->current_night_shift = 1.0f;
-    } else {
-        app->current_night_shift = app->settings.night_shift;
+    if(night_shift != app->current_night_shift) {
+        app->current_night_shift = night_shift;
+        if(lcd_backlight_is_on && !app->display_led_lock) {
+            /* Re-apply the new brightness immediately while the screen is on,
+             * without blocking the timer daemon. A dark screen stays off until
+             * the next wake/input event. */
+            notification_message_send(
+                app,
+                NotificationLayerMessage,
+                &sequence_display_backlight_force_on,
+                NULL,
+                0);
+        }
     }
 }
 
@@ -440,13 +471,6 @@ static void notification_sleep_timer_callback(void* context) {
         furi_semaphore_release(notification_sleep_request);
     }
 }
-
-static bool notification_message_send(
-    NotificationApp* app,
-    NotificationAppMessageType type,
-    const NotificationSequence* sequence,
-    FuriEventFlag* back_event,
-    uint32_t timeout);
 
 static void input_event_callback(const void* value, void* context) {
     furi_assert(value);
@@ -1115,6 +1139,9 @@ static NotificationApp* notification_app_alloc(void) {
     /* Try to load persisted settings (NVS-backed via saved_struct).
      * Fails silently on first boot or version mismatch — defaults stay in place. */
     notification_load_settings(app);
+    /* Apply the active night-shift window before the first backlight-on so
+     * booting during the configured window does not flash at full brightness. */
+    app->current_night_shift = notification_calc_night_shift(app);
 
     /* Push the loaded LED color to the WS2812 ring. */
     notification_apply_led_color(app);

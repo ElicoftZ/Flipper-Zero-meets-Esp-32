@@ -359,7 +359,11 @@ static uint8_t gps_candidate_ports(GpsPort* out) {
             .baud = BOARD_PIN_GPS_BAUD,
             .grove = false,
         },
+#if defined(BOARD_GPS_SHARED_UART_PINS) && BOARD_GPS_SHARED_UART_PINS
+        .name = "Header",
+#else
         .name = "Cap LoRa",
+#endif
     };
 #ifdef BOARD_HAS_GPS_GROVE
     const GpsPort grove = {
@@ -385,10 +389,18 @@ static uint8_t gps_candidate_ports(GpsPort* out) {
 }
 
 /* The Grove UART borrows IR RX (GPIO1) and the Grove I2C SCL (GPIO2); park
- * them as inputs on release so the next owner can claim them. The Cap LoRa pins
- * belong to the Sub-GHz radio and must not be touched here. */
+ * them as inputs on release so the next owner can claim them. Boards with
+ * BOARD_GPS_SHARED_UART_PINS (T-Embed) also park their header UART pins: they
+ * are shared with the NRF24 CE/CSN GPIOs, which the NRF24 driver reclaims when
+ * one of its apps initializes the transceiver. The Cap LoRa pins belong to the
+ * Sub-GHz radio and must not be touched here. */
 static void gps_release_pins(const GpsPins* pins) {
-    if(!pins->grove) return;
+#if defined(BOARD_GPS_SHARED_UART_PINS) && BOARD_GPS_SHARED_UART_PINS
+    const bool shared = !pins->grove;
+#else
+    const bool shared = false;
+#endif
+    if(!pins->grove && !shared) return;
     gpio_reset_pin((gpio_num_t)pins->rx);
     gpio_reset_pin((gpio_num_t)pins->tx);
 }
@@ -520,16 +532,24 @@ bool furi_hal_gps_init(void) {
                     (unsigned)rates[1]);
             }
         }
+#if defined(BOARD_GPS_SHARED_UART_PINS) && BOARD_GPS_SHARED_UART_PINS
+        if(!detected) gps_release_pins(&pins);
+#else
         if(!detected && pins.grove) gps_release_pins(&pins);
+#endif
     }
 
     if(!detected) {
-        /* Expected with nothing on either port: fail here instead of leaving
-         * a worker that waits forever on a silent line. */
+        /* Expected with nothing on the configured port: fail here instead of
+         * leaving a worker that waits forever on a silent line. */
+#if defined(BOARD_GPS_SHARED_UART_PINS) && BOARD_GPS_SHARED_UART_PINS
+        ESP_LOGW(TAG, "no NMEA from header UART (uart%u), receiver absent", (unsigned)GPS_UART);
+#else
         ESP_LOGW(
             TAG,
             "no NMEA from Cap LoRa or Grove (uart%u), receiver absent",
             (unsigned)GPS_UART);
+#endif
         snprintf(gps.error, sizeof(gps.error), "no NMEA on Cap/Grove");
         furi_hal_m5unit_report(FuriHalM5UnitGps, false);
         uart_driver_delete(GPS_UART);

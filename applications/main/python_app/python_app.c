@@ -4,6 +4,7 @@
 
 #include <furi.h>
 #include <furi_hal.h>
+#include <furi_hal_memory.h>
 #include <dialogs/dialogs.h>
 #include <btshim/btshim.h>
 #include "wlan_app/wlan_hal.h"
@@ -29,6 +30,11 @@
  * pool the gate reads. */
 #define PYTHON_APP_MIN_FREE_INTERNAL    (40 * 1024)
 #define PYTHON_APP_MIN_LARGEST_INTERNAL (16 * 1024)
+/* T-Embed (PSRAM): the app object, script source and MicroPython GC heap live
+ * in PSRAM and the worker stack is PSRAM-first; internal RAM only holds the UI
+ * stripe, runtime struct and small TCBs. */
+#define PYTHON_APP_PSRAM_MIN_FREE_INTERNAL (12 * 1024)
+#define PYTHON_APP_PSRAM_MIN_LARGEST_INTERNAL (6 * 1024)
 
 static void python_app_input_callback(const void* value, void* context) {
     PythonApp* app = context;
@@ -56,15 +62,18 @@ static void python_app_suspend_radios(void) {
 static bool python_app_have_ram(void) {
     const size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     const size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
-    const bool ok = free_internal >= PYTHON_APP_MIN_FREE_INTERNAL &&
-                    largest_internal >= PYTHON_APP_MIN_LARGEST_INTERNAL;
+    const size_t min_free =
+        furi_hal_internal_budget(PYTHON_APP_MIN_FREE_INTERNAL, PYTHON_APP_PSRAM_MIN_FREE_INTERNAL);
+    const size_t min_largest = furi_hal_internal_budget(
+        PYTHON_APP_MIN_LARGEST_INTERNAL, PYTHON_APP_PSRAM_MIN_LARGEST_INTERNAL);
+    const bool ok = free_internal >= min_free && largest_internal >= min_largest;
     FURI_LOG_I(
         TAG,
         "app gate: %u B free, %u B largest; need %u B free, %u B largest (%s)",
         (unsigned)free_internal,
         (unsigned)largest_internal,
-        (unsigned)PYTHON_APP_MIN_FREE_INTERNAL,
-        (unsigned)PYTHON_APP_MIN_LARGEST_INTERNAL,
+        (unsigned)min_free,
+        (unsigned)min_largest,
         ok ? "ok" : "refuse");
     return ok;
 }
@@ -75,7 +84,7 @@ static void python_app_show_low_ram(void) {
     dialog_message_set_header(message, "Python Unavailable", 64, 8, AlignCenter, AlignTop);
     dialog_message_set_text(
         message,
-        "Not enough free RAM to\nstart MicroPython on\nthis board (no PSRAM).",
+        "Not enough free RAM to\nstart MicroPython.\nClose apps and retry.",
         64,
         34,
         AlignCenter,

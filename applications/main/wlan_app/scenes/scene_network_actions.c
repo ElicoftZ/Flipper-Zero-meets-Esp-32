@@ -8,6 +8,7 @@ enum NetworkActionsIndex {
     NaIndexSmb,
     NaIndexAirSnitch,
     NaIndexAndroidTv,
+    NaIndexAirPrint,
 };
 
 static void network_actions_submenu_cb(void* context, uint32_t index) {
@@ -44,6 +45,10 @@ void wlan_app_scene_network_actions_on_enter(void* context) {
     // AirSnitch (client isolation/reachability) stays visible so the scene
     // can explain "WiFi is off" when the STA isn't connected.
     submenu_add_item(app->submenu, "AirSnitch", NaIndexAirSnitch, network_actions_submenu_cb, app);
+    // AirPrint (IPP printer) needs an active STA connection (mDNS + server).
+    if(app->connected) {
+        submenu_add_item(app->submenu, "AirPrint", NaIndexAirPrint, network_actions_submenu_cb, app);
+    }
 
     view_dispatcher_switch_to_view(app->view_dispatcher, WlanAppViewSubmenu);
 }
@@ -97,6 +102,10 @@ bool wlan_app_scene_network_actions_on_event(void* context, SceneManagerEvent ev
         }
         case NaIndexAndroidTv:
             scene_manager_next_scene(app->scene_manager, WlanAppSceneAndroidTvScan);
+            consumed = true;
+            break;
+        case NaIndexAirPrint:
+            scene_manager_next_scene(app->scene_manager, WlanAppSceneAirPrintMenu);
             consumed = true;
             break;
         }

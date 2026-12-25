@@ -15,6 +15,7 @@
 #include <datetime/datetime.h>
 #include <stdio.h>
 #include <string.h>
+#include <esp_attr.h>
 
 // Wie viele Devices maximal automatisch (ohne explizite Vorauswahl) in den
 // Monitor-Mode versetzt werden — jeder gemonitorte Frame round-trippt durch die
@@ -25,7 +26,7 @@
 
 static Storage* s_lc_storage = NULL;
 static File* s_lc_file = NULL;
-static WlanCredEntry s_lc_scratch[LC_SCRATCH]; // Drain-Puffer (GUI-Stack ist knapp → static)
+static EXT_RAM_BSS_ATTR WlanCredEntry s_lc_scratch[LC_SCRATCH]; // Drain-Puffer (GUI-Stack ist knapp → static)
 /* The snapshot array is ~6 KB (WLAN_CRED_RING_SIZE * sizeof(WlanCredEntry)).
  * As a file-scope static it stayed resident in internal .bss for the entire
  * firmware lifetime, even with the MiTM scene never opened. Only this scene

@@ -574,7 +574,14 @@ static void mp4_finalize_duration(File* file, Mp4Track* track) {
 StreamingMp4* streaming_mp4_open(const char* path, char* reason, size_t reason_size) {
     if(!path) return NULL;
 
-    StreamingMp4* mp4 = heap_caps_calloc(1, sizeof(StreamingMp4), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    const uint32_t pref_caps =
+        heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > 0 ?
+            (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) :
+            (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    StreamingMp4* mp4 = heap_caps_calloc(1, sizeof(StreamingMp4), pref_caps);
+    if(!mp4 && pref_caps != (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)) {
+        mp4 = heap_caps_calloc(1, sizeof(StreamingMp4), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    }
     if(!mp4) {
         mp4_set_reason(reason, reason_size, "Not enough RAM");
         return NULL;

@@ -11,6 +11,7 @@
 #include <input/input.h>
 #include <storage/storage.h>
 
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,7 +19,7 @@
 
 #define TAG "Wardriving"
 
-_Static_assert(sizeof(WardrivingApp) == 840, "TEMP size probe");
+_Static_assert(sizeof(WardrivingApp) <= 4096, "WardrivingApp unexpectedly large");
 
 /* The radios themselves live in wardriving_radio_wifi.c,
  * wardriving_radio_ble.c and wardriving_radio_subghz.c. This file only
@@ -32,8 +33,23 @@ static const char* wd_mode_name(uint8_t mode) {
         return "BLE";
     case WdModeSubGhz:
         return "Sub";
+    case WdModeEmulate:
+        return "Emu";
     default:
         return "All";
+    }
+}
+
+const char* wd_tracker_label(uint8_t tracker) {
+    switch(tracker) {
+    case WdTrackerAirTag:
+        return "AirTag";
+    case WdTrackerGoogle:
+        return "Google";
+    case WdTrackerSamsung:
+        return "Samsung";
+    default:
+        return "";
     }
 }
 
@@ -225,7 +241,364 @@ static void wd_flush(WardrivingApp* app) {
     furi_mutex_acquire(app->csv_lock, FuriWaitForever);
     if(app->csv_wifi) storage_file_sync(app->csv_wifi);
     if(app->csv_sg) storage_file_sync(app->csv_sg);
+    if(app->findmy_file && app->findmy_rows_since_sync) {
+        storage_file_sync(app->findmy_file);
+        app->findmy_rows_since_sync = 0;
+    }
     furi_mutex_release(app->csv_lock);
+}
+
+/* ------------------------------------------------------------------ */
+/* FindMy config/tag logging                                           */
+/* ------------------------------------------------------------------ */
+
+void wd_findmy_load(WardrivingApp* app) {
+    app->save_map = 0;
+    app->emu_tag_type = WdTrackerAirTag;
+    if(!app->storage) return;
+
+    File* file = storage_file_alloc(app->storage);
+    if(!file) return;
+    if(storage_file_open(file, WD_FINDMY_CONFIG, FSAM_READ, FSOM_OPEN_EXISTING)) {
+        char buf[64];
+        const size_t read = storage_file_read(file, buf, sizeof(buf) - 1);
+        buf[read] = '\0';
+        const char* p;
+        if((p = strstr(buf, "save="))) app->save_map = p[5] == '1';
+        if((p = strstr(buf, "type="))) {
+            const int type = p[5] - '0';
+            if(type == WdTrackerAirTag || type == WdTrackerGoogle || type == WdTrackerSamsung) {
+                app->emu_tag_type = (uint8_t)type;
+            }
+        }
+    }
+    storage_file_close(file);
+    storage_file_free(file);
+}
+
+void wd_findmy_save(WardrivingApp* app) {
+    if(!app || !app->storage) return;
+    storage_simply_mkdir(app->storage, EXT_PATH("apps_data/wardriving"));
+    File* file = storage_file_alloc(app->storage);
+    if(!file) return;
+    if(storage_file_open(file, WD_FINDMY_CONFIG, FSAM_WRITE, FSOM_CREATE_ALWAYS)) {
+        char buf[48];
+        const int len =
+            snprintf(buf, sizeof(buf), "save=%d\ntype=%d\n", (int)app->save_map, (int)app->emu_tag_type);
+        if(len > 0) storage_file_write(file, buf, (size_t)len);
+        storage_file_close(file);
+    }
+    storage_file_free(file);
+}
+
+static bool wd_file_write(File* file, const void* data, size_t size) {
+    return file && data && storage_file_write(file, data, size) == size;
+}
+
+static bool wd_file_str(File* file, const char* text) {
+    return wd_file_write(file, text, strlen(text));
+}
+
+static bool wd_csv_field(File* file, const char* text) {
+    if(!wd_file_write(file, "\"", 1)) return false;
+    if(text) {
+        const char* run = text;
+        const char* p = text;
+        while(*p) {
+            if(*p == '"' || *p == '\r' || *p == '\n') {
+                if(p > run && !wd_file_write(file, run, (size_t)(p - run))) return false;
+                if(*p == '"') {
+                    if(!wd_file_write(file, "\"\"", 2)) return false;
+                } else if(!wd_file_write(file, " ", 1)) {
+                    return false;
+                }
+                run = p + 1;
+            }
+            ++p;
+        }
+        if(p > run && !wd_file_write(file, run, (size_t)(p - run))) return false;
+    }
+    return wd_file_write(file, "\"", 1);
+}
+
+static bool wd_findmy_open_locked(WardrivingApp* app) {
+    if(app->findmy_file) return true;
+    if(!app->storage || storage_sd_status(app->storage) != FSE_OK) return false;
+    storage_simply_mkdir(app->storage, WD_DIR);
+
+    DateTime now;
+    furi_hal_rtc_get_datetime(&now);
+    wd_stamp(&now);
+    char path[128];
+    snprintf(
+        path,
+        sizeof(path),
+        WD_DIR "/findmy_%04u%02u%02u_%02u%02u%02u.csv",
+        (unsigned)now.year,
+        (unsigned)now.month,
+        (unsigned)now.day,
+        (unsigned)now.hour,
+        (unsigned)now.minute,
+        (unsigned)now.second);
+
+    File* file = storage_file_alloc(app->storage);
+    if(!file) return false;
+    if(!storage_file_open(file, path, FSAM_WRITE, FSOM_CREATE_ALWAYS)) {
+        storage_file_free(file);
+        return false;
+    }
+    static const char header[] = "timestamp,brand,name,id,rssi,best_rssi,channel\n";
+    if(!wd_file_write(file, header, sizeof(header) - 1) || !storage_file_sync(file)) {
+        storage_file_close(file);
+        storage_file_free(file);
+        return false;
+    }
+    app->findmy_file = file;
+    app->findmy_rows_since_sync = 0;
+    FURI_LOG_I(TAG, "FindMy log %s", path);
+    return true;
+}
+
+void wd_findmy_log_hit(WardrivingApp* app, const WardrivingBleHit* hit) {
+    if(!app || !hit || !app->save_map || hit->brand == WdTrackerNone) return;
+    furi_mutex_acquire(app->csv_lock, FuriWaitForever);
+    if(wd_findmy_open_locked(app)) {
+        char prefix[48];
+        const int prefix_len = snprintf(
+            prefix,
+            sizeof(prefix),
+            "%lu,%s,",
+            (unsigned long)furi_hal_rtc_get_timestamp(),
+            wd_tracker_label(hit->brand));
+        char mac[18];
+        wd_mac_str(mac, hit->mac);
+        char suffix[48];
+        const int suffix_len = snprintf(
+            suffix,
+            sizeof(suffix),
+            ",%d,%d,0\n",
+            (int)hit->rssi,
+            (int)(hit->best_rssi >= hit->rssi ? hit->best_rssi : hit->rssi));
+        if(prefix_len > 0 && (size_t)prefix_len < sizeof(prefix) && suffix_len > 0 &&
+           (size_t)suffix_len < sizeof(suffix) &&
+           wd_file_write(app->findmy_file, prefix, (size_t)prefix_len) &&
+           wd_csv_field(app->findmy_file, hit->name[0] ? hit->name : "(unknown)") &&
+           wd_file_write(app->findmy_file, ",", 1) && wd_csv_field(app->findmy_file, mac) &&
+           wd_file_write(app->findmy_file, suffix, (size_t)suffix_len)) {
+            app->findmy_rows_since_sync++;
+            if(app->findmy_rows_since_sync >= WD_LOG_SYNC_ROWS) {
+                storage_file_sync(app->findmy_file);
+                app->findmy_rows_since_sync = 0;
+            }
+        }
+    }
+    furi_mutex_release(app->csv_lock);
+}
+
+void wd_findmy_close(WardrivingApp* app) {
+    if(!app) return;
+    furi_mutex_acquire(app->csv_lock, FuriWaitForever);
+    if(app->findmy_file) {
+        storage_file_sync(app->findmy_file);
+        storage_file_close(app->findmy_file);
+        storage_file_free(app->findmy_file);
+        app->findmy_file = NULL;
+    }
+    app->findmy_rows_since_sync = 0;
+    furi_mutex_release(app->csv_lock);
+}
+
+/* ------------------------------------------------------------------ */
+/* Offline AP database geolocation                                     */
+/* ------------------------------------------------------------------ */
+
+void wd_apdb_open(WardrivingApp* app) {
+    if(!app || app->apdb_file || !app->storage) return;
+    File* file = storage_file_alloc(app->storage);
+    if(!file) return;
+
+    uint8_t header[WD_APDB_HEADER];
+    if(!storage_file_open(file, WD_APDB_PATH, FSAM_READ, FSOM_OPEN_EXISTING) ||
+       storage_file_read(file, header, sizeof(header)) != sizeof(header) ||
+       memcmp(header, WD_APDB_MAGIC, 8) != 0) {
+        storage_file_close(file);
+        storage_file_free(file);
+        return;
+    }
+    memcpy(&app->apdb_count, header + 8, sizeof(app->apdb_count));
+    if(app->apdb_count == 0) {
+        storage_file_close(file);
+        storage_file_free(file);
+        app->apdb_count = 0;
+        return;
+    }
+    app->apdb_file = file;
+    FURI_LOG_I(TAG, "AP DB loaded: %lu entries", (unsigned long)app->apdb_count);
+}
+
+void wd_apdb_close(WardrivingApp* app) {
+    if(!app || !app->apdb_file) return;
+    storage_file_close(app->apdb_file);
+    storage_file_free(app->apdb_file);
+    app->apdb_file = NULL;
+    app->apdb_count = 0;
+}
+
+static bool wd_apdb_lookup(
+    WardrivingApp* app,
+    const uint8_t bssid[6],
+    float* lat,
+    float* lon) {
+    if(!app->apdb_file || app->apdb_count == 0) return false;
+    uint32_t lo = 0;
+    uint32_t hi = app->apdb_count;
+    uint8_t record[WD_APDB_RECORD];
+    while(lo < hi) {
+        const uint32_t mid = lo + (hi - lo) / 2;
+        if(!storage_file_seek(
+               app->apdb_file, WD_APDB_HEADER + mid * WD_APDB_RECORD, true) ||
+           storage_file_read(app->apdb_file, record, sizeof(record)) != sizeof(record)) {
+            return false;
+        }
+        const int cmp = memcmp(bssid, record, 6);
+        if(cmp == 0) {
+            int32_t lat_e7 = 0;
+            int32_t lon_e7 = 0;
+            memcpy(&lat_e7, record + 6, sizeof(lat_e7));
+            memcpy(&lon_e7, record + 10, sizeof(lon_e7));
+            *lat = (float)lat_e7 / 10000000.0f;
+            *lon = (float)lon_e7 / 10000000.0f;
+            return true;
+        }
+        if(cmp < 0) hi = mid;
+        else lo = mid + 1;
+    }
+    return false;
+}
+
+static bool wd_position_estimate(
+    const float* lats,
+    const float* lons,
+    const int8_t* rssi,
+    uint16_t count,
+    float* out_lat,
+    float* out_lon) {
+    double weight_sum = 0.0;
+    double lat_sum = 0.0;
+    double lon_sum = 0.0;
+    for(uint16_t i = 0; i < count; ++i) {
+        double weight = (double)rssi[i] + 100.0;
+        if(weight <= 0.0) weight = 1.0;
+        weight_sum += weight;
+        lat_sum += weight * (double)lats[i];
+        lon_sum += weight * (double)lons[i];
+    }
+    if(weight_sum <= 0.0) return false;
+    *out_lat = (float)(lat_sum / weight_sum);
+    *out_lon = (float)(lon_sum / weight_sum);
+    return true;
+}
+
+static bool wd_location_open_locked(WardrivingApp* app) {
+    if(app->location_file) return true;
+    if(!app->storage || storage_sd_status(app->storage) != FSE_OK) return false;
+    storage_simply_mkdir(app->storage, WD_DIR);
+
+    DateTime now;
+    furi_hal_rtc_get_datetime(&now);
+    wd_stamp(&now);
+    char path[128];
+    snprintf(
+        path,
+        sizeof(path),
+        WD_DIR "/location_%04u%02u%02u_%02u%02u%02u.csv",
+        (unsigned)now.year,
+        (unsigned)now.month,
+        (unsigned)now.day,
+        (unsigned)now.hour,
+        (unsigned)now.minute,
+        (unsigned)now.second);
+
+    File* file = storage_file_alloc(app->storage);
+    if(!file) return false;
+    if(!storage_file_open(file, path, FSAM_WRITE, FSOM_CREATE_ALWAYS)) {
+        storage_file_free(file);
+        return false;
+    }
+    static const char header[] = "timestamp,latitude,longitude,matched_aps\n";
+    if(!wd_file_write(file, header, sizeof(header) - 1) || !storage_file_sync(file)) {
+        storage_file_close(file);
+        storage_file_free(file);
+        return false;
+    }
+    app->location_file = file;
+    FURI_LOG_I(TAG, "Location log %s", path);
+    return true;
+}
+
+static void wd_location_close(WardrivingApp* app) {
+    if(!app) return;
+    furi_mutex_acquire(app->csv_lock, FuriWaitForever);
+    if(app->location_file) {
+        storage_file_sync(app->location_file);
+        storage_file_close(app->location_file);
+        storage_file_free(app->location_file);
+        app->location_file = NULL;
+    }
+    furi_mutex_release(app->csv_lock);
+}
+
+static void wd_location_log(WardrivingApp* app, float lat, float lon, uint16_t matched) {
+    furi_mutex_acquire(app->csv_lock, FuriWaitForever);
+    if(wd_location_open_locked(app)) {
+        char lat_s[16], lon_s[16];
+        wd_fmt_coord(lat_s, sizeof(lat_s), (double)lat);
+        wd_fmt_coord(lon_s, sizeof(lon_s), (double)lon);
+        char row[96];
+        const int len = snprintf(
+            row,
+            sizeof(row),
+            "%lu,%s,%s,%u\n",
+            (unsigned long)furi_hal_rtc_get_timestamp(),
+            lat_s,
+            lon_s,
+            (unsigned)matched);
+        if(len > 0 && (size_t)len < sizeof(row)) {
+            if(wd_file_write(app->location_file, row, (size_t)len)) {
+                storage_file_sync(app->location_file);
+            }
+        }
+    }
+    furi_mutex_release(app->csv_lock);
+}
+
+/* Called from the Wi-Fi task after each completed scan when no live GPS fix
+ * exists. Looks up every BSSID in apdb.bin and writes the RSSI-weighted
+ * centroid to location_*.csv. */
+void wd_wifi_locate(WardrivingApp* app, const wifi_ap_record_t* records, uint16_t count) {
+    if(!app || !records || !app->apdb_file) return;
+    FuriHalGpsFix fix;
+    if(wd_gps_fix(&fix)) return;
+
+    float lats[64];
+    float lons[64];
+    int8_t rssi[64];
+    uint16_t matched = 0;
+    for(uint16_t i = 0; i < count && matched < sizeof(lats) / sizeof(lats[0]); ++i) {
+        float lat = 0;
+        float lon = 0;
+        if(!wd_apdb_lookup(app, records[i].bssid, &lat, &lon)) continue;
+        lats[matched] = lat;
+        lons[matched] = lon;
+        rssi[matched] = records[i].rssi;
+        matched++;
+    }
+    if(matched == 0) return;
+
+    float lat = 0;
+    float lon = 0;
+    if(!wd_position_estimate(lats, lons, rssi, matched, &lat, &lon)) return;
+    wd_location_log(app, lat, lon, matched);
 }
 
 /* ------------------------------------------------------------------ */
@@ -275,6 +648,7 @@ static void wd_session_stop(WardrivingApp* app) {
     /* Order matters: BLE first (it may hand the shared radio back), then
      * Sub-GHz, then Wi-Fi last because its stop restores Bluetooth with the
      * heap budget only Wi-Fi teardown can give back. */
+    wd_radio_ble_emu_stop(app);
     wd_radio_ble_stop(app);
     wd_radio_sg_stop(app);
     wd_radio_wifi_stop(app);
@@ -285,6 +659,11 @@ static void wd_session_stop(WardrivingApp* app) {
     /* The receiver belongs to the session, not to the radio slices, so rows
      * from all three radios are logged against the same position. */
     furi_hal_gps_deinit();
+    /* Wi-Fi task has stopped above, so the AP DB and location files are no
+     * longer in use by another thread. */
+    wd_apdb_close(app);
+    wd_location_close(app);
+    wd_findmy_close(app);
 }
 
 /* The receiver is fitted either on the Cap LoRa (ATGM336H on G15/G13) or on the
@@ -357,6 +736,19 @@ static void wd_session_start(WardrivingApp* app) {
     if(wd_radio_ble_present()) app->avail_mask |= WD_RADIO_BLE;
     if(wd_radio_sg_present()) app->avail_mask |= WD_RADIO_SG;
 
+    if(app->mode == WdModeEmulate) {
+        app->active_mask = 0;
+        if(!wd_radio_ble_emu_start(app)) {
+            wd_session_stop(app);
+            wd_set_error_fallback(app, "emulation failed");
+            return;
+        }
+        app->recording = true;
+        app->slice_idx = 0;
+        app->slice_tick = furi_get_tick();
+        return;
+    }
+
     uint8_t want = (app->mode == WdModeSubGhz) ? WD_RADIO_SG :
                    (app->mode == WdModeBle)    ? WD_RADIO_BLE :
                                                  WD_RADIO_WIFI;
@@ -371,6 +763,8 @@ static void wd_session_start(WardrivingApp* app) {
         wd_set_error(app, "SD write failed");
         return;
     }
+
+    if(want == WD_RADIO_WIFI) wd_apdb_open(app);
 
     app->active_mask = wd_radio_start_one(app, want) ? want : 0;
     if(app->active_mask == 0) {
@@ -407,6 +801,7 @@ static void wd_all_start(WardrivingApp* app) {
         wd_set_error(app, "SD write failed");
         return;
     }
+    wd_apdb_open(app);
 
     app->slice_idx = 0;
     app->active_mask = 0;
@@ -467,7 +862,7 @@ static int32_t wd_worker(void* context) {
     uint32_t ui_wifi = 0, ui_ble = 0, ui_sg = 0, ui_freq = 0;
     int ui_rssi = 0;
     bool ui_rec = false, ui_err = false;
-    uint8_t ui_mode = 0xFF, ui_active = 0xFF, ui_avail = 0xFF;
+    uint8_t ui_mode = 0xFF, ui_active = 0xFF, ui_avail = 0xFF, ui_emu_tag = 0xFF;
     uint8_t ui_gps_sats = 0xFF;
     bool ui_gps_fix = false;
 
@@ -534,8 +929,8 @@ static int32_t wd_worker(void* context) {
                            (ui_sg != app->sg_count) || (ui_freq != app->sg_freq) ||
                            (ui_rssi != app->sg_rssi) || (ui_rec != app->recording) ||
                            (ui_mode != app->mode) || (ui_active != app->active_mask) ||
-                           (ui_avail != app->avail_mask) || (ui_gps_fix != gps_fix) ||
-                           (ui_gps_sats != gps_sats);
+                           (ui_avail != app->avail_mask) || (ui_emu_tag != app->emu_tag_type) ||
+                           (ui_gps_fix != gps_fix) || (ui_gps_sats != gps_sats);
             if(changed) {
                 ui_wifi = app->wifi_count;
                 ui_ble = app->ble_count;
@@ -546,6 +941,7 @@ static int32_t wd_worker(void* context) {
                 ui_mode = app->mode;
                 ui_active = app->active_mask;
                 ui_avail = app->avail_mask;
+                ui_emu_tag = app->emu_tag_type;
                 ui_gps_fix = gps_fix;
                 ui_gps_sats = gps_sats;
             }
@@ -563,6 +959,7 @@ static int32_t wd_worker(void* context) {
                     m->mode = ui_mode;
                     m->active_mask = ui_active;
                     m->avail_mask = ui_avail;
+                    m->emu_tag = ui_emu_tag;
                     m->gps_fix = ui_gps_fix;
                     m->gps_sats = ui_gps_sats;
                     m->sd_ok = true;
@@ -615,6 +1012,11 @@ static void wd_draw(Canvas* canvas, void* model) {
         snprintf(line, sizeof(line), "OK to start recording");
         canvas_draw_str(canvas, 1, 23, line);
         snprintf(line, sizeof(line), "one radio at a time");
+        canvas_draw_str(canvas, 1, 34, line);
+    } else if(m->mode == WdModeEmulate) {
+        snprintf(line, sizeof(line), "Emulating %s", wd_tracker_label(m->emu_tag));
+        canvas_draw_str(canvas, 1, 23, line);
+        snprintf(line, sizeof(line), "FindMy beacon active");
         canvas_draw_str(canvas, 1, 34, line);
     } else if(m->active_mask & WD_RADIO_SG) {
         snprintf(line, sizeof(line), "SUB-GHZ  %lu hits", (unsigned long)m->sg_count);
@@ -672,6 +1074,8 @@ static void wd_draw(Canvas* canvas, void* model) {
 
     if(m->recording) {
         snprintf(line, sizeof(line), "OK stop   BACK exit");
+    } else if(m->mode == WdModeEmulate) {
+        snprintf(line, sizeof(line), "OK start  </> mode");
     } else if(m->mode == WdModeAll) {
         snprintf(line, sizeof(line), "OK start  <>/ switches");
     } else {
@@ -716,10 +1120,73 @@ static void wd_mode_cycle(WardrivingApp* app, int dir) {
         true);
 }
 
+#define WD_EVENT_OPEN_SETTINGS 1U
+
+static void wd_settings_apply_text(VariableItem* item, bool value) {
+    variable_item_set_current_value_index(item, value ? 1 : 0);
+    variable_item_set_current_value_text(item, value ? "Yes" : "No");
+}
+
+static void wd_settings_save_map_changed(VariableItem* item) {
+    WardrivingApp* app = variable_item_get_context(item);
+    app->save_map = variable_item_get_current_value_index(item) != 0;
+    wd_settings_apply_text(item, app->save_map);
+    wd_findmy_save(app);
+}
+
+static void wd_settings_tag_type_changed(VariableItem* item) {
+    WardrivingApp* app = variable_item_get_context(item);
+    /* Index 0/1/2 -> AirTag/Google/Samsung (WdTrackerNone is not offered). */
+    app->emu_tag_type = (uint8_t)(variable_item_get_current_value_index(item) + 1);
+    variable_item_set_current_value_text(item, wd_tracker_label(app->emu_tag_type));
+    wd_findmy_save(app);
+}
+
+static void wd_settings_open(WardrivingApp* app) {
+    VariableItemList* list = app->settings_view;
+    variable_item_list_reset(list);
+    variable_item_list_set_header(list, "FindMy Settings");
+
+    VariableItem* item = variable_item_list_add(
+        list, "Save map on detect", 2, wd_settings_save_map_changed, app);
+    wd_settings_apply_text(item, app->save_map != 0);
+
+    VariableItem* emu_item =
+        variable_item_list_add(list, "Emulate Tag", 3, wd_settings_tag_type_changed, app);
+    const uint8_t idx = (app->emu_tag_type >= WdTrackerAirTag && app->emu_tag_type <= WdTrackerSamsung) ?
+                            (uint8_t)(app->emu_tag_type - 1) :
+                            0;
+    variable_item_set_current_value_index(emu_item, idx);
+    variable_item_set_current_value_text(emu_item, wd_tracker_label((uint8_t)(idx + 1)));
+
+    view_dispatcher_switch_to_view(app->dispatcher, 1);
+}
+
+static bool wd_custom_event(void* context, uint32_t event) {
+    WardrivingApp* app = context;
+    if(event == WD_EVENT_OPEN_SETTINGS) {
+        wd_settings_open(app);
+        return true;
+    }
+    return false;
+}
+
+static bool wd_nav_event(void* context) {
+    WardrivingApp* app = context;
+    view_dispatcher_switch_to_view(app->dispatcher, 0);
+    return true;
+}
+
 static bool wd_input(InputEvent* event, void* context) {
     WardrivingApp* app = context;
     if(event->type == InputTypeShort && event->key == InputKeyOk) {
         wd_toggle(app);
+        return true;
+    }
+    if(event->type == InputTypeLong && event->key == InputKeyOk) {
+        if(!app->recording && !app->start_req) {
+            view_dispatcher_send_custom_event(app->dispatcher, WD_EVENT_OPEN_SETTINGS);
+        }
         return true;
     }
     if(event->type == InputTypeShort && event->key == InputKeyLeft) {
@@ -755,6 +1222,7 @@ int32_t wardriving_app(void* p) {
     app->csv_lock = furi_mutex_alloc(FuriMutexTypeNormal);
     app->storage = furi_record_open(RECORD_STORAGE);
     app->gui = furi_record_open(RECORD_GUI);
+    wd_findmy_load(app);
 
     app->view = view_alloc();
     view_allocate_model(app->view, ViewModelTypeLocking, sizeof(WardrivingModel));
@@ -762,9 +1230,15 @@ int32_t wardriving_app(void* p) {
     view_set_draw_callback(app->view, wd_draw);
     view_set_input_callback(app->view, wd_input);
 
+    app->settings_view = variable_item_list_alloc();
+
     app->dispatcher = view_dispatcher_alloc();
+    view_dispatcher_set_event_callback_context(app->dispatcher, app);
+    view_dispatcher_set_custom_event_callback(app->dispatcher, wd_custom_event);
+    view_dispatcher_set_navigation_event_callback(app->dispatcher, wd_nav_event);
     view_dispatcher_attach_to_gui(app->dispatcher, app->gui, ViewDispatcherTypeFullscreen);
     view_dispatcher_add_view(app->dispatcher, 0, app->view);
+    view_dispatcher_add_view(app->dispatcher, 1, variable_item_list_get_view(app->settings_view));
     view_dispatcher_switch_to_view(app->dispatcher, 0);
 
     with_view_model(
@@ -774,6 +1248,7 @@ int32_t wardriving_app(void* p) {
             memset(m, 0, sizeof(WardrivingModel));
             m->sd_ok = true;
             m->mode = app->mode;
+            m->emu_tag = app->emu_tag_type;
         },
         true);
 
@@ -795,7 +1270,9 @@ int32_t wardriving_app(void* p) {
     wd_session_stop(app);
     wd_close_csv(app);
 
+    view_dispatcher_remove_view(app->dispatcher, 1);
     view_dispatcher_remove_view(app->dispatcher, 0);
+    variable_item_list_free(app->settings_view);
     view_free(app->view);
     view_dispatcher_free(app->dispatcher);
     furi_record_close(RECORD_GUI);

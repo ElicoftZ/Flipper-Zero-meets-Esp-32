@@ -16,6 +16,7 @@
 #include <stdlib.h>
 
 #include <furi.h>
+#include <esp_attr.h>
 
 #define TAG "Wolf3D-SD"
 
@@ -35,7 +36,7 @@ int            DigiMap[LASTSOUND];
  * via Channel-Slot. InitDigiMap (wl_main.cpp:1040) schreibt bis ~70 weit —
  * mit Größe NUM_SFX_CHANNELS (8) hatten wir Out-of-bounds-Schreiben in
  * Memory hinter dem Array → korrumpierte SfxChannels → falsche Sounds. */
-int            DigiChannel[LASTSOUND];
+EXT_RAM_BSS_ATTR int            DigiChannel[LASTSOUND];
 
 /* DigiList wird beim ersten SD_PrepareSound aus VSWAPs SoundInfoPage gelesen. */
 struct DigiInfo { int startpage; int length; };

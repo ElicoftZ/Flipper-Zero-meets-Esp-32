@@ -35,6 +35,10 @@
 #define WLAN_HAL_WORKER_STACK_BYTES (12U * 1024U)
 #define WLAN_HAL_MIN_FREE_INTERNAL (48 * 1024)
 #define WLAN_HAL_MIN_LARGEST_INTERNAL (24 * 1024)
+/* T-Embed (PSRAM): WiFi/lwIP buffers prefer PSRAM, so only the driver task,
+ * DMA-capable static buffers and the WLAN worker TCB need internal RAM. */
+#define WLAN_HAL_PSRAM_MIN_FREE_INTERNAL (16 * 1024)
+#define WLAN_HAL_PSRAM_MIN_LARGEST_INTERNAL (8 * 1024)
 
 /* ---- Handover timing, surfaced ON SCREEN ----
  *
@@ -125,10 +129,6 @@ typedef struct {
 
 static bool s_started = false;
 static bool s_bt_was_on = false;
-/* Globaler Benutzer-Schalter (vom WiFi-Service persistiert). Solange er aus
- * ist, startet wlan_hal_start() das Radio nicht — so bleibt WiFi über
- * App-Grenzen hinweg aus. */
-static volatile bool s_user_enabled = false;
 /* Latched when the STA disconnected for an authentication/handshake failure
  * (typically a wrong saved password), cleared on the next connect attempt. */
 static volatile bool s_auth_fail_latched = false;
@@ -144,8 +144,11 @@ static bool wlan_reason_is_auth(uint8_t reason) {
     case WIFI_REASON_GROUP_KEY_UPDATE_TIMEOUT: // 16
     case WIFI_REASON_IE_IN_4WAY_DIFFERS: // 17
     case WIFI_REASON_AUTH_FAIL: // 202
+    case WIFI_REASON_ASSOC_FAIL: // 203
     case WIFI_REASON_HANDSHAKE_TIMEOUT: // 204
     case WIFI_REASON_CONNECTION_FAIL: // 205
+    case 210: // WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY
+    case 211: // WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD
         return true;
     default:
         return false;
@@ -235,13 +238,20 @@ static void wlan_event_handler(void* arg, esp_event_base_t event_base, int32_t e
     UNUSED(arg);
     if(event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
         wifi_event_sta_disconnected_t* d = (wifi_event_sta_disconnected_t*)event_data;
-        if(d && wlan_reason_is_auth((uint8_t)d->reason)) {
+        const uint8_t reason = d ? (uint8_t)d->reason : 0;
+        if(d && wlan_reason_is_auth(reason)) {
             s_auth_fail_latched = true;
         }
+        ESP_LOGW(
+            TAG,
+            "STA disconnected reason=%u (auth=%d, auto_reconnect=%d)",
+            (unsigned)reason,
+            wlan_reason_is_auth(reason) ? 1 : 0,
+            s_wifi_auto_reconnect ? 1 : 0);
         s_wifi_connected = false;
         s_own_ip = 0;
         s_own_netmask = 0;
-        if(s_wifi_auto_reconnect) {
+        if(s_wifi_auto_reconnect && !s_auth_fail_latched) {
             esp_wifi_connect();
         }
     } else if(event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
@@ -295,7 +305,10 @@ static void wlan_worker_fn(void* arg) {
             wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
             cfg.static_rx_buf_num = 2;
             cfg.dynamic_rx_buf_num = 4;
-            cfg.dynamic_tx_buf_num = 8;
+            cfg.dynamic_tx_buf_num = furi_hal_psram_available() ? 4 : 8;
+            cfg.ampdu_rx_enable = 0;
+            cfg.ampdu_tx_enable = 0;
+            cfg.nvs_enable = 0;
 
             /* TEMP DIAGNOSTIC: esp_wifi_init has been failing ESP_ERR_NO_MEM.
              * Log free + largest-contiguous internal RAM to see whether it's a
@@ -333,8 +346,10 @@ static void wlan_worker_fn(void* arg) {
             } else {
                 /* TEMP DIAGNOSTIC: confirm init/start actually succeeded and with
                  * what buffer config (empty-scan investigation). */
-                ESP_LOGW(TAG, "wifi init+start OK (static_rx=%d dyn_rx=%d dyn_tx=%d)",
-                         cfg.static_rx_buf_num, cfg.dynamic_rx_buf_num, cfg.dynamic_tx_buf_num);
+                ESP_LOGW(TAG, "wifi init+start OK (static_rx=%d dyn_rx=%d dyn_tx=%d, internal %u/%u)",
+                         cfg.static_rx_buf_num, cfg.dynamic_rx_buf_num, cfg.dynamic_tx_buf_num,
+                         (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
             }
             break;
         }
@@ -404,7 +419,10 @@ static void wlan_worker_fn(void* arg) {
             strncpy((char*)wcfg.sta.ssid, cmd.connect.ssid, 32);
             if(cmd.connect.password[0]) {
                 strncpy((char*)wcfg.sta.password, cmd.connect.password, 64);
-                wcfg.sta.threshold.authmode = WIFI_AUTH_WPA_WPA2_PSK;
+                /* WPA2_PSK is the minimum threshold; ESP-IDF accepts WPA3-SAE
+                 * APs above it. PMF must be capable for WPA3, optional so the
+                 * same configuration still joins plain WPA2 and transition APs. */
+                wcfg.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
             } else {
                 wcfg.sta.threshold.authmode = WIFI_AUTH_OPEN;
             }
@@ -415,10 +433,16 @@ static void wlan_worker_fn(void* arg) {
             if(cmd.connect.channel) {
                 wcfg.sta.channel = cmd.connect.channel;
             }
-            wcfg.sta.pmf_cfg.capable = false;
+            wcfg.sta.pmf_cfg.capable = true;
             wcfg.sta.pmf_cfg.required = false;
+            wcfg.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
+            err = esp_wifi_set_config(WIFI_IF_STA, &wcfg);
+            if(err != ESP_OK) {
+                ESP_LOGE(TAG, "set_config: %s", esp_err_to_name(err));
+                ok = false;
+                break;
+            }
             s_wifi_auto_reconnect = true;
-            esp_wifi_set_config(WIFI_IF_STA, &wcfg);
             err = esp_wifi_connect();
             if(err != ESP_OK) {
                 ESP_LOGE(TAG, "connect: %s", esp_err_to_name(err));
@@ -769,28 +793,12 @@ void wlan_hal_release_bt(void) {
     s_t_bt_release_ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
 }
 
-void wlan_hal_set_bt_restore(bool restore) {
-    s_bt_was_on = restore;
-}
-
-void wlan_hal_set_user_enabled(bool enabled) {
-    s_user_enabled = enabled;
-}
-
-bool wlan_hal_is_user_enabled(void) {
-    return s_user_enabled;
-}
-
 bool wlan_hal_last_fail_is_auth(void) {
     return s_auth_fail_latched;
 }
 
 bool wlan_hal_start(void) {
     if(s_started) return true;
-    if(!s_user_enabled) {
-        /* Global switch is off: keep the radio off across every app. */
-        return false;
-    }
 
     const int64_t t_all = esp_timer_get_time();
 
@@ -811,13 +819,18 @@ bool wlan_hal_start(void) {
 
     size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
-    if(free_internal < WLAN_HAL_MIN_FREE_INTERNAL ||
-       largest_internal < WLAN_HAL_MIN_LARGEST_INTERNAL) {
+    const size_t min_free =
+        furi_hal_internal_budget(WLAN_HAL_MIN_FREE_INTERNAL, WLAN_HAL_PSRAM_MIN_FREE_INTERNAL);
+    const size_t min_largest = furi_hal_internal_budget(
+        WLAN_HAL_MIN_LARGEST_INTERNAL, WLAN_HAL_PSRAM_MIN_LARGEST_INTERNAL);
+    if(free_internal < min_free || largest_internal < min_largest) {
         ESP_LOGW(
             TAG,
-            "WiFi start refused: %u B free, %u B largest",
+            "WiFi start refused: %u B free, %u B largest (need %u / %u)",
             (unsigned)free_internal,
-            (unsigned)largest_internal);
+            (unsigned)largest_internal,
+            (unsigned)min_free,
+            (unsigned)min_largest);
         heap_caps_print_heap_info(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
         /* We already stopped BLE above to make room for WiFi. Put it back so
          * a refused startup does not silently kill Bluetooth for the boot. */

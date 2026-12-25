@@ -35,6 +35,9 @@ void nrf24_init(nrf24_device_t* device) {
 void nrf24_deinit(nrf24_device_t* device) {
     if(!device->initialized) return;
 
+    /* Always leave the radio powered down and the PA disabled before tearing
+     * down the bus handle; otherwise a cancelled jammer can keep transmitting. */
+    nrf24_stopConstCarrier(device);
     furi_hal_gpio_write(device->ce_pin, false);
 
     nrf24_spi_users_count--;
@@ -199,15 +202,23 @@ void nrf24_startConstCarrier(nrf24_device_t* device, uint8_t level, uint8_t chan
 }
 
 void nrf24_stopConstCarrier(nrf24_device_t* device) {
-    uint8_t setup;
+    if(!device || !device->initialized) return;
+
+    /* Stop the PA first, then clear continuous-carrier / PLL-lock bits and put
+     * the chip into POWER DOWN (CONFIG = 0), clearing any queued TX payloads.
+     * The old implementation left CE high and PWR_UP set, so the radio kept
+     * jamming after Back / Stop. */
+    furi_hal_gpio_write(device->ce_pin, false);
+
+    uint8_t setup = 0;
     nrf24_read_reg(device, REG_RF_SETUP, &setup, 1);
     setup &= ~(NRF24_CONT_WAVE | NRF24_PLL_LOCK);
     nrf24_write_reg(device, REG_RF_SETUP, setup);
 
-    uint8_t config;
-    nrf24_read_reg(device, REG_CONFIG, &config, 1);
-    config |= NRF24_EN_CRC;
-    nrf24_write_reg(device, REG_CONFIG, config);
+    nrf24_write_reg(device, REG_CONFIG, 0x00);
+    nrf24_write_reg(device, REG_STATUS, 0x70);
+    nrf24_flush_tx(device);
+    nrf24_flush_rx(device);
 }
 
 uint8_t nrf24_get_chan(nrf24_device_t* device) {

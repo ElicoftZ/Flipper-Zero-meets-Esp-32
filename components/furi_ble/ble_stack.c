@@ -45,6 +45,10 @@ static SemaphoreHandle_t s_mutex; /* protects start/stop state transitions */
 /* Created once, never deleted: signaled from the NimBLE host task; deleting it
  * on a timeout path would leave a late give on a dead handle (crash). */
 static SemaphoreHandle_t s_sync_sem;
+/* Signaled by the NimBLE host task immediately before it self-deletes, so
+ * teardown can wait for the task to finish before freeing stack/transport
+ * state. Created once, never deleted (same rationale as s_sync_sem). */
+static SemaphoreHandle_t s_host_exited_sem;
 static volatile bool s_started = false;
 static volatile bool s_synced = false;
 
@@ -78,6 +82,7 @@ static void ble_stack_on_reset(int reason) {
 }
 
 static void ble_stack_host_task(void* param) {
+    (void)param;
     /* Returns only after nimble_port_stop() was executed. */
     nimble_port_run();
     /* Do NOT call nimble_port_freertos_deinit() here. It calls
@@ -86,15 +91,31 @@ static void ble_stack_host_task(void* param) {
      * global handle, so the dying task would delete the new NimBLE host task.
      * Self-delete without touching the global; esp_nimble_enable() overwrites
      * the stale handle on the next start. */
+    if(s_host_exited_sem) xSemaphoreGive(s_host_exited_sem);
     vTaskDelete(NULL);
 }
 
+/* Wait until the gracefully-stopped host task has returned from
+ * nimble_port_run() and is no longer using any NimBLE host structures before
+ * nimble_port_deinit() frees them. Bounded so a stuck task cannot wedge exit. */
+static bool ble_stack_wait_host_exit(void) {
+    if(s_host_exited_sem &&
+       xSemaphoreTake(s_host_exited_sem, pdMS_TO_TICKS(2000)) != pdTRUE) {
+        ESP_LOGW(TAG, "timed out waiting for NimBLE host task exit");
+        return false;
+    }
+    return true;
+}
+
 static void ble_stack_stop_internal(void) {
+    bool graceful = false;
     if(s_synced) {
         int rc = nimble_port_stop();
         if(rc != 0) {
             ESP_LOGE(TAG, "nimble_port_stop failed: %d — forcing task delete", rc);
             nimble_port_freertos_deinit();
+        } else {
+            graceful = true;
         }
     } else {
         /* Never synced: ble_hs_stop() would pend forever. The host task is
@@ -102,10 +123,19 @@ static void ble_stack_stop_internal(void) {
         ESP_LOGW(TAG, "NimBLE host never synced; hard-stopping host task");
         nimble_port_freertos_deinit();
     }
+    if(graceful && !ble_stack_wait_host_exit()) {
+        /* Do not free NimBLE host structures out from under a still-running task. */
+        ESP_LOGW(TAG, "forcing NimBLE host task delete after exit timeout");
+        nimble_port_freertos_deinit();
+    }
     esp_err_t err = nimble_port_deinit();
     if(err != ESP_OK) {
         ESP_LOGE(TAG, "nimble_port_deinit failed: %s", esp_err_to_name(err));
     }
+    s_hooks = NULL;
+    s_hooks_ctx = NULL;
+    s_prev_sync = NULL;
+    s_prev_reset = NULL;
     s_started = false;
     s_synced = false;
 }
@@ -118,7 +148,10 @@ bool furi_ble_stack_start(const FuriBleStackHooks* hooks, void* context) {
     if(!s_sync_sem) {
         s_sync_sem = xSemaphoreCreateBinary();
     }
-    if(!s_sync_sem) return false;
+    if(!s_host_exited_sem) {
+        s_host_exited_sem = xSemaphoreCreateBinary();
+    }
+    if(!s_sync_sem || !s_host_exited_sem) return false;
 
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     if(s_started) {
@@ -187,6 +220,7 @@ bool furi_ble_stack_start(const FuriBleStackHooks* hooks, void* context) {
 
     s_synced = false;
     xSemaphoreTake(s_sync_sem, 0); /* drain a stale give */
+    xSemaphoreTake(s_host_exited_sem, 0);
 
     nimble_port_freertos_init(ble_stack_host_task);
 

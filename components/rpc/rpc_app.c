@@ -41,6 +41,10 @@ struct RpcAppSystem {
  * freezes the device instead of returning an error. Refuse the start below this
  * floor so the phone sees ERROR_APP_CANT_START. */
 #define RPC_APP_START_MIN_FREE_INTERNAL (40 * 1024)
+/* T-Embed (PSRAM): most app allocations and the loader stack fall back to
+ * PSRAM, so 40 KB free internal is not required; keep a floor that still
+ * covers the app thread TCB and small internal-only blocks. */
+#define RPC_APP_START_PSRAM_MIN_FREE_INTERNAL (16 * 1024)
 
 static void rpc_system_app_send_state_response(
     RpcAppSystem* rpc_app,
@@ -95,8 +99,11 @@ static void rpc_system_app_start_process(const PB_Main* request, void* context) 
 
     PB_CommandStatus result;
 
-    if(app_name &&
-       heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < RPC_APP_START_MIN_FREE_INTERNAL) {
+    const size_t start_min_free =
+        heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > 0 ?
+            RPC_APP_START_PSRAM_MIN_FREE_INTERNAL :
+            RPC_APP_START_MIN_FREE_INTERNAL;
+    if(app_name && heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < start_min_free) {
         /* Not enough RAM to start anything: report it instead of letting the app
          * die in its own unchecked allocations (see the constant above). */
         FURI_LOG_E(

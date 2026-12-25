@@ -1,8 +1,9 @@
 #include "wl_def.h"
+#include <esp_attr.h>
 
 
 pictabletype	*pictable;
-SDL_Surface     *latchpics[NUMLATCHPICS];
+EXT_RAM_BSS_ATTR SDL_Surface     *latchpics[NUMLATCHPICS];
 
 int	    px,py;
 byte	fontcolor,backcolor;

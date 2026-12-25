@@ -19,6 +19,11 @@
  * (StoreProhibited writing a NULL view model). Refuse gracefully below this. */
 #define WLAN_APP_MIN_FREE_INTERNAL (55 * 1024)
 #define WLAN_APP_MIN_LARGEST_INTERNAL (28 * 1024)
+/* T-Embed (PSRAM): views/records allocate from PSRAM, and the app's own 8 KB
+ * stack is already allocated when this gate runs; only internal driver/DMA
+ * buffers need to fit. */
+#define WLAN_APP_PSRAM_MIN_FREE_INTERNAL (16 * 1024)
+#define WLAN_APP_PSRAM_MIN_LARGEST_INTERNAL (8 * 1024)
 
 static bool wlan_app_custom_event_callback(void* context, uint32_t event) {
     furi_assert(context);
@@ -215,10 +220,9 @@ static WlanApp* wlan_app_alloc(void) {
     memset(&app->target_ap, 0, sizeof(app->target_ap));
     memset(app->password_input, 0, sizeof(app->password_input));
 
-    /* The global WiFi switch keeps the STA up across apps: if it is already
-     * connected, rebuild the connected state so the WebFS/SMB/Android TV entry
-     * points (launched with an argument) and the attack targets see it. */
-    if(wlan_hal_is_user_enabled() && wlan_hal_is_connected()) {
+    /* If another local WiFi flow already has the STA connected, rebuild the
+     * connected state so WebFS/SMB/Android TV and attack targets see it. */
+    if(wlan_hal_is_connected()) {
         wifi_ap_record_t ap;
         memset(&ap, 0, sizeof(ap));
         if(wlan_hal_get_connected_ap(&ap)) {
@@ -233,7 +237,7 @@ static WlanApp* wlan_app_alloc(void) {
             app->connected_ap.authmode = (uint8_t)ap.authmode;
             app->connected_ap.is_open = ap.authmode == WIFI_AUTH_OPEN;
             app->connected = true;
-            FURI_LOG_I("WlanApp", "Reusing global WiFi connection to '%s'", app->connected_ap.ssid);
+            FURI_LOG_I("WlanApp", "Reusing active WiFi connection to '%s'", app->connected_ap.ssid);
         }
     }
 
@@ -283,6 +287,10 @@ WlanCredSniff* wlan_app_ensure_cred_sniff(WlanApp* app) {
 }
 
 static void wlan_app_free(WlanApp* app) {
+    // AirPrint/IPP-Server + Printer-Hijack sauber stoppen, bevor die Radio-/
+    // Netzwerk-Ressourcen abgebaut werden.
+    wlan_printhijack_stop();
+    wlan_airprint_stop();
     // Aktive ARP-Spoofs beenden + Restore-Frames senden (deinstalliert auch den
     // L2-Hook, der den Cred-Sniffer referenziert), dann erst cred_sniff freigeben.
     if(app->netcut) {
@@ -320,11 +328,14 @@ static void wlan_app_free(WlanApp* app) {
     wlan_smart_deauth_reset();
     wlan_webfs_stop();
     wj_c5_deinit();
-    /* Global WiFi on: the service keeps the radio (and its auto-reconnect)
-     * across apps, so only a Wi-Fi-off session would tear it down here. */
-    if(!wlan_hal_is_user_enabled()) {
-        wlan_hal_stop();
+    /* WiFi is app-local: always release the radio and worker on app exit.
+     * wlan_hal_stop() asynchronously restores Bluetooth if it owned the radio
+     * before this app started. */
+    if(wlan_hal_is_started()) {
+        wlan_hal_disconnect();
     }
+    wlan_hal_stop();
+    wlan_hal_worker_release();
 
     view_dispatcher_remove_view(app->view_dispatcher, WlanAppViewSubmenu);
     view_dispatcher_remove_view(app->view_dispatcher, WlanAppViewWidget);
@@ -510,30 +521,9 @@ static void wlan_app_flush_and_reset(void) {
 }
 
 int32_t wlan_app(void* args) {
-    /* The global WiFi switch owns the radio: when it is off, every
-     * WiFi-dependent tool explains why instead of failing silently. */
-    if(!wlan_hal_is_user_enabled()) {
-        DialogsApp* dialogs = furi_record_open(RECORD_DIALOGS);
-        DialogMessage* msg = dialog_message_alloc();
-        dialog_message_set_header(msg, "WiFi is off", 64, 8, AlignCenter, AlignTop);
-        dialog_message_set_text(
-            msg,
-            "Turn WiFi on in the\nControl Centre",
-            64,
-            34,
-            AlignCenter,
-            AlignCenter);
-        dialog_message_set_buttons(msg, NULL, NULL, "OK");
-        dialog_message_show(dialogs, msg);
-        dialog_message_free(msg);
-        furi_record_close(RECORD_DIALOGS);
-        return 0;
-    }
-
-    /* Release Bluetooth for WiFi only if the global WiFi service has not
-     * already brought the radio up. With global WiFi on the BT stack is
-     * already down and the HAL keeps the handover flags; bailing out at the
-     * heap gate below leaves BLE restartable and must NOT reboot. */
+    /* App-local WiFi: release Bluetooth for the shared radio if WiFi is not
+     * already running. The HAL remembers whether BT was on and restores it
+     * when the app exits. */
     if(!wlan_hal_is_started()) {
         wlan_hal_release_bt();
     }
@@ -543,7 +533,11 @@ int32_t wlan_app(void* args) {
      * view allocation returns NULL and we crash on first use. */
     size_t freeh = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
-    if(freeh < WLAN_APP_MIN_FREE_INTERNAL || largest < WLAN_APP_MIN_LARGEST_INTERNAL) {
+    const size_t min_free = furi_hal_internal_budget(
+        WLAN_APP_MIN_FREE_INTERNAL, WLAN_APP_PSRAM_MIN_FREE_INTERNAL);
+    const size_t min_largest = furi_hal_internal_budget(
+        WLAN_APP_MIN_LARGEST_INTERNAL, WLAN_APP_PSRAM_MIN_LARGEST_INTERNAL);
+    if(freeh < min_free || largest < min_largest) {
         DialogsApp* dialogs = furi_record_open(RECORD_DIALOGS);
         DialogMessage* msg = dialog_message_alloc();
         dialog_message_set_header(msg, "WiFi Unavailable", 64, 8, AlignCenter, AlignTop);
@@ -558,8 +552,9 @@ int32_t wlan_app(void* args) {
         dialog_message_show(dialogs, msg);
         dialog_message_free(msg);
         furi_record_close(RECORD_DIALOGS);
-        /* Nothing one-way has happened yet — BLE is still restartable, so just
+        /* Nothing one-way has happened yet — hand the radio back to BT and
          * return instead of rebooting the device. */
+        wlan_hal_stop();
         return 0;
     }
 
@@ -567,7 +562,7 @@ int32_t wlan_app(void* args) {
     const char* arg = args;
     if(arg && strcmp(arg, "webfs") == 0) {
         /* Launched from the desktop menu: open the Web-Filesystem flow directly
-         * (info scene if a global WiFi connection is already live, else the
+         * (info scene if a local WiFi connection is already live, else the
          * Select Wifi / Built-in SoftAP menu). Reconstruct the connected AP so
          * the info scene shows its real SSID, not a generic label. */
         const bool sta_connected = wlan_hal_is_connected();
@@ -597,28 +592,16 @@ int32_t wlan_app(void* args) {
     view_dispatcher_run(app->view_dispatcher);
     wlan_app_free(app);
 
-    if(wlan_hal_is_user_enabled()) {
-        if(!wlan_hal_is_connected()) {
-            /* A monitor-mode scene left the STA down: let the WiFi service
-             * reconnect its saved network while the global switch stays on. */
-            Wifi* wifi = furi_record_open(RECORD_WIFI);
-            wifi_enable(wifi);
-            furi_record_close(RECORD_WIFI);
-        }
-        FURI_LOG_I("WlanApp", "WiFi closed — global WiFi stays on");
-        return 0;
-    }
-
     /* WiFi is fully deinitialised by wlan_hal_stop() inside wlan_app_free(), so
      * its driver RAM is already back in the heap. Bluetooth only needs a reboot
      * if WiFi could not start without the BLE controller's reserved region — in
-     * the normal case the user simply re-enables Bluetooth from Settings. */
+     * the normal case the HAL restoration brings Bluetooth back. */
     if(wlan_hal_bt_mem_released()) {
         FURI_LOG_I(
             "WlanApp", "WiFi closed — BLE RAM was released for WiFi, reset to restore Bluetooth");
         wlan_app_flush_and_reset();
         return 0;
     }
-    FURI_LOG_I("WlanApp", "WiFi closed — WiFi RAM released, Bluetooth can be re-enabled");
+    FURI_LOG_I("WlanApp", "WiFi closed — local radio released, Bluetooth restored");
     return 0;
 }

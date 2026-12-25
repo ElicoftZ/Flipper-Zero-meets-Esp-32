@@ -130,6 +130,15 @@ static bool nrf24_jam_input_callback(InputEvent* event, void* context) {
         if(event->type != InputTypeShort) return false;
         view_dispatcher_send_custom_event(vd, Nrf24JamEventSelectNext);
         return true;
+    case InputKeyBack:
+        /* Side key on T-Embed (and Back on Cardputer): cancel the jammer and
+         * return to the menu instead of being ignored. Consume Short/Long so
+         * the view dispatcher does not double-navigate. */
+        if(event->type == InputTypeShort || event->type == InputTypeLong) {
+            view_dispatcher_send_custom_event(vd, Nrf24JamEventCancel);
+            return true;
+        }
+        return false;
     default:
         return false;
     }

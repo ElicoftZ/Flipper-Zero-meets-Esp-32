@@ -36,22 +36,33 @@
 #define PYTHON_GFX_FONT_HEIGHT  7
 
 typedef struct {
-    uint16_t* buf; /* width * (y1 - y0) pixels; row 0 is y0 */
-    int16_t width;
-    int16_t height;
-    int16_t y0;
+    uint16_t* buf; /* physical stripe: stride * stripe_rows pixels */
+    int16_t stride; /* physical panel row stride */
+    int16_t stripe_y0; /* physical first row of this stripe */
+    int16_t stripe_rows; /* physical rows in this stripe */
+    int16_t x_off; /* physical column of logical x=0 */
+    int16_t y_off; /* physical row of logical y=0 */
+    int16_t width; /* logical view width (240 in Original mode) */
+    int16_t height; /* logical view height (135 in Original mode) */
+    int16_t y0; /* logical y clipped to this stripe */
     int16_t y1;
 } PythonGfx;
 
+/* Point the canvas at one physical stripe and a centered logical viewport. */
 void python_gfx_begin(
     PythonGfx* gfx,
     uint16_t* buf,
-    int16_t width,
-    int16_t height,
-    int16_t y0,
-    int16_t rows);
+    int16_t stride,
+    int16_t stripe_y0,
+    int16_t rows,
+    int16_t x_off,
+    int16_t y_off,
+    int16_t view_width,
+    int16_t view_height);
 
+/* Clear the whole physical stripe (panel bars) / the logical viewport. */
 void python_gfx_clear(PythonGfx* gfx, uint16_t color);
+void python_gfx_clear_view(PythonGfx* gfx, uint16_t color);
 void python_gfx_fill(PythonGfx* gfx, int x, int y, int w, int h, uint16_t color);
 void python_gfx_frame(PythonGfx* gfx, int x, int y, int w, int h, uint16_t color);
 void python_gfx_bubble(PythonGfx* gfx, int x, int y, int w, int h, uint16_t color);

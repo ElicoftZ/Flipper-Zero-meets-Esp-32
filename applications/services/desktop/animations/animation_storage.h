@@ -73,6 +73,9 @@ StorageAnimation* animation_storage_find_animation(const char* name);
  */
 StorageAnimationManifestInfo* animation_storage_get_meta(StorageAnimation* storage_animation);
 
+/** True for animations loaded from the SD card pack (not the compiled-in set). */
+bool animation_storage_is_external(const StorageAnimation* storage_animation);
+
 /**
  * Free storage_animation, which previously acquired
  * by Animation Storage.

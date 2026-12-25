@@ -11,7 +11,6 @@
 #include <string.h>
 
 #include "wlan_app/wlan_hal.h"
-#include "wlan_app/wifi.h"
 
 #include <ble_stack.h>
 #include <host/ble_gap.h>
@@ -59,10 +58,6 @@ static bool s_hal_started = false;
 /* The dolphin deed is claimed once per app run by the first real attack, not by
  * the menu prewarm, so browsing the menu does not bump it. */
 static bool s_deed_claimed = false;
-/* The global WiFi service was connected when the spam section took the radio
- * (the PSRAM T-Embed keeps its STA up across apps). Cleared when the WiFi
- * service is asked to reconnect the saved network after the radio is released. */
-static bool s_wifi_suspended = false;
 
 /* Advertising parameters.
 
@@ -180,37 +175,25 @@ static BleSpamHalResult ble_spam_hal_rotate_addr(void) {
     return BleSpamHalOk;
 }
 
-/* The ESP32-S3 shares the 2.4 GHz radio between WiFi and BLE. On the PSRAM
- * T-Embed the global WiFi service keeps the STA connected across apps and the
- * coexistence arbiter time-slices BLE advertising with WiFi beacons/traffic, so
- * the same payload leaves the antenna far less often than on the no-PSRAM
- * Cardputer where WiFi is stopped and BLE owns the radio. Hand the radio over
- * for the spam section (as LoRa/Streaming/Dual Boot do) and let the WiFi
- * service reconnect the saved network once the spam section ends. */
+/* The ESP32-S3 shares the 2.4 GHz radio between WiFi and BLE. WiFi is
+ * app-local now, so normally it is already down; if a previous flow left it
+ * up, release it once so BLE Spam owns the radio. */
 static void ble_spam_hal_suspend_wifi(void) {
     if(!wlan_hal_is_started()) return;
-    s_wifi_suspended = wlan_hal_is_user_enabled();
     wlan_hal_disconnect();
     wlan_hal_stop();
     wlan_hal_worker_release();
 }
 
-static void ble_spam_hal_restore_wifi(void) {
-    if(!s_wifi_suspended) return;
-    s_wifi_suspended = false;
-    if(!wlan_hal_is_user_enabled()) return;
-    Wifi* wifi = furi_record_open(RECORD_WIFI);
-    wifi_enable(wifi);
-    furi_record_close(RECORD_WIFI);
-}
-
 static bool ble_spam_hal_bringup(void) {
     // Already up from a previous attack in this session: reuse it. This is what
     // keeps repeated attacks from cycling (and leaking) the controller.
-    if(s_hal_started) {
+    if(s_hal_started && furi_ble_stack_is_up()) {
         ESP_LOGI(TAG, "BLE spam HAL already started, reusing");
         return true;
     }
+    /* Stack disappeared under a stale owner: fall through and rebuild it. */
+    s_hal_started = false;
 
     // WiFi released the BLE controller's RAM this boot — esp_bt_controller_init()
     // would fault. Refuse cleanly; the radio needs a reboot to come back.
@@ -247,7 +230,6 @@ static bool ble_spam_hal_bringup(void) {
             (unsigned)free_internal,
             (unsigned)BLE_SPAM_MIN_FREE_INTERNAL);
         ble_spam_hal_radio_teardown();
-        ble_spam_hal_restore_wifi();
         return false;
     }
 
@@ -257,7 +239,6 @@ static bool ble_spam_hal_bringup(void) {
     if(!furi_ble_stack_start(&spam_stack_hooks, NULL)) {
         ESP_LOGE(TAG, "BLE stack start failed");
         ble_spam_hal_radio_teardown();
-        ble_spam_hal_restore_wifi();
         return false;
     }
 
@@ -301,17 +282,11 @@ bool ble_spam_hal_prewarm(void) {
 }
 
 void ble_spam_hal_stop(void) {
-    if(!s_hal_started) {
-        /* A Tracker Scan / Walk session starts the NimBLE host directly through
-         * its own HAL and never goes through ble_spam_hal_start(), so
-         * s_hal_started stays false while the stack is up and holds ~64 KB.
-         * Hand the radio back in that case instead of leaking it for the rest of
-         * the boot. When the stack is already down this is a no-op, which is
-         * what keeps the normal idempotent path (scene_main on_enter) cheap. */
-        if(furi_ble_stack_is_up()) ble_spam_hal_radio_teardown();
-        ble_spam_hal_restore_wifi();
-        return;
-    }
+    /* Only tear down a stack this HAL brought up. Walk/Tracker/RACE use the
+     * separate walk HAL and restore/cleanup through it; probing the global
+     * stack here could tear down the system Bluetooth stack if a scene or exit
+     * order left it up. scene_main and the app exit stop both HALs. */
+    if(!s_hal_started) return;
     s_hal_started = false;
     ESP_LOGI(TAG, "Stopping BLE spam HAL...");
 
@@ -320,7 +295,6 @@ void ble_spam_hal_stop(void) {
     ble_spam_hal_stop_adv();
 
     ble_spam_hal_radio_teardown();
-    ble_spam_hal_restore_wifi();
 
     ESP_LOGI(TAG, "BLE spam HAL stopped, btshim restored");
 }
@@ -328,6 +302,7 @@ void ble_spam_hal_stop(void) {
 BleSpamHalResult
     ble_spam_hal_adv_cycle(const uint8_t* data, uint8_t len, bool connectable) {
     if(!s_hal_started) return BleSpamHalErrNotStarted;
+    if(!furi_ble_stack_is_up()) return BleSpamHalErrStackDown;
     if(len == 0 || len > BLE_SPAM_ADV_DATA_MAX) return BleSpamHalErrAdvData;
 
     /* Stop first: the controller rejects LE Set Advertising Data with Command
@@ -387,6 +362,10 @@ BleSpamHalResult
 }
 
 void ble_spam_hal_stop_adv(void) {
+    if(!furi_ble_stack_is_up()) {
+        s_advertising = false;
+        return;
+    }
     /* ble_gap_adv_active() is a plain read of the host's slave state, so it
      * cannot be stale the way the shadow flag can. Without this check a stale
      * flag leaves advertising on, and the next set_adv_data is refused by the

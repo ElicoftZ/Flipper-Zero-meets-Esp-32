@@ -1,13 +1,26 @@
 #include "../ble_spam_app.h"
 #include "../ble_spam_hal.h"
+#include "../ble_walk_hal.h"
+#include <btshim.h>
+#include <loader/loader.h>
 
 enum MainMenuIndex {
     MainMenuIndexBleSpam,
     MainMenuIndexBleWalk,
     MainMenuIndexBleAutoWalk,
     MainMenuIndexBleTracker,
+    MainMenuIndexBleDetector,
     MainMenuIndexBleRaceDetector,
+    MainMenuIndexBluetoothToggle,
 };
+
+static bool bluetooth_is_enabled(void) {
+    Bt* bt = furi_record_open(RECORD_BT);
+    BtSettings settings;
+    bt_get_settings(bt, &settings);
+    furi_record_close(RECORD_BT);
+    return settings.enabled;
+}
 
 static void main_menu_callback(void* context, uint32_t index) {
     BleSpamApp* app = context;
@@ -22,6 +35,7 @@ void ble_spam_scene_main_on_enter(void* context) {
     // was never started). Keeping it up only while navigating spam<->running is
     // what avoids the per-attack init/deinit leak.
     ble_spam_hal_stop();
+    ble_walk_hal_stop();
 
     submenu_add_item(app->submenu, "Spam", MainMenuIndexBleSpam, main_menu_callback, app);
     submenu_add_item(app->submenu, "Walk", MainMenuIndexBleWalk, main_menu_callback, app);
@@ -30,9 +44,17 @@ void ble_spam_scene_main_on_enter(void* context) {
     submenu_add_item(
         app->submenu, "Tracker", MainMenuIndexBleTracker, main_menu_callback, app);
     submenu_add_item(
+        app->submenu, "BLE Detector", MainMenuIndexBleDetector, main_menu_callback, app);
+    submenu_add_item(
         app->submenu,
         "Airoha RACE",
         MainMenuIndexBleRaceDetector,
+        main_menu_callback,
+        app);
+    submenu_add_item(
+        app->submenu,
+        bluetooth_is_enabled() ? "Disable Bluetooth" : "Enable Bluetooth",
+        MainMenuIndexBluetoothToggle,
         main_menu_callback,
         app);
 
@@ -61,10 +83,36 @@ bool ble_spam_scene_main_on_event(void* context, SceneManagerEvent event) {
             scene_manager_next_scene(app->scene_manager, BleSpamSceneTrackerScan);
             consumed = true;
             break;
+        case MainMenuIndexBleDetector: {
+            /* The local loader resolves deferred launches by application name. */
+            Loader* loader = furi_record_open(RECORD_LOADER);
+            loader_enqueue_launch(loader, "BLE Detector", NULL, LoaderDeferredLaunchFlagGui);
+            furi_record_close(RECORD_LOADER);
+            scene_manager_stop(app->scene_manager);
+            view_dispatcher_stop(app->view_dispatcher);
+            consumed = true;
+            break;
+        }
         case MainMenuIndexBleRaceDetector:
             scene_manager_next_scene(app->scene_manager, BleSpamSceneRaceDetector);
             consumed = true;
             break;
+        case MainMenuIndexBluetoothToggle: {
+            const bool enabled = !bluetooth_is_enabled();
+            /* Local btshim has no cross-record WiFi handover call here:
+             * bt_set_settings() starts/stops the stack and saves the setting. */
+            Bt* bt = furi_record_open(RECORD_BT);
+            BtSettings settings;
+            bt_get_settings(bt, &settings);
+            settings.enabled = enabled;
+            bt_set_settings(bt, &settings);
+            furi_record_close(RECORD_BT);
+
+            ble_spam_scene_main_on_exit(app);
+            ble_spam_scene_main_on_enter(app);
+            consumed = true;
+            break;
+        }
         }
     }
 

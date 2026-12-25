@@ -39,25 +39,28 @@ static void bubble_animation_activate(BubbleAnimationView* view, bool force);
 static void bubble_animation_activate_right_now(BubbleAnimationView* view);
 
 static uint8_t bubble_animation_get_frame_index(BubbleAnimationViewModel* model) {
-    furi_assert(model);
+    if(!model || !model->current || !model->current->frame_order) return 0;
     uint8_t icon_index = 0;
     const BubbleAnimation* animation = model->current;
+    const uint16_t frame_total = animation->passive_frames + animation->active_frames;
+    if(frame_total == 0) return 0;
 
     if(model->current_frame < animation->passive_frames) {
         icon_index = model->current_frame;
-    } else {
+    } else if(animation->active_frames > 0) {
         icon_index =
             (model->current_frame - animation->passive_frames) % animation->active_frames +
             animation->passive_frames;
+    } else {
+        icon_index = 0;
     }
-    furi_assert(icon_index < (animation->passive_frames + animation->active_frames));
+    if(icon_index >= frame_total) icon_index = frame_total - 1;
 
     return animation->frame_order[icon_index];
 }
 
 static void bubble_animation_draw_callback(Canvas* canvas, void* model_) {
-    furi_assert(model_);
-    furi_assert(canvas);
+    if(!canvas || !model_) return;
 
     BubbleAnimationViewModel* model = model_;
     const BubbleAnimation* animation = model->current;
@@ -68,13 +71,16 @@ static void bubble_animation_draw_callback(Canvas* canvas, void* model_) {
         return;
     }
 
-    if(!animation) {
+    if(!animation || !animation->icon_animation.frames ||
+       animation->icon_animation.frame_count == 0) {
         return;
     }
 
-    furi_assert(model->current_frame < 255);
-
     uint8_t index = bubble_animation_get_frame_index(model);
+    if(index >= animation->icon_animation.frame_count ||
+       !animation->icon_animation.frames[index]) {
+        return;
+    }
     uint8_t width = icon_get_width(&animation->icon_animation);
     uint8_t height = icon_get_height(&animation->icon_animation);
     uint8_t y_offset = canvas_height(canvas) - height;
@@ -122,8 +128,7 @@ static const FrameBubble*
 }
 
 static bool bubble_animation_input_callback(InputEvent* event, void* context) {
-    furi_assert(context);
-    furi_assert(event);
+    if(!context || !event) return false;
 
     BubbleAnimationView* animation_view = context;
     bool consumed = false;
@@ -159,7 +164,7 @@ static bool bubble_animation_input_callback(InputEvent* event, void* context) {
 }
 
 static void bubble_animation_activate(BubbleAnimationView* view, bool force) {
-    furi_assert(view);
+    if(!view || !view->view) return;
     bool activate = true;
     BubbleAnimationViewModel* model = view_get_model(view->view);
     if(model->current == NULL) {
@@ -198,7 +203,7 @@ static void bubble_animation_activate(BubbleAnimationView* view, bool force) {
 }
 
 static void bubble_animation_activate_right_now(BubbleAnimationView* view) {
-    furi_assert(view);
+    if(!view || !view->view) return;
 
     uint8_t frame_rate = 0;
 
@@ -216,14 +221,20 @@ static void bubble_animation_activate_right_now(BubbleAnimationView* view) {
 }
 
 static void bubble_animation_next_frame(BubbleAnimationViewModel* model) {
-    furi_assert(model);
-
-    if(!model->current) {
+    if(!model || !model->current) {
         return;
     }
 
     if(model->current_frame < model->current->passive_frames) {
-        model->current_frame = (model->current_frame + 1) % model->current->passive_frames;
+        if(model->current->passive_frames > 0) {
+            model->current_frame = (model->current_frame + 1) % model->current->passive_frames;
+        } else {
+            model->current_frame = 0;
+        }
+    } else if(model->current->active_frames == 0) {
+        model->current_frame = 0;
+        model->current_bubble = bubble_animation_pick_bubble(model, false);
+        model->active_ended_at = furi_get_tick();
     } else {
         ++model->current_frame;
         model->active_cycle +=
@@ -246,7 +257,7 @@ static void bubble_animation_next_frame(BubbleAnimationViewModel* model) {
 }
 
 static void bubble_animation_timer_callback(void* context) {
-    furi_assert(context);
+    if(!context) return;
     BubbleAnimationView* view = context;
     bool activate = false;
 
@@ -260,10 +271,15 @@ static void bubble_animation_timer_callback(void* context) {
         bubble_animation_next_frame(model);
     }
 
+    const bool restart = !activate && model->current &&
+                         model->current->icon_animation.frame_rate > 0;
+
     view_commit_model(view->view, !activate);
 
     if(activate) {
         bubble_animation_activate_right_now(view);
+    } else if(!restart) {
+        furi_timer_stop(view->timer);
     }
 }
 
@@ -272,9 +288,8 @@ static void bubble_animation_timer_callback(void* context) {
  * passive frame first, and 2 frames after - active
  */
 static Icon* bubble_animation_clone_first_frame(const Icon* icon_orig) {
-    furi_assert(icon_orig);
-    furi_assert(icon_orig->frames);
-    furi_assert(icon_orig->frames[0]);
+    if(!icon_orig || !icon_orig->frames || icon_orig->frame_count == 0 ||
+       !icon_orig->frames[0]) return NULL;
 
     Icon* icon_clone = malloc(sizeof(Icon));
     if(!icon_clone) return NULL;
@@ -302,8 +317,7 @@ static Icon* bubble_animation_clone_first_frame(const Icon* icon_orig) {
 }
 
 static void bubble_animation_release_frame(Icon** icon) {
-    furi_assert(icon);
-    furi_assert(*icon);
+    if(!icon || !*icon) return;
 
     free((void*)(*icon)->frames[0]);
     free((void*)(*icon)->frames);
@@ -312,7 +326,7 @@ static void bubble_animation_release_frame(Icon** icon) {
 }
 
 static void bubble_animation_enter(void* context) {
-    furi_assert(context);
+    if(!context) return;
     BubbleAnimationView* view = context;
     bubble_animation_activate(view, false);
 
@@ -329,8 +343,9 @@ static void bubble_animation_enter(void* context) {
 }
 
 static void bubble_animation_exit(void* context) {
-    furi_assert(context);
+    if(!context) return;
     BubbleAnimationView* view = context;
+    if(!view->timer) return;
     furi_timer_stop(view->timer);
 }
 
@@ -352,13 +367,15 @@ BubbleAnimationView* bubble_animation_view_alloc(void) {
 }
 
 void bubble_animation_view_free(BubbleAnimationView* view) {
-    furi_assert(view);
+    if(!view) return;
 
-    view_set_draw_callback(view->view, NULL);
-    view_set_input_callback(view->view, NULL);
-    view_set_context(view->view, NULL);
-
-    view_free(view->view);
+    if(view->timer) furi_timer_free(view->timer);
+    if(view->view) {
+        view_set_draw_callback(view->view, NULL);
+        view_set_input_callback(view->view, NULL);
+        view_set_context(view->view, NULL);
+        view_free(view->view);
+    }
     view->view = NULL;
     free(view);
 }
@@ -367,7 +384,7 @@ void bubble_animation_view_set_interact_callback(
     BubbleAnimationView* view,
     BubbleAnimationInteractCallback callback,
     void* context) {
-    furi_assert(view);
+    if(!view) return;
 
     view->interact_callback_context = context;
     view->interact_callback = callback;
@@ -376,21 +393,28 @@ void bubble_animation_view_set_interact_callback(
 void bubble_animation_view_set_animation(
     BubbleAnimationView* view,
     const BubbleAnimation* new_animation) {
-    furi_assert(view);
-    furi_assert(new_animation);
+    if(!view || !new_animation || !new_animation->icon_animation.frames ||
+       new_animation->icon_animation.frame_count == 0) return;
 
     BubbleAnimationViewModel* model = view_get_model(view->view);
-    furi_assert(model);
+    if(!model) {
+        view_commit_model(view->view, false);
+        return;
+    }
     model->current = new_animation;
 
     model->active_ended_at = furi_get_tick() - (model->current->active_cooldown * 1000);
     model->active_bubbles = 0;
     model->passive_bubbles = 0;
-    for(int i = 0; i < new_animation->frame_bubble_sequences_count; ++i) {
-        if(new_animation->frame_bubble_sequences[i]->start_frame < new_animation->passive_frames) {
-            ++model->passive_bubbles;
-        } else {
-            ++model->active_bubbles;
+    if(new_animation->frame_bubble_sequences) {
+        for(int i = 0; i < new_animation->frame_bubble_sequences_count; ++i) {
+            if(!new_animation->frame_bubble_sequences[i]) continue;
+            if(new_animation->frame_bubble_sequences[i]->start_frame <
+               new_animation->passive_frames) {
+                ++model->passive_bubbles;
+            } else {
+                ++model->active_bubbles;
+            }
         }
     }
 
@@ -398,18 +422,24 @@ void bubble_animation_view_set_animation(
     model->current_bubble = bubble_animation_pick_bubble(model, false);
     model->current_frame = 0;
     model->active_cycle = 0;
+    const uint8_t frame_rate = new_animation->icon_animation.frame_rate;
     view_commit_model(view->view, true);
 
-    furi_timer_start(view->timer, 1000 / new_animation->icon_animation.frame_rate);
+    furi_timer_stop(view->timer);
+    if(frame_rate) furi_timer_start(view->timer, 1000 / frame_rate);
 }
 
 void bubble_animation_freeze(BubbleAnimationView* view) {
-    furi_assert(view);
+    if(!view) return;
 
     BubbleAnimationViewModel* model = view_get_model(view->view);
-    furi_assert(model->current);
-    furi_assert(!model->freeze_frame);
-    Icon* frozen = bubble_animation_clone_first_frame(&model->current->icon_animation);
+    if(!model || !model->current) {
+        view_commit_model(view->view, false);
+        furi_timer_stop(view->timer);
+        return;
+    }
+    Icon* frozen =
+        model->freeze_frame ? NULL : bubble_animation_clone_first_frame(&model->current->icon_animation);
     if(frozen) {
         model->freeze_frame = frozen;
     }
@@ -423,7 +453,7 @@ void bubble_animation_freeze(BubbleAnimationView* view) {
 }
 
 void bubble_animation_unfreeze(BubbleAnimationView* view) {
-    furi_assert(view);
+    if(!view) return;
     uint8_t frame_rate;
 
     BubbleAnimationViewModel* model = view_get_model(view->view);
@@ -439,17 +469,18 @@ void bubble_animation_unfreeze(BubbleAnimationView* view) {
     }
     view_commit_model(view->view, true);
 
-    furi_timer_start(view->timer, 1000 / frame_rate);
+    furi_timer_stop(view->timer);
+    if(frame_rate) furi_timer_start(view->timer, 1000 / frame_rate);
     bubble_animation_activate(view, false);
 }
 
 View* bubble_animation_get_view(BubbleAnimationView* view) {
-    furi_assert(view);
+    if(!view) return NULL;
 
     return view->view;
 }
 
 void bubble_animation_view_set_interact_pending(BubbleAnimationView* view, bool pending) {
-    furi_assert(view);
+    if(!view) return;
     view->interact_pending = pending;
 }

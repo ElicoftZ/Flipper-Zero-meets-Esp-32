@@ -351,20 +351,11 @@ static bool firmware_update_wifi_load(char* out, size_t out_size) {
     return err == ESP_OK && out[0] != '\0';
 }
 
-/* Global WiFi on: the WiFi service owns the radio and reconnects the saved
- * network, so a tool must not stop it. With the switch off, shut a temporary
- * session down as before. */
+/* WiFi is app-local: release the temporary download session when done. */
 static void firmware_update_wifi_release(void) {
-    if(wlan_hal_is_user_enabled()) {
-        if(wlan_hal_is_started() && !wlan_hal_is_connected()) {
-            Wifi* wifi = furi_record_open(RECORD_WIFI);
-            wifi_enable(wifi);
-            furi_record_close(RECORD_WIFI);
-        }
-        return;
-    }
     if(wlan_hal_is_started()) wlan_hal_disconnect();
     wlan_hal_stop();
+    wlan_hal_worker_release();
 }
 
 static bool firmware_update_store_path(FirmwareUpdateApp* app) {
@@ -2487,10 +2478,6 @@ static void firmware_update_tick(void* context) {
 
 static void firmware_update_start_download(FirmwareUpdateApp* app) {
     if(app->dl_running) return;
-    if(!wlan_hal_is_user_enabled()) {
-        firmware_update_show_error(app, "WiFi is off", "Turn WiFi on in the\nControl Centre");
-        return;
-    }
     if(!app->wifi_ssid[0] && !wlan_hal_is_connected()) {
         /* Global WiFi is on but not connected yet: fall back to the network
          * remembered by this app when its password is still saved. */
@@ -2648,13 +2635,7 @@ static bool firmware_update_custom_event_callback(void* context, uint32_t event)
     switch(event) {
     case FwUpdateEventMenuDownload:
         if(app->dl_running) return true;
-        /* When the global WiFi switch is off every WiFi tool says so
-         * instead of failing silently. With global WiFi connected to its
-         * saved network, skip the Wi-Fi picker and download right away. */
-        if(!wlan_hal_is_user_enabled()) {
-            firmware_update_show_error(app, "WiFi is off", "Turn WiFi on in the\nControl Centre");
-            return true;
-        }
+        /* If a local WiFi session is already connected, download right away. */
         if(wlan_hal_is_started() && wlan_hal_is_connected()) {
             firmware_update_start_download(app);
             return true;
@@ -2834,44 +2815,8 @@ static uint32_t firmware_update_submenu_previous_cb(void* context) {
     return VIEW_IGNORE;
 }
 
-/* ------------------------------------------------------------------------- */
-/* Boot release check                                                         */
-/* ------------------------------------------------------------------------- */
-
-typedef struct {
-    volatile bool done;
-    volatile bool ok;
-    char tag[32];
-} FwUpdateBootProbe;
-
-/* Runs in a real task: esp_http_client needs lwIP sockets, which do not run
- * on a FuriThread. Waits for the WiFi association before the request. */
-static void firmware_update_boot_probe_worker(void* arg) {
-    FwUpdateBootProbe* probe = arg;
-
-    bool connected = false;
-    for(int i = 0; i < 40; i++) {
-        if(wlan_hal_is_connected()) {
-            connected = true;
-            break;
-        }
-        vTaskDelay(pdMS_TO_TICKS(250));
-    }
-
-    if(connected) {
-        char err[64];
-        err[0] = '\0';
-        const uint8_t channel = firmware_update_channel_load();
-        probe->ok = firmware_update_http_latest_tag(
-            channel, probe->tag, sizeof(probe->tag), err, sizeof(err));
-    }
-
-    probe->done = true;
-    vTaskDelete(NULL);
-}
-
-/* Pick the saved network for the boot check: the last one picked in the
- * Download screen when it is still saved, else the first saved one. */
+/* Pick the saved network for the Download screen: the last one picked when it
+ * is still saved, else the first saved one. */
 static bool firmware_update_pick_saved_ssid(char* out, size_t out_size) {
     Storage* storage = furi_record_open(RECORD_STORAGE);
     bool found = false;
@@ -2901,71 +2846,13 @@ static bool firmware_update_pick_saved_ssid(char* out, size_t out_size) {
     return found;
 }
 
-/* Reads only the release tag in the background when `Check on boot` is on and
- * stores it as the available update when it differs from the running version.
- * Nothing is downloaded or installed here. */
+/* ------------------------------------------------------------------------- */
+/* Boot release check                                                         */
+/* ------------------------------------------------------------------------- */
+
 void firmware_update_boot_probe(void) {
-    if(firmware_update_auto_check_load() != 1) {
-        return;
-    }
-    if(!wlan_hal_is_user_enabled()) {
-        /* Global WiFi off: keep the radio off across apps, so the background
-         * check does not bring WiFi up behind the user's back. */
-        return;
-    }
-
-    /* The WiFi service owns the radio and auto-reconnects the saved network:
-     * wait for that association in the probe worker and leave the connection
-     * alone afterwards. */
-    FwUpdateBootProbe probe;
-    memset(&probe, 0, sizeof(probe));
-    const bool spawned =
-        xTaskCreate(firmware_update_boot_probe_worker, "FwProbe", 8192, &probe, 4, NULL) ==
-        pdPASS;
-    if(spawned) {
-        for(int i = 0; i < 600 && !probe.done; i++) {
-            vTaskDelay(pdMS_TO_TICKS(25));
-        }
-    }
-
-    if(!spawned || !probe.done || !probe.ok) {
-        return;
-    }
-
-    char tag[32];
-    firmware_update_copy_trimmed(tag, sizeof(tag), probe.tag);
-    if(tag[0] == '\0') {
-        return;
-    }
-
-    char local[32];
-    firmware_update_copy_trimmed(local, sizeof(local), version_get_version(NULL));
-
-    nvs_handle_t nvs;
-    if(nvs_open(FW_UPDATE_NVS_NS, NVS_READWRITE, &nvs) != ESP_OK) {
-        return;
-    }
-
-    esp_err_t err;
-    if(strcmp(tag, local) != 0) {
-        err = nvs_set_str(nvs, FW_UPDATE_NVS_AVAILABLE, tag);
-    } else {
-        err = nvs_erase_key(nvs, FW_UPDATE_NVS_AVAILABLE);
-        if(err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
-    }
-    if(err == ESP_OK) {
-        err = nvs_commit(nvs);
-    }
-    nvs_close(nvs);
-
-    if(err != ESP_OK) {
-        return;
-    }
-
-    /* Rebuild the Settings submenu so the Firmware Update row shows the mark. */
-    Loader* loader = furi_record_open(RECORD_LOADER);
-    loader_refresh_menu(loader);
-    furi_record_close(RECORD_LOADER);
+    /* WiFi is app-local now: do not bring the radio up in the background at
+     * boot just to check for firmware releases. */
 }
 
 static FirmwareUpdateApp* firmware_update_app_alloc(void) {

@@ -106,6 +106,22 @@ static bool grad_horizontal = false;
 static esp_lcd_panel_handle_t panel_handle = NULL;
 static esp_lcd_panel_io_handle_t lcd_io_handle = NULL;
 static uint16_t* rgb565_buf = NULL; // STRIPE_HEIGHT lines only
+#if defined(BOARD_LCD_SW_DIM) && BOARD_LCD_SW_DIM
+/* Software-dimming scratch buffer. Some panels (Cardputer-ADV) gate the whole
+ * backlight rail through a load switch whose LC/LED load cannot be PWM-dimmed
+ * below ~89%, so the HAL keeps the rail on and scales RGB565 pixel values here
+ * instead. Same capacity as rgb565_buf, so direct-draw stripes are chunked to
+ * fit. */
+static uint16_t* dim_buf = NULL;
+static volatile uint8_t sw_dim_level = 255;
+static uint8_t rendered_dim_level = 255;
+static uint8_t margin_dim_level = 255;
+#define DISPLAY_SW_DIM_ENABLED 1
+#define DISPLAY_DIM_LEVEL() sw_dim_level
+#else
+#define DISPLAY_SW_DIM_ENABLED 0
+#define DISPLAY_DIM_LEVEL() ((uint8_t)255)
+#endif
 static SemaphoreHandle_t lcd_flush_done = NULL;
 static uint8_t x_scale_lut[DISPLAY_MAX_SCALED_WIDTH];
 static uint8_t y_scale_lut[DISPLAY_MAX_SCALED_HEIGHT];
@@ -114,6 +130,10 @@ static uint8_t y_scale_lut[DISPLAY_MAX_SCALED_HEIGHT];
  * Drawing into the panel in that window would push commands at a panel that is
  * in (or leaving) SLPOUT, so every draw entry point bails out while it is set. */
 static volatile bool panel_suspended = false;
+/* True while a direct-draw app (Meshtasic/Python) owns the panel. A backlight
+ * change must not repaint the retained mono GUI frame over it; the app's next
+ * direct stripe picks up the new software-dimming level by itself. */
+static volatile bool direct_draw_active = false;
 
 /* Last committed u8g2 tile buffer. Kept only as a pointer (the GUI's buffer is
  * static) so the panel can be fully repainted after a light-sleep wake: the
@@ -238,6 +258,84 @@ static bool furi_hal_display_flush_issue(
     return true;
 }
 
+#if DISPLAY_SW_DIM_ENABLED
+/* Integer square root for the software-dimming gamma curve. */
+static uint32_t display_isqrt(uint32_t x) {
+    uint32_t res = 0;
+    uint32_t bit = 1u << 30;
+    while(bit > x) bit >>= 2;
+    while(bit) {
+        if(x >= res + bit) {
+            x -= res + bit;
+            res = (res >> 1) + bit;
+        } else {
+            res >>= 1;
+        }
+        bit >>= 2;
+    }
+    return res;
+}
+
+/* Convert a 0..255 backlight level into a 0..256 RGB565 code multiplier.
+ * Displays have ~gamma 2.0, so scaling code values linearly makes low
+ * brightness look almost black. sqrt(level/255) keeps perceived brightness
+ * roughly proportional to the level and visible down to the 5% setting. */
+static inline uint32_t display_dim_scale(uint8_t level) {
+    if(level == 0) return 0;
+    if(level >= 255) return 256;
+    return display_isqrt((uint32_t)level * 257u); /* sqrt(level * 65536 / 255) */
+}
+
+/* Scale a byte-swapped RGB565 pixel. Display buffers store the high byte
+ * first in memory (see display_pack_swap and BOARD_LCD_FG_COLOR), so swap
+ * before splitting into 5/6/5 components and swap back when repacking. */
+static inline uint16_t display_dim_color(uint16_t color, uint32_t scale) {
+    if(scale >= 256u) return color;
+    if(scale == 0) return 0;
+    uint16_t v = (uint16_t)((color << 8) | (color >> 8));
+    uint32_t r = (v >> 11) & 0x1F;
+    uint32_t g = (v >> 5) & 0x3F;
+    uint32_t b = v & 0x1F;
+    r = (r * scale + 127u) >> 8;
+    g = (g * scale + 127u) >> 8;
+    b = (b * scale + 127u) >> 8;
+    v = (uint16_t)((r << 11) | (g << 5) | b);
+    return (uint16_t)((v << 8) | (v >> 8));
+}
+#endif
+
+/* Queue a colour transfer, applying software dimming for boards that need it.
+ * The caller holds the SPI bus lock and must ensure width*height fits in
+ * rgb565_buf/dim_buf. */
+static bool display_flush_dimmed(
+    int x_start,
+    int y_start,
+    int x_end,
+    int y_end,
+    const uint16_t* data,
+    uint8_t dim) {
+#if DISPLAY_SW_DIM_ENABLED
+    if(dim < 255) {
+        if(!data || x_end <= x_start || y_end <= y_start) return false;
+        if(!dim_buf) {
+            return furi_hal_display_flush_issue(x_start, y_start, x_end, y_end, data);
+        }
+        const size_t pixels =
+            (size_t)(x_end - x_start) * (size_t)(y_end - y_start);
+        if(pixels > (size_t)LCD_H_RES * STRIPE_HEIGHT) return false;
+        const uint32_t scale = display_dim_scale(dim);
+        for(size_t i = 0; i < pixels; i++) {
+            dim_buf[i] = display_dim_color(data[i], scale);
+        }
+        return furi_hal_display_flush_issue(
+            x_start, y_start, x_end, y_end, dim_buf);
+    }
+#else
+    (void)dim;
+#endif
+    return furi_hal_display_flush_issue(x_start, y_start, x_end, y_end, data);
+}
+
 /* Wait, bounded, for the stripe queued by furi_hal_display_flush_issue(). On
  * timeout the in-flight flag deliberately stays set: the next issue() has to
  * reap the completion or refuse to touch the panel, never queue behind it. */
@@ -285,11 +383,50 @@ bool furi_hal_display_draw_bitmap_sync(
     furi_hal_spi_bus_lock();
     bool ok = false;
     if(!panel_suspended) {
-        ok = furi_hal_display_flush_issue(x_start, y_start, x_end, y_end, data) &&
-             furi_hal_display_flush_wait(FURI_HAL_DISPLAY_FLUSH_TIMEOUT_MS);
+        const int width = x_end - x_start;
+        const int height = y_end - y_start;
+        const uint8_t dim = DISPLAY_DIM_LEVEL();
+#if DISPLAY_SW_DIM_ENABLED
+        if(dim < 255 && dim_buf && width > 0 && height > 0) {
+            /* Direct-draw callers may hand over stripes taller than
+             * STRIPE_HEIGHT (Meshtasic sends 16 rows); split them into chunks
+             * that fit the software-dimming scratch buffer. */
+            const size_t max_pixels = (size_t)LCD_H_RES * STRIPE_HEIGHT;
+            size_t max_rows = max_pixels / (size_t)width;
+            if(max_rows < 1) max_rows = 1;
+            ok = true;
+            for(int row = 0; ok && row < height; row += (int)max_rows) {
+                int rows = height - row;
+                if((size_t)rows > max_rows) rows = (int)max_rows;
+                ok = display_flush_dimmed(
+                         x_start, y_start + row, x_end, y_start + row + rows,
+                         data + (size_t)row * (size_t)width, dim) &&
+                     furi_hal_display_flush_wait(FURI_HAL_DISPLAY_FLUSH_TIMEOUT_MS);
+            }
+        } else
+#endif
+        if(width > 0 && height > 0) {
+            ok = display_flush_dimmed(
+                     x_start, y_start, x_end, y_end, data, dim) &&
+                 furi_hal_display_flush_wait(FURI_HAL_DISPLAY_FLUSH_TIMEOUT_MS);
+        }
+        /* Direct-draw apps own the panel outside the mono framebuffer. Drop the
+         * partial-refresh and margin caches so the next GUI commit repaints
+         * every stripe and the outer bars with the desktop background instead
+         * of leaving app pixels behind where the GUI frame did not change. */
+        if(ok) direct_draw_active = true;
+        previous_frame_valid = false;
+        margin_painted_epoch = margin_epoch - 1;
     }
     furi_hal_spi_bus_unlock();
     return ok;
+}
+
+void furi_hal_display_invalidate(void) {
+    furi_hal_spi_bus_lock();
+    previous_frame_valid = false;
+    margin_painted_epoch = margin_epoch - 1;
+    furi_hal_spi_bus_unlock();
 }
 
 static bool display_fill_color(uint16_t color);
@@ -406,13 +543,14 @@ static bool display_fill_color(uint16_t color) {
         for(size_t i = 0; i < pixels; i++) rgb565_buf[i] = color;
         bool ok = true;
         furi_hal_spi_bus_lock();
+        const uint8_t dim = DISPLAY_DIM_LEVEL();
         for(size_t y = 0; y < LCD_V_RES; y += STRIPE_HEIGHT) {
             size_t chunk_h = LCD_V_RES - y;
             if(chunk_h > STRIPE_HEIGHT) chunk_h = STRIPE_HEIGHT;
             /* Bounded per stripe: abandon on the first completion that does
              * not land instead of queueing behind a dead slot. */
-            if(!furi_hal_display_flush_issue(
-                   0, (int)y, LCD_H_RES, (int)(y + chunk_h), rgb565_buf) ||
+            if(!display_flush_dimmed(
+                   0, (int)y, LCD_H_RES, (int)(y + chunk_h), rgb565_buf, dim) ||
                !furi_hal_display_flush_wait(FURI_HAL_DISPLAY_FLUSH_TIMEOUT_MS)) {
                 ok = false;
                 break;
@@ -427,11 +565,12 @@ static bool display_fill_color(uint16_t color) {
     for(int i = 0; i < LCD_H_RES; i++) line[i] = color;
     bool ok = true;
     furi_hal_spi_bus_lock();
+    const uint8_t dim = DISPLAY_DIM_LEVEL();
     for(int y = 0; y < LCD_V_RES; y++) {
         /* Bounded per stripe: on the first completion that does not land the
          * fill is abandoned rather than queued behind a dead slot (see the
          * flush-accounting comment above). */
-        if(!furi_hal_display_flush_issue(0, y, LCD_H_RES, y + 1, line) ||
+        if(!display_flush_dimmed(0, y, LCD_H_RES, y + 1, line, dim) ||
            !furi_hal_display_flush_wait(FURI_HAL_DISPLAY_FLUSH_TIMEOUT_MS)) {
             ok = false;
             break;
@@ -575,7 +714,12 @@ void furi_hal_display_set_bg_gradient(
  * to stay within the buffer capacity. Caller must hold the SPI bus lock.
  * Returns false when a stripe could not be queued or drained (fail closed: the
  * caller abandons the frame instead of queueing into an owned slot). */
-static bool display_paint_bg_rect(size_t x, size_t y, size_t w, size_t h) {
+static bool display_paint_bg_rect(
+    size_t x,
+    size_t y,
+    size_t w,
+    size_t h,
+    uint8_t dim) {
     if(w == 0 || h == 0 || w > LCD_H_RES) return true;
 
     for(size_t y_off = 0; y_off < h; y_off += STRIPE_HEIGHT) {
@@ -599,8 +743,8 @@ static bool display_paint_bg_rect(size_t x, size_t y, size_t w, size_t h) {
             }
         }
 
-        if(!furi_hal_display_flush_issue(
-               x, y + y_off, x + w, y + y_off + chunk_h, rgb565_buf) ||
+        if(!display_flush_dimmed(
+               x, y + y_off, x + w, y + y_off + chunk_h, rgb565_buf, dim) ||
            !furi_hal_display_flush_wait(FURI_HAL_DISPLAY_FLUSH_TIMEOUT_MS)) {
             return false;
         }
@@ -747,6 +891,13 @@ void furi_hal_display_init(void) {
                  (int)stripe_bytes);
         return;
     }
+#if DISPLAY_SW_DIM_ENABLED
+    dim_buf = heap_caps_malloc(stripe_bytes, MALLOC_CAP_DMA);
+    if(!dim_buf) {
+        ESP_LOGW(TAG, "Failed to allocate software-dimming buffer (%d bytes); continuing undimmed",
+                 (int)stripe_bytes);
+    }
+#endif
 
     /* Clear entire screen to background (unset pixels = FG) */
     if(!display_fill_color(fg_color)) {
@@ -800,6 +951,7 @@ void furi_hal_display_commit(const uint8_t* data, uint32_t size) {
      * is still owned by a transfer whose completion can never arrive, which is
      * the unbounded portMAX_DELAY wait that holds the bus mutex forever. */
     bool ok = true;
+    const uint8_t dim_level = DISPLAY_DIM_LEVEL();
 
     const bool frame_buffer_valid = size >= sizeof(previous_frame);
     bool style_changed = !previous_frame_valid || !frame_buffer_valid ||
@@ -809,6 +961,9 @@ void furi_hal_display_commit(const uint8_t* data, uint32_t size) {
                          rendered_gradient_revision != gradient_revision ||
                          rendered_mode != display_mode ||
                          rendered_panel_epoch != margin_epoch;
+#if DISPLAY_SW_DIM_ENABLED
+    if(rendered_dim_level != dim_level) style_changed = true;
+#endif
     uint8_t dirty_pages = 0xFF;
     if(!style_changed) {
         dirty_pages = 0;
@@ -827,30 +982,37 @@ void furi_hal_display_commit(const uint8_t* data, uint32_t size) {
      * only on layout, foreground/background colors, gradient and panel GRAM
      * validity (wake/sleep), all tracked below. Top/bottom strips span the full
      * width; side strips cover only the scaled image height. */
-    const bool margin_dirty = margin_fg_color != fg_color || margin_bg_color != bg_color ||
-                              margin_gradient != grad_enabled ||
-                              margin_gradient_horizontal != grad_horizontal ||
-                              margin_mode != display_mode ||
-                              margin_painted_epoch != margin_epoch;
+    bool margin_dirty = margin_fg_color != fg_color || margin_bg_color != bg_color ||
+                        margin_gradient != grad_enabled ||
+                        margin_gradient_horizontal != grad_horizontal ||
+                        margin_mode != display_mode ||
+                        margin_painted_epoch != margin_epoch;
+#if DISPLAY_SW_DIM_ENABLED
+    if(margin_dim_level != dim_level) margin_dirty = true;
+#endif
     if(ok && margin_dirty && (display_margin_y > 0 || display_margin_x > 0)) {
         /* Ignore intermediate failure for the side strips: if top failed we
          * skip all margins; otherwise continue painting remaining strips and
          * leave the tracking state dirty for the next frame to retry. */
         bool margin_ok = true;
         if(display_margin_y > 0) {
-            margin_ok = display_paint_bg_rect(0, 0, LCD_H_RES, display_margin_y);
+            margin_ok = display_paint_bg_rect(
+                0, 0, LCD_H_RES, display_margin_y, dim_level);
             if(margin_ok) {
                 margin_ok = display_paint_bg_rect(
                     0, display_margin_y + display_scaled_height,
-                    LCD_H_RES, LCD_V_RES - display_margin_y - display_scaled_height);
+                    LCD_H_RES, LCD_V_RES - display_margin_y - display_scaled_height,
+                    dim_level);
             }
         }
         if(margin_ok && display_margin_x > 0) {
-            margin_ok = display_paint_bg_rect(0, display_margin_y, display_margin_x, display_scaled_height);
+            margin_ok = display_paint_bg_rect(
+                0, display_margin_y, display_margin_x, display_scaled_height, dim_level);
             if(margin_ok) {
                 margin_ok = display_paint_bg_rect(
                     display_margin_x + display_scaled_width, display_margin_y,
-                    LCD_H_RES - display_margin_x - display_scaled_width, display_scaled_height);
+                    LCD_H_RES - display_margin_x - display_scaled_width,
+                    display_scaled_height, dim_level);
             }
         }
         if(!margin_ok) {
@@ -862,6 +1024,9 @@ void furi_hal_display_commit(const uint8_t* data, uint32_t size) {
             margin_gradient_horizontal = grad_horizontal;
             margin_mode = display_mode;
             margin_painted_epoch = margin_epoch;
+#if DISPLAY_SW_DIM_ENABLED
+            margin_dim_level = dim_level;
+#endif
         }
     }
 
@@ -916,10 +1081,10 @@ void furi_hal_display_commit(const uint8_t* data, uint32_t size) {
         }
 
         /* DMA send this stripe, bounded and fail-closed. */
-        ok = furi_hal_display_flush_issue(
+        ok = display_flush_dimmed(
                  display_margin_x, display_margin_y + stripe_y,
                  display_margin_x + display_scaled_width, display_margin_y + stripe_y + stripe_h,
-                 rgb565_buf) &&
+                 rgb565_buf, dim_level) &&
              furi_hal_display_flush_wait(FURI_HAL_DISPLAY_FLUSH_TIMEOUT_MS);
     }
 
@@ -942,6 +1107,7 @@ void furi_hal_display_commit(const uint8_t* data, uint32_t size) {
     if(frame_buffer_valid) {
         memcpy(previous_frame, data, sizeof(previous_frame));
         previous_frame_valid = true;
+        direct_draw_active = false;
         rendered_fg_color = fg_color;
         rendered_bg_color = bg_color;
         rendered_gradient = grad_enabled;
@@ -949,6 +1115,9 @@ void furi_hal_display_commit(const uint8_t* data, uint32_t size) {
         rendered_gradient_revision = gradient_revision;
         rendered_mode = display_mode;
         rendered_panel_epoch = margin_epoch;
+#if DISPLAY_SW_DIM_ENABLED
+        rendered_dim_level = dim_level;
+#endif
     }
 
     if(lcd_resume_marker) {
@@ -959,16 +1128,23 @@ void furi_hal_display_commit(const uint8_t* data, uint32_t size) {
     }
 }
 
-/* Per-board readable backlight floor. Cardputer-ADV's boost driver only lights
- * above ~80-85% duty, so its floor is 227; T-Embed's direct-driven LED uses a
- * low dim floor (24) so idle visibly dims instead of going black. The clamp
- * applies to ALL backlight writes (idle + Night Shift + manual brightness) to
- * keep a readable minimum. Deep sleep still cuts the backlight fully through
+/* Per-board readable backlight floor. The Cardputer and Cardputer-ADV panels
+ * use hardware PWM and can dim down to the PWM offset floor (1); the T-Embed's
+ * directly-driven backlight keeps a low floor (24) so idle visibly dims. The
+ * clamp applies to ALL backlight writes (idle + Night Shift + manual
+ * brightness). Deep/light sleep still cuts the backlight fully through
  * furi_hal_power.c, bypassing this path. */
 #ifndef BOARD_LCD_BACKLIGHT_MIN
-#define BOARD_LCD_BACKLIGHT_MIN 227 /* Cardputer-ADV panel: ~89% readable floor */
+#define BOARD_LCD_BACKLIGHT_MIN 1
 #endif
 #define FURI_HAL_DISPLAY_BACKLIGHT_MIN BOARD_LCD_BACKLIGHT_MIN
+/* Software-dimmed boards (Cardputer / Cardputer-ADV) keep the backlight rail
+ * fully on and dim the pixel data instead, so the idle timeout must target a
+ * clearly visible dim level rather than cut the rail to 0 or crush pixels to
+ * ~6% luminance (which reads as black). */
+#define DISPLAY_SW_IDLE_LEVEL 16
+#define DISPLAY_SW_MIN_ACTIVE 12
+#define DISPLAY_SW_MIN_IDLE   8
 #define FURI_HAL_DISPLAY_BACKLIGHT_INIT 255
 
 /* Last level requested through the HAL, after the readable-floor clamp. The
@@ -979,6 +1155,35 @@ static uint8_t backlight_level = FURI_HAL_DISPLAY_BACKLIGHT_INIT;
 
 void furi_hal_display_set_backlight(uint8_t brightness) {
     const bool user_on = brightness > 0;
+#if DISPLAY_SW_DIM_ENABLED
+    /* The Cardputer-ADV backlight rail cannot be PWM-dimmed below ~89% without
+     * going dark. Keep the load switch fully on whenever the screen is on and
+     * apply the requested level in software to every RGB565 transfer instead. */
+    uint8_t effective;
+    if(user_on) {
+        effective = brightness < DISPLAY_SW_MIN_ACTIVE ? DISPLAY_SW_MIN_ACTIVE : brightness;
+        /* A timeout/sleep write of 0 must not destroy the user's saved level:
+         * the wake path restores backlight_level. */
+        backlight_level = effective;
+    } else {
+        /* Idle timeout (brightness 0): scale down to a clearly visible dim
+         * level instead of crushing pixels to near-black. */
+        effective = (uint8_t)(backlight_level / 2);
+        if(effective > DISPLAY_SW_IDLE_LEVEL) effective = DISPLAY_SW_IDLE_LEVEL;
+        if(effective < DISPLAY_SW_MIN_IDLE) effective = DISPLAY_SW_MIN_IDLE;
+    }
+    furi_hal_spi_bus_lock();
+    const bool level_changed = sw_dim_level != effective;
+    sw_dim_level = effective;
+    furi_hal_spi_bus_unlock();
+    furi_hal_light_set(LightBacklight, 255);
+    if(level_changed && panel_handle && last_frame && !panel_suspended &&
+       !direct_draw_active) {
+        /* The GUI only repaints dirty pages, so a brightness change has to
+         * repaint the retained frame to take effect immediately. */
+        furi_hal_display_commit(last_frame, last_frame_size);
+    }
+#else
     uint8_t effective = brightness;
     if(effective < FURI_HAL_DISPLAY_BACKLIGHT_MIN) effective = FURI_HAL_DISPLAY_BACKLIGHT_MIN;
     /* A timeout/sleep write of 0 must not destroy the user's saved level: the
@@ -986,6 +1191,7 @@ void furi_hal_display_set_backlight(uint8_t brightness) {
      * permanently dark after the first idle screen-off. */
     if(user_on) backlight_level = effective;
     furi_hal_light_set(LightBacklight, effective);
+#endif
 }
 
 uint8_t furi_hal_display_get_backlight(void) {

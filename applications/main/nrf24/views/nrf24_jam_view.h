@@ -31,6 +31,7 @@ typedef enum {
     Nrf24JamEventCycleSource, /* Down: next source type */
     Nrf24JamEventConfig, /* Up / Left: open config editor */
     Nrf24JamEventRescan, /* OK-long: re-scan WiFi/Activity (else open config) */
+    Nrf24JamEventCancel, /* Back: stop jamming and leave the jam scene */
 } Nrf24JamEvent;
 
 View* nrf24_jam_view_alloc(void);

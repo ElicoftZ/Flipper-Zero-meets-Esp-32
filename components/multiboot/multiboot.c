@@ -54,12 +54,25 @@ static bool multiboot_env_ok(void) {
 }
 
 static uint8_t* load_table(size_t* count) {
-    if(!multiboot_env_ok()) return NULL;
+    if(!multiboot_env_ok()) {
+        FURI_LOG_W(TAG, "load_table: env check failed");
+        return NULL;
+    }
     uint8_t* data = heap_caps_malloc(MB_SECTOR_SIZE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if(data && (esp_flash_read(NULL, data, MB_TABLE_ADDRESS, MB_SECTOR_SIZE) != ESP_OK ||
-                !table_valid(data, count))) {
+    if(!data) {
+        FURI_LOG_E(TAG, "load_table: no %u B internal RAM", (unsigned)MB_SECTOR_SIZE);
+        return NULL;
+    }
+    esp_err_t err = esp_flash_read(NULL, data, MB_TABLE_ADDRESS, MB_SECTOR_SIZE);
+    if(err != ESP_OK) {
+        FURI_LOG_E(TAG, "load_table: flash read failed: %s", esp_err_to_name(err));
         free(data);
-        data = NULL;
+        return NULL;
+    }
+    if(!table_valid(data, count)) {
+        FURI_LOG_W(TAG, "load_table: partition table does not match Dynamic Dual Boot 2.0 layout");
+        free(data);
+        return NULL;
     }
     return data;
 }
@@ -120,12 +133,12 @@ static esp_err_t save_table(uint8_t* next, size_t count) {
      * bootloader changes the primary table, so ESP-IDF's protection against
      * writing the bootloader/table/running firmware stays enabled. */
     if(err == ESP_OK) {
-        reboot_required = true;
         err = esp_flash_erase_region(NULL, MB_PENDING_ADDRESS, MB_SECTOR_SIZE);
     }
     if(err == ESP_OK) err = esp_flash_write(NULL, next, MB_PENDING_ADDRESS, MB_SECTOR_SIZE);
     if(err == ESP_OK) err = esp_flash_read(NULL, check, MB_PENDING_ADDRESS, MB_SECTOR_SIZE);
     if(err == ESP_OK && memcmp(next, check, MB_SECTOR_SIZE)) err = ESP_FAIL;
+    if(err == ESP_OK) reboot_required = true;
     free(check);
     return err;
 }
@@ -177,9 +190,19 @@ static void install_task(void* context) {
     if(!buffer) { job->result = ESP_ERR_NO_MEM; goto done; }
     storage = furi_record_open(RECORD_STORAGE);
     file = storage_file_alloc(storage);
-    if(!file || !storage_file_open(file, job->path, FSAM_READ, FSOM_OPEN_EXISTING) ||
-       (uint64_t)job->offset + job->size > storage_file_size(file) ||
-       !storage_file_seek(file, job->offset, true)) goto done;
+    if(!file) { job->result = ESP_ERR_NO_MEM; goto done; }
+    if(!storage_file_open(file, job->path, FSAM_READ, FSOM_OPEN_EXISTING)) {
+        job->result = ESP_ERR_NOT_FOUND;
+        goto done;
+    }
+    if((uint64_t)job->offset + job->size > storage_file_size(file)) {
+        job->result = ESP_ERR_INVALID_SIZE;
+        goto done;
+    }
+    if(!storage_file_seek(file, job->offset, true)) {
+        job->result = ESP_FAIL;
+        goto done;
+    }
     /* Only unallocated space is written. Existing installed images and SD
      * files are never modified, including when a new installation fails. */
     for(uint32_t i = 0; i < added.size; i += MB_ALIGNMENT) {

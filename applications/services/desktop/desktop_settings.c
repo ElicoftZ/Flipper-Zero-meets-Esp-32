@@ -3,6 +3,7 @@
 
 #include <saved_struct.h>
 #include <storage/storage.h>
+#include <boards/board.h>
 #include <string.h>
 
 #define TAG "DesktopSettings"
@@ -13,7 +14,8 @@
 #define DESKTOP_SETTINGS_VER_19 (19)
 #define DESKTOP_SETTINGS_VER_20 (20)
 #define DESKTOP_SETTINGS_VER_21 (21)
-#define DESKTOP_SETTINGS_VER    (22)
+#define DESKTOP_SETTINGS_VER_22 (22)
+#define DESKTOP_SETTINGS_VER    (23)
 
 #define DESKTOP_SETTINGS_PATH  INT_PATH(DESKTOP_SETTINGS_FILE_NAME)
 #define DESKTOP_SETTINGS_MAGIC (0x17)
@@ -74,6 +76,72 @@ typedef struct {
     uint8_t control_center_layout[6];
 } DesktopSettingsV21;
 
+typedef struct {
+    uint32_t auto_lock_delay_ms;
+    uint8_t usb_inhibit_auto_lock;
+    uint8_t displayBatteryPercentage;
+    uint8_t dummy_mode;
+    uint8_t display_clock;
+    FavoriteApp favorite_apps[FavoriteAppNumber];
+    FavoriteApp dummy_apps[DummyAppNumber];
+    uint8_t hold_ok_action;
+    uint8_t control_center_style;
+    uint8_t control_center_custom;
+    uint8_t control_center_layout[8];
+} DesktopSettingsV22;
+
+/* Map the old 8-slot tile ids (which still included Mesh Clients and the
+ * separate Web-Filesystem action) onto the 6-slot board layout. Mesh and the
+ * second WiFi tile are folded into the single local WiFi app tile. */
+static uint8_t desktop_settings_migrate_tile_id(uint8_t old_id) {
+    switch(old_id) {
+    case 1:
+        return DesktopControlCenterQflipper;
+    case 2:
+        return DesktopControlCenterUsbStorage;
+    case 3:
+        return DesktopControlCenterBluetooth;
+    case 4: /* Mesh Clients -> WiFi app */
+    case 10: /* Web-Filesystem -> WiFi app */
+    case 11:
+        return DesktopControlCenterWifi;
+    case 5:
+        return DesktopControlCenterBigFap;
+    case 6:
+        return DesktopControlCenterStatusLed;
+    case 7:
+        return DesktopControlCenterDarkMode;
+    case 8:
+        return DesktopControlCenterLock;
+    case 9:
+        return DesktopControlCenterFavoriteApp;
+    default:
+        return DesktopControlCenterNone;
+    }
+}
+
+static void desktop_settings_migrate_layout(
+    DesktopSettings* settings,
+    const uint8_t* old_layout,
+    size_t old_count) {
+    memset(settings->control_center_layout, 0, sizeof(settings->control_center_layout));
+    if(!settings->control_center_custom || !old_layout) return;
+
+    uint8_t used = 0;
+    for(size_t i = 0; i < old_count && used < DESKTOP_CONTROL_CENTER_TILE_COUNT; i++) {
+        const uint8_t id = desktop_settings_migrate_tile_id(old_layout[i]);
+        if(id == DesktopControlCenterNone) continue;
+        bool duplicate = false;
+        for(uint8_t j = 0; j < used; j++) {
+            if(settings->control_center_layout[j] == id) {
+                duplicate = true;
+                break;
+            }
+        }
+        if(!duplicate) settings->control_center_layout[used++] = id;
+    }
+}
+
 static void desktop_settings_migrate_v21(
     DesktopSettings* settings,
     const DesktopSettingsV21* settings_v21) {
@@ -96,20 +164,34 @@ static void desktop_settings_migrate_v21(
             DesktopControlCenterStyleMomentum;
     settings->control_center_custom =
         settings_v21->control_center_custom <= 1 ? settings_v21->control_center_custom : 0;
-    memset(settings->control_center_layout, 0, sizeof(settings->control_center_layout));
-    for(size_t i = 0; i < 6 && i < DESKTOP_CONTROL_CENTER_TILE_COUNT; i++) {
-        const uint8_t id = settings_v21->control_center_layout[i];
-        settings->control_center_layout[i] =
-            id < DesktopControlCenterChoiceCount ? id : DesktopControlCenterNone;
-    }
-    /* The global WiFi toggle is new in the 8-slot grid: give it the first
-     * free slot so existing custom layouts pick it up too. */
-    for(size_t i = 0; i < DESKTOP_CONTROL_CENTER_TILE_COUNT; i++) {
-        if(settings->control_center_layout[i] == DesktopControlCenterNone) {
-            settings->control_center_layout[i] = DesktopControlCenterWifi;
-            break;
-        }
-    }
+    desktop_settings_migrate_layout(
+        settings, settings_v21->control_center_layout, sizeof(settings_v21->control_center_layout));
+}
+
+static void desktop_settings_migrate_v22(
+    DesktopSettings* settings,
+    const DesktopSettingsV22* settings_v22) {
+    settings->auto_lock_delay_ms = settings_v22->auto_lock_delay_ms;
+    settings->usb_inhibit_auto_lock = settings_v22->usb_inhibit_auto_lock;
+    settings->displayBatteryPercentage = settings_v22->displayBatteryPercentage;
+    settings->dummy_mode = settings_v22->dummy_mode;
+    settings->display_clock = settings_v22->display_clock;
+    memcpy(
+        settings->favorite_apps,
+        settings_v22->favorite_apps,
+        sizeof(settings->favorite_apps));
+    memcpy(settings->dummy_apps, settings_v22->dummy_apps, sizeof(settings->dummy_apps));
+    settings->hold_ok_action = settings_v22->hold_ok_action < DesktopHoldOkActionCount ?
+                                   settings_v22->hold_ok_action :
+                                   DesktopHoldOkActionFavoriteApp;
+    settings->control_center_style =
+        settings_v22->control_center_style < DesktopControlCenterStyleCount ?
+            settings_v22->control_center_style :
+            DesktopControlCenterStyleMomentum;
+    settings->control_center_custom =
+        settings_v22->control_center_custom <= 1 ? settings_v22->control_center_custom : 0;
+    desktop_settings_migrate_layout(
+        settings, settings_v22->control_center_layout, sizeof(settings_v22->control_center_layout));
 }
 
 static void desktop_settings_migrate_v20(
@@ -213,6 +295,22 @@ void desktop_settings_load(DesktopSettings* settings) {
                     }
                 }
             }
+
+        } else if(version == DESKTOP_SETTINGS_VER_22) {
+            DesktopSettingsV22* settings_v22 = malloc(sizeof(DesktopSettingsV22));
+
+            success = saved_struct_load(
+                DESKTOP_SETTINGS_PATH,
+                settings_v22,
+                sizeof(DesktopSettingsV22),
+                DESKTOP_SETTINGS_MAGIC,
+                DESKTOP_SETTINGS_VER_22);
+
+            if(success) {
+                desktop_settings_migrate_v22(settings, settings_v22);
+            }
+
+            free(settings_v22);
 
         } else if(version == DESKTOP_SETTINGS_VER_21) {
             DesktopSettingsV21* settings_v21 = malloc(sizeof(DesktopSettingsV21));
@@ -350,8 +448,6 @@ const char* desktop_control_center_tile_name(uint8_t tile) {
         return "USB Storage";
     case DesktopControlCenterBluetooth:
         return "Bluetooth";
-    case DesktopControlCenterMeshClients:
-        return "Mesh Clients";
     case DesktopControlCenterBigFap:
         return "Big FAP Mode";
     case DesktopControlCenterStatusLed:
@@ -362,8 +458,6 @@ const char* desktop_control_center_tile_name(uint8_t tile) {
         return "Lock";
     case DesktopControlCenterFavoriteApp:
         return "Favourite app (Hold OK)";
-    case DesktopControlCenterWebFs:
-        return "Web-Filesystem";
     case DesktopControlCenterWifi:
         return "WiFi";
     default:
@@ -379,10 +473,14 @@ void desktop_control_center_default_layout(
         DesktopControlCenterUsbStorage,
         DesktopControlCenterBluetooth,
         DesktopControlCenterWifi,
-        DesktopControlCenterWebFs,
-        DesktopControlCenterMeshClients,
-        DesktopControlCenterLock,
+#if defined(BOARD_LED_USER_ONLY) && BOARD_LED_USER_ONLY
+        /* Boards without a user-status LED skip the Status LED tile, so use
+         * the free slot for Dark Mode and keep all six tiles filled. */
+        DesktopControlCenterDarkMode,
+#else
         DesktopControlCenterStatusLed,
+#endif
+        DesktopControlCenterLock,
     };
     memcpy(layout, defaults, sizeof(defaults));
 }

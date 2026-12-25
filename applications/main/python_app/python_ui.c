@@ -99,9 +99,11 @@ void python_ui_free(PythonApp* app) {
     PythonUi* ui = app->ui;
     if(!ui) return;
 
-    if(ui->stripe) free(ui->stripe);
+    /* Release direct draw before freeing the DMA stripe: a timed-out flush
+     * must never leave the panel holding a pointer to freed memory. */
     app->ui = NULL;
     gui_direct_draw_release(app->gui);
+    if(ui->stripe) free(ui->stripe);
     free(ui);
 }
 
@@ -346,6 +348,22 @@ void python_ui_draw(PythonApp* app) {
     PythonUi* ui = app->ui;
     if(!ui->panel || !ui->stripe || ui->width == 0 || ui->height == 0) return;
 
+    /* In Original display mode keep the Python UI at its native 240x135 size.
+     * On larger panels (T-Embed 320x170) center it and paint the surrounding
+     * bars black instead of stretching the layout. Fill mode keeps using the
+     * whole panel as before. */
+    const bool original = furi_hal_display_get_mode() == FuriHalDisplayModeOriginal;
+    int16_t x_off = 0;
+    int16_t y_off = 0;
+    int16_t view_w = (int16_t)ui->width;
+    int16_t view_h = (int16_t)ui->height;
+    if(original) {
+        view_w = (ui->width > PYTHON_UI_W) ? PYTHON_UI_W : (int16_t)ui->width;
+        view_h = (ui->height > PYTHON_UI_H) ? PYTHON_UI_H : (int16_t)ui->height;
+        x_off = (int16_t)((ui->width - view_w) / 2);
+        y_off = (int16_t)((ui->height - view_h) / 2);
+    }
+
     for(uint16_t y0 = 0; y0 < ui->height; y0 += PYTHON_GFX_STRIPE) {
         uint16_t rows = (uint16_t)(ui->height - y0);
         if(rows > PYTHON_GFX_STRIPE) rows = PYTHON_GFX_STRIPE;
@@ -354,10 +372,14 @@ void python_ui_draw(PythonApp* app) {
             &ui->gfx,
             ui->stripe,
             (int16_t)ui->width,
-            (int16_t)ui->height,
             (int16_t)y0,
-            (int16_t)rows);
-        python_gfx_clear(&ui->gfx, PYTHON_COLOR_BG);
+            (int16_t)rows,
+            x_off,
+            y_off,
+            view_w,
+            view_h);
+        python_gfx_clear(&ui->gfx, 0x0000); /* panel bars outside the original view */
+        python_gfx_clear_view(&ui->gfx, PYTHON_COLOR_BG);
         python_ui_draw_screen(app, &ui->gfx);
 
         /* The LCD backend queues this stripe asynchronously; wait for its DMA

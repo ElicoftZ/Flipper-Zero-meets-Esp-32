@@ -636,7 +636,9 @@ void ble_hid_free(BleHid* ble_hid) {
 
     ble_hid_lock_global();
     if(ble_hid_state.advertising) {
-        ble_gap_adv_stop();
+        if(furi_ble_stack_is_up()) {
+            ble_gap_adv_stop();
+        }
         ble_hid_state.advertising = false;
     }
     ble_hid_state.advertising_requested = false;
@@ -899,7 +901,9 @@ void ble_hid_stop_advertising(void) {
     ESP_LOGI(TAG, "stop_advertising requested");
     ble_hid_state.advertising_requested = false;
     if(ble_hid_state.advertising) {
-        ble_gap_adv_stop();
+        if(furi_ble_stack_is_up()) {
+            ble_gap_adv_stop();
+        }
         ble_hid_state.advertising = false;
     }
     ble_hid_unlock_global();
