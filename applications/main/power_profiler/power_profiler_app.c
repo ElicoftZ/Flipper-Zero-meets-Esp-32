@@ -14,6 +14,7 @@
  */
 
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <furi_hal.h>
 #include <furi_hal_power.h>
 
@@ -249,8 +250,9 @@ static void power_profiler_input_callback(InputEvent* input_event, void* ctx) {
 int32_t power_profiler_app(void* p) {
     UNUSED(p);
 
-    PowerProfiler* app = malloc(sizeof(PowerProfiler));
-    memset(app, 0, sizeof(PowerProfiler));
+    PowerProfiler* app =
+        furi_hal_psram_calloc_gate(1, sizeof(PowerProfiler), 1, NULL, NULL, NULL);
+    if(!app) return 0;
     app->mutex = furi_mutex_alloc(FuriMutexTypeNormal);
     app->queue = furi_message_queue_alloc(8, sizeof(InputEvent));
 
@@ -305,7 +307,7 @@ int32_t power_profiler_app(void* p) {
 
     furi_message_queue_free(app->queue);
     furi_mutex_free(app->mutex);
-    free(app);
+    furi_hal_psram_free(app);
 
     return 0;
 }

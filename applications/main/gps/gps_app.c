@@ -15,6 +15,7 @@
  *   fix locked      a checked RMC has produced coordinates
  */
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <furi_hal_gps.h>
 #include <gui/gui.h>
 #include <gui/view.h>
@@ -198,9 +199,8 @@ static bool gps_input(InputEvent* event, void* context) {
 int32_t gps_app(void* p) {
     UNUSED(p);
 
-    GpsApp* app = malloc(sizeof(GpsApp));
+    GpsApp* app = furi_hal_psram_calloc_gate(1, sizeof(GpsApp), 1, NULL, NULL, NULL);
     if(!app) return -1;
-    memset(app, 0, sizeof(GpsApp));
 
     app->gui = furi_record_open(RECORD_GUI);
 
@@ -223,11 +223,15 @@ int32_t gps_app(void* p) {
 
     /* 3 KB: the worker only formats and copies the fix; the receiver itself
      * owns its own 3.5 KB thread. */
-    app->worker = furi_thread_alloc();
-    furi_thread_set_name(app->worker, "Gps");
-    furi_thread_set_stack_size(app->worker, 3 * 1024);
-    furi_thread_set_callback(app->worker, gps_worker);
-    furi_thread_set_context(app->worker, app);
+    app->worker = furi_thread_alloc_ex("Gps", 3 * 1024, gps_worker, app);
+    if(!app->worker) {
+        view_dispatcher_remove_view(app->dispatcher, 0);
+        view_free(app->view);
+        view_dispatcher_free(app->dispatcher);
+        furi_record_close(RECORD_GUI);
+        furi_hal_psram_free(app);
+        return -1;
+    }
     furi_thread_start(app->worker);
 
     view_dispatcher_run(app->dispatcher);
@@ -240,6 +244,6 @@ int32_t gps_app(void* p) {
     view_free(app->view);
     view_dispatcher_free(app->dispatcher);
     furi_record_close(RECORD_GUI);
-    free(app);
+    furi_hal_psram_free(app);
     return 0;
 }

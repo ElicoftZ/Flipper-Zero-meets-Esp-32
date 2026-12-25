@@ -1,4 +1,5 @@
 #include "wlan_lan_cache.h"
+#include <furi_hal_memory.h>
 
 #include <storage/storage.h>
 #include <furi.h>
@@ -188,7 +189,7 @@ bool wlan_lan_cache_load(
         uint64_t size = storage_file_size(file);
         if(size == 0 || size > 64 * 1024) break;
 
-        content = malloc((size_t)size + 1);
+        content = furi_hal_psram_alloc_prefer((size_t)size + 1, NULL);
         if(!content) break;
 
         uint16_t read = storage_file_read(file, content, (uint16_t)size);
@@ -211,7 +212,7 @@ bool wlan_lan_cache_load(
         }
     } while(0);
 
-    if(content) free(content);
+    if(content) furi_hal_psram_free(content);
     if(opened) storage_file_close(file);
     storage_file_free(file);
     furi_record_close(RECORD_STORAGE);

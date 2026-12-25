@@ -1,5 +1,6 @@
 #include "../wlan_app.h"
 #include <storage/storage.h>
+#include <furi_hal_memory.h>
 
 #define EP_BRIDGE_CFG_PATH "/ext/apps_data/wifi/evil_portal_bridge.cfg"
 
@@ -10,7 +11,8 @@ static void ep_bridge_settings_load(WlanApp* app) {
     if(storage_file_open(f, EP_BRIDGE_CFG_PATH, FSAM_READ, FSOM_OPEN_EXISTING)) {
         uint64_t sz = storage_file_size(f);
         if(sz > 0 && sz < 4096) {
-            char* buf = malloc((size_t)sz + 1);
+            bool used_psram = false;
+            char* buf = furi_hal_psram_alloc_gate((size_t)sz + 1, (size_t)sz + 1, &used_psram, NULL, NULL);
             if(buf) {
                 uint16_t got = storage_file_read(f, buf, (uint16_t)sz);
                 buf[got] = '\0';
@@ -42,7 +44,7 @@ static void ep_bridge_settings_load(WlanApp* app) {
                     }
                     p = nl ? nl + 1 : p + line_len;
                 }
-                free(buf);
+                furi_hal_psram_free(buf);
             }
         }
         storage_file_close(f);

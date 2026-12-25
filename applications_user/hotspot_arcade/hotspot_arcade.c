@@ -1,5 +1,8 @@
 #include "hotspot_arcade_i.h"
 
+#include <furi_hal_memory.h>
+#include <dialogs/dialogs.h>
+
 #include <stdlib.h>
 #include <string.h>
 
@@ -144,10 +147,52 @@ static void hotspot_arcade_tick_event_callback(void* context) {
     scene_manager_handle_tick_event(app->scene_manager);
 }
 
+static void hotspot_arcade_show_low_ram(void) {
+    DialogsApp* dialogs = furi_record_open(RECORD_DIALOGS);
+    DialogMessage* message = dialog_message_alloc();
+    if(message) {
+        dialog_message_set_header(
+            message, "Hotspot Arcade", 64, 8, AlignCenter, AlignTop);
+        dialog_message_set_text(
+            message,
+            "Not enough RAM to start.\nClose apps or reboot.",
+            64,
+            34,
+            AlignCenter,
+            AlignCenter);
+        dialog_message_set_buttons(message, NULL, NULL, "OK");
+        dialog_message_show(dialogs, message);
+        dialog_message_free(message);
+    }
+    furi_record_close(RECORD_DIALOGS);
+}
+
+static bool hotspot_arcade_have_ram(void) {
+    const size_t free_internal = furi_hal_memory_sram_free();
+    const size_t largest_internal = furi_hal_memory_sram_largest();
+    const size_t min_free = furi_hal_internal_budget(24 * 1024, 12 * 1024);
+    const size_t min_largest = furi_hal_internal_budget(8 * 1024, 4 * 1024);
+    return free_internal >= min_free && largest_internal >= min_largest;
+}
+
 static HotspotArcadeApp* hotspot_arcade_alloc(void) {
-    HotspotArcadeApp* app = malloc(sizeof(HotspotArcadeApp));
-    furi_check(app);
-    memset(app, 0, sizeof(*app));
+    bool app_psram = false;
+    HotspotArcadeApp* app =
+        furi_hal_psram_calloc_gate(1, sizeof(HotspotArcadeApp), 1, &app_psram, NULL, NULL);
+    if(!app) return NULL;
+
+    bool buffer_psram = false;
+    app->console_buffer = furi_hal_psram_alloc_gate(
+        HOTSPOT_ARCADE_CONSOLE_BUFFER_SIZE,
+        HOTSPOT_ARCADE_CONSOLE_BUFFER_SIZE,
+        &buffer_psram,
+        NULL,
+        NULL);
+    if(!app->console_buffer) {
+        furi_hal_psram_free(app);
+        return NULL;
+    }
+    app->console_buffer[0] = '\0';
 
     app->gui = furi_record_open(RECORD_GUI);
     app->storage = furi_record_open(RECORD_STORAGE);
@@ -158,9 +203,6 @@ static HotspotArcadeApp* hotspot_arcade_alloc(void) {
         hotspot_arcade_settings_save(app->storage, &app->settings);
     }
 
-    app->console_buffer = malloc(HOTSPOT_ARCADE_CONSOLE_BUFFER_SIZE);
-    furi_check(app->console_buffer);
-    app->console_buffer[0] = '\0';
     app->display_text = furi_string_alloc();
     app->message_title = furi_string_alloc();
     app->message_body = furi_string_alloc();
@@ -212,17 +254,26 @@ static void hotspot_arcade_free(HotspotArcadeApp* app) {
     furi_string_free(app->message_body);
     furi_string_free(app->message_title);
     furi_string_free(app->display_text);
-    free(app->console_buffer);
+    furi_hal_psram_free(app->console_buffer);
+    app->console_buffer = NULL;
 
     furi_record_close(RECORD_NOTIFICATION);
     furi_record_close(RECORD_STORAGE);
     furi_record_close(RECORD_GUI);
-    free(app);
+    furi_hal_psram_free(app);
 }
 
 int32_t hotspot_arcade_app(void* argument) {
     UNUSED(argument);
+    if(!hotspot_arcade_have_ram()) {
+        hotspot_arcade_show_low_ram();
+        return 0;
+    }
     HotspotArcadeApp* app = hotspot_arcade_alloc();
+    if(!app) {
+        hotspot_arcade_show_low_ram();
+        return 0;
+    }
     view_dispatcher_run(app->view_dispatcher);
     hotspot_arcade_free(app);
     return 0;

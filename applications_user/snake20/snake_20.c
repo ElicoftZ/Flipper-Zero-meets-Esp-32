@@ -1,4 +1,5 @@
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <furi_hal.h>
 #include <gui/gui.h>
 #include <input/input.h>
@@ -306,10 +307,13 @@ static Point snake_game_get_new_fruit(SnakeState const* const snake_state) {
     // Total fields for fruits and snake body = 31 * 15 = 465
     // Empty fields for next random fruit = 465 - len(snake)
 
-    bool* all_fields;
-    int* empty_fields;
-    all_fields = (bool*)malloc(MAX_SNAKE_LEN * sizeof(bool));
-    empty_fields = (int*)malloc(MAX_SNAKE_LEN * sizeof(int));
+    bool* all_fields = furi_hal_psram_alloc_prefer(MAX_SNAKE_LEN * sizeof(bool), NULL);
+    int* empty_fields = furi_hal_psram_alloc_prefer(MAX_SNAKE_LEN * sizeof(int), NULL);
+    if(!all_fields || !empty_fields) {
+        furi_hal_psram_free(all_fields);
+        furi_hal_psram_free(empty_fields);
+        return snake_state->fruit;
+    }
 
     for(uint16_t j = 0; j < MAX_SNAKE_LEN; j++) {
         all_fields[j] = false;
@@ -335,8 +339,8 @@ static Point snake_game_get_new_fruit(SnakeState const* const snake_state) {
         .y = empty_fields[newFruit] / 31,
     };
 
-    free(all_fields);
-    free(empty_fields);
+    furi_hal_psram_free(all_fields);
+    furi_hal_psram_free(empty_fields);
 
     return p;
 }
@@ -486,7 +490,12 @@ int32_t snake_20_app(void* p) {
 
     FuriMessageQueue* event_queue = furi_message_queue_alloc(8, sizeof(SnakeEvent));
 
-    SnakeState* snake_state = malloc(sizeof(SnakeState));
+    SnakeState* snake_state =
+        furi_hal_psram_calloc_gate(1, sizeof(SnakeState), 1, NULL, NULL, NULL);
+    if(!snake_state) {
+        furi_message_queue_free(event_queue);
+        return 255;
+    }
     if(!load_game(snake_state)) {
         snake_game_init_game(snake_state);
     } else {
@@ -502,7 +511,7 @@ int32_t snake_20_app(void* p) {
     if(!snake_state->mutex) {
         FURI_LOG_E("SnakeGame", "cannot create mutex\r\n");
         furi_message_queue_free(event_queue);
-        free(snake_state);
+        furi_hal_psram_free(snake_state);
         return 255;
     }
 
@@ -733,7 +742,7 @@ int32_t snake_20_app(void* p) {
     view_port_free(view_port);
     furi_message_queue_free(event_queue);
     furi_mutex_free(snake_state->mutex);
-    free(snake_state);
+    furi_hal_psram_free(snake_state);
 
     return 0;
 }

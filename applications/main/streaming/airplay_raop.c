@@ -720,8 +720,8 @@ bool airplay_raop_start(uint32_t receiver_ip, uint16_t rtsp_port, uint32_t local
     s_last_error[0] = '\0';
     wlan_hal_heap_trace(TAG, "Cast", "airplay open");
 
-    const size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    const size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    const size_t free_internal = furi_hal_memory_sram_free();
+    const size_t largest_internal = furi_hal_memory_sram_largest();
     const size_t min_free =
         furi_hal_internal_budget(RAOP_MIN_FREE_INTERNAL, RAOP_PSRAM_MIN_FREE_INTERNAL);
     const size_t min_largest =
@@ -807,7 +807,7 @@ bool airplay_raop_start(uint32_t receiver_ip, uint16_t rtsp_port, uint32_t local
         &stack_psram,
         &stack_actual,
         &psram_status);
-    s_task_buf = heap_caps_malloc(sizeof(StaticTask_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    s_task_buf = furi_hal_memory_alloc_critical(sizeof(StaticTask_t));
     if(!s_task_stack || !stack_actual || !s_task_buf) {
         ESP_LOGE(TAG, "stack alloc failed");
         goto fail;

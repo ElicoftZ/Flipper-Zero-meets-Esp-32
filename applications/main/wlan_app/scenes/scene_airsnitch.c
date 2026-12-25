@@ -107,8 +107,8 @@ static void airsnitch_start(WlanApp* app) {
         return;
     }
 
-    const size_t freeh = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    const size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    const size_t freeh = furi_hal_memory_sram_free();
+    const size_t largest = furi_hal_memory_sram_largest();
     if(freeh <
            furi_hal_internal_budget(AIRSNITCH_MIN_FREE_INTERNAL, AIRSNITCH_PSRAM_MIN_FREE_INTERNAL) ||
        largest <

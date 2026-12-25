@@ -17,7 +17,6 @@
 #include <input/input.h>
 #include <dialogs/dialogs.h>
 
-#include <esp_heap_caps.h>
 #include <furi_hal_memory.h>
 
 #define TAG STREAMING_TAG
@@ -86,8 +85,8 @@ static void app_clip_text(
 }
 
 static bool app_have_playback_ram(StreamingApp* app) {
-    size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    size_t free_internal = furi_hal_memory_sram_free();
+    size_t largest_internal = furi_hal_memory_sram_largest();
     const size_t min_free = furi_hal_internal_budget(
         STREAMING_PLAY_MIN_FREE_INTERNAL, STREAMING_PLAY_PSRAM_MIN_FREE_INTERNAL);
     const size_t min_largest = furi_hal_internal_budget(
@@ -903,9 +902,9 @@ int32_t streaming_app(void* p) {
     FURI_LOG_I(TAG, "starting");
     wlan_hal_heap_trace(TAG, "Stream", "open");
 
-    size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    size_t free_psram = heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    size_t free_internal = furi_hal_memory_sram_free();
+    size_t largest_internal = furi_hal_memory_sram_largest();
+    size_t free_psram = furi_hal_psram_free_size();
     const size_t min_free = furi_hal_internal_budget(
         STREAMING_APP_MIN_FREE_INTERNAL, STREAMING_APP_PSRAM_MIN_FREE_INTERNAL);
     const size_t min_largest = furi_hal_internal_budget(

@@ -1,4 +1,5 @@
 #include "weather_station_app_i.h"
+#include <furi_hal_memory.h>
 
 #include <furi.h>
 #include <furi_hal.h>
@@ -23,7 +24,22 @@ static void weather_station_app_tick_event_callback(void* context) {
 }
 
 WeatherStationApp* weather_station_app_alloc() {
-    WeatherStationApp* app = malloc(sizeof(WeatherStationApp));
+    WeatherStationApp* app =
+        furi_hal_psram_calloc_gate(1, sizeof(WeatherStationApp), 1, NULL, NULL, NULL);
+    if(!app) return NULL;
+
+    app->txrx = furi_hal_psram_calloc_gate(1, sizeof(WeatherStationTxRx), 1, NULL, NULL, NULL);
+    if(!app->txrx) {
+        furi_hal_psram_free(app);
+        return NULL;
+    }
+    app->txrx->preset =
+        furi_hal_psram_calloc_gate(1, sizeof(SubGhzRadioPreset), 1, NULL, NULL, NULL);
+    if(!app->txrx->preset) {
+        furi_hal_psram_free(app->txrx);
+        furi_hal_psram_free(app);
+        return NULL;
+    }
 
     // GUI
     app->gui = furi_record_open(RECORD_GUI);
@@ -85,8 +101,6 @@ WeatherStationApp* weather_station_app_alloc() {
 
     //init Worker & Protocol & History
     app->lock = WSLockOff;
-    app->txrx = malloc(sizeof(WeatherStationTxRx));
-    app->txrx->preset = malloc(sizeof(SubGhzRadioPreset));
     app->txrx->preset->name = furi_string_alloc();
     ws_preset_init(app, "AM650", subghz_setting_get_default_frequency(app->setting), NULL, 0);
 
@@ -157,8 +171,8 @@ void weather_station_app_free(WeatherStationApp* app) {
     ws_history_free(app->txrx->history);
     subghz_worker_free(app->txrx->worker);
     furi_string_free(app->txrx->preset->name);
-    free(app->txrx->preset);
-    free(app->txrx);
+    furi_hal_psram_free(app->txrx->preset);
+    furi_hal_psram_free(app->txrx);
 
     // View dispatcher
     view_dispatcher_free(app->view_dispatcher);
@@ -173,12 +187,13 @@ void weather_station_app_free(WeatherStationApp* app) {
 
     furi_hal_power_suppress_charge_exit();
 
-    free(app);
+    furi_hal_psram_free(app);
 }
 
 int32_t weather_station_app(void* p) {
     UNUSED(p);
     WeatherStationApp* weather_station_app = weather_station_app_alloc();
+    if(!weather_station_app) return 0;
 
     view_dispatcher_run(weather_station_app->view_dispatcher);
 

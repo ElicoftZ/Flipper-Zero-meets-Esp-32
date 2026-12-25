@@ -1,4 +1,5 @@
 #include "gpio_items.h"
+#include <furi_hal_memory.h>
 
 #include <furi.h>
 #include <furi_hal_resources.h>
@@ -9,7 +10,8 @@ struct GPIOItems {
 };
 
 GPIOItems* gpio_items_alloc(void) {
-    GPIOItems* items = malloc(sizeof(GPIOItems));
+    GPIOItems* items = furi_hal_psram_calloc_gate(1, sizeof(GPIOItems), 1, NULL, NULL, NULL);
+    if(!items) return NULL;
 
     items->count = 0;
     for(size_t i = 0; i < gpio_pins_count; i++) {
@@ -18,7 +20,11 @@ GPIOItems* gpio_items_alloc(void) {
         }
     }
 
-    items->pins = malloc(sizeof(GpioPinRecord) * items->count);
+    items->pins = furi_hal_psram_alloc_prefer(sizeof(GpioPinRecord) * items->count, NULL);
+    if(!items->pins) {
+        furi_hal_psram_free(items);
+        return NULL;
+    }
     size_t index = 0;
     for(size_t i = 0; i < gpio_pins_count; i++) {
         if(!gpio_pins[i].debug) {
@@ -31,8 +37,9 @@ GPIOItems* gpio_items_alloc(void) {
 }
 
 void gpio_items_free(GPIOItems* items) {
-    free(items->pins);
-    free(items);
+    if(!items) return;
+    furi_hal_psram_free(items->pins);
+    furi_hal_psram_free(items);
 }
 
 uint8_t gpio_items_get_count(GPIOItems* items) {

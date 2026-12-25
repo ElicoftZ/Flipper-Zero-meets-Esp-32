@@ -3,7 +3,7 @@
 #include <new>
 #include <string.h>
 
-#include <esp_heap_caps.h>
+#include <furi_hal_memory.h>
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
@@ -100,12 +100,10 @@ StreamH264* stream_h264_alloc(void) {
      * buffer. On PSRAM boards keep that object in PSRAM so video playback fits
      * beside WiFi; the decoder's picture buffers already use PSRAMAllocator.
      * Fall back to internal RAM on no-PSRAM boards. */
-    void* mem = heap_caps_calloc(
-        1, sizeof(StreamH264), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if(!mem) {
-        mem = heap_caps_calloc(
-            1, sizeof(StreamH264), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    }
+    bool used_psram = false;
+    FuriHalPsramStatus status = FuriHalPsramNoPsram;
+    void* mem = furi_hal_psram_calloc_gate(
+        1, sizeof(StreamH264), 1, &used_psram, nullptr, &status);
     if(!mem) return nullptr;
     StreamH264* h = new(mem) StreamH264();
     h->decoder.setCallback(StreamH264::frame_cb, h);
@@ -115,7 +113,7 @@ StreamH264* stream_h264_alloc(void) {
 void stream_h264_free(StreamH264* h264) {
     if(!h264) return;
     h264->~StreamH264();
-    heap_caps_free(h264);
+    furi_hal_psram_free(h264);
 }
 
 bool stream_h264_prepare(StreamH264* h264, uint16_t width, uint16_t height) {

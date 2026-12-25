@@ -1,6 +1,7 @@
 /* Abandon hope, all ye who enter here. */
 
 #include <furi/core/log.h>
+#include <furi_hal_memory.h>
 #include <subghz/types.h>
 #include <lib/toolbox/path.h>
 #include <float_tools.h>
@@ -101,7 +102,13 @@ static void subghz_load_custom_presets(SubGhzSetting* setting) {
 */
 
 SubGhz* subghz_alloc(bool alloc_for_tx_only) {
-    SubGhz* subghz = malloc(sizeof(SubGhz));
+    SubGhz* subghz = furi_hal_psram_calloc_gate(1, sizeof(SubGhz), 1, NULL, NULL, NULL);
+    if(!subghz) return NULL;
+    subghz->gen_info = furi_hal_psram_calloc_gate(1, sizeof(GenInfo), 1, NULL, NULL, NULL);
+    if(!subghz->gen_info) {
+        furi_hal_psram_free(subghz);
+        return NULL;
+    }
 
     subghz->file_path = furi_string_alloc();
     subghz->file_path_tmp = furi_string_alloc();
@@ -293,8 +300,6 @@ SubGhz* subghz_alloc(bool alloc_for_tx_only) {
 
     subghz_rx_key_state_set(subghz, SubGhzRxKeyStateIDLE);
 
-    subghz->gen_info = malloc(sizeof(GenInfo));
-
     if(!alloc_for_tx_only) {
         subghz->ignore_filter = subghz->last_settings->ignore_filter;
         subghz->filter = subghz->last_settings->filter;
@@ -437,7 +442,7 @@ void subghz_free(SubGhz* subghz, bool alloc_for_tx_only) {
         subghz_history_free(subghz->history);
     }
 
-    free(subghz->gen_info);
+    furi_hal_psram_free(subghz->gen_info);
 
     //TxRx
     subghz_txrx_free(subghz->txrx);
@@ -454,7 +459,7 @@ void subghz_free(SubGhz* subghz, bool alloc_for_tx_only) {
     furi_string_free(subghz->file_path_tmp);
 
     // The rest
-    free(subghz);
+    furi_hal_psram_free(subghz);
 }
 
 int32_t subghz_app(void* p) {
@@ -543,6 +548,7 @@ int32_t subghz_app(void* p) {
         heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 
     SubGhz* subghz = subghz_alloc(alloc_for_tx);
+    if(!subghz) return 0;
 
     /* TEMP diag: how much the Sub-GHz app itself consumes. */
     fw_diag_log(

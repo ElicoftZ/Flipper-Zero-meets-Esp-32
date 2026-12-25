@@ -1,4 +1,5 @@
 #include "nfc_magic_app_i.h"
+#include <furi_hal_memory.h>
 #include "magic/protocols/gen4/gen4.h"
 
 bool nfc_magic_app_custom_event_callback(void* context, uint32_t event) {
@@ -36,7 +37,9 @@ void nfc_magic_app_show_loading_popup(void* context, bool show) {
 }
 
 NfcMagicApp* nfc_magic_app_alloc() {
-    NfcMagicApp* instance = malloc(sizeof(NfcMagicApp));
+    NfcMagicApp* instance =
+        furi_hal_psram_calloc_gate(1, sizeof(NfcMagicApp), 1, NULL, NULL, NULL);
+    if(!instance) return NULL;
 
     instance->view_dispatcher = view_dispatcher_alloc();
     instance->scene_manager = scene_manager_alloc(&nfc_magic_scene_handlers, instance);
@@ -204,7 +207,7 @@ void nfc_magic_app_free(NfcMagicApp* instance) {
     nfc_magic_scanner_free(instance->scanner);
     nfc_free(instance->nfc);
 
-    free(instance);
+    furi_hal_psram_free(instance);
 }
 
 static const NotificationSequence nfc_magic_sequence_blink_start_cyan = {
@@ -316,6 +319,7 @@ bool nfc_magic_load_from_file_select(NfcMagicApp* instance) {
 int32_t nfc_magic_app(void* p) {
     UNUSED(p);
     NfcMagicApp* instance = nfc_magic_app_alloc();
+    if(!instance) return 0;
 
     scene_manager_next_scene(instance->scene_manager, NfcMagicSceneStart);
 

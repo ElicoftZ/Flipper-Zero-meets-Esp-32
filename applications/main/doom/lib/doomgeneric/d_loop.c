@@ -60,11 +60,11 @@ typedef struct
 /* ESP32 port: ~20 KB. Allocated from PSRAM via D_AllocTicdata() at app start. */
 static ticcmd_set_t* ticdata = NULL;
 
-#include <esp_heap_caps.h>
+#include <furi_hal_memory.h>
 void D_AllocTicdata(void)
 {
     if (!ticdata)
-        ticdata = heap_caps_calloc(BACKUPTICS, sizeof(ticcmd_set_t), MALLOC_CAP_SPIRAM);
+        ticdata = furi_hal_psram_calloc_prefer(BACKUPTICS, sizeof(ticcmd_set_t), NULL);
 }
 
 // The index of the next tic to be made (with a call to BuildTiccmd).

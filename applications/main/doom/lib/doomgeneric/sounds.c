@@ -230,18 +230,18 @@ const sfxinfo_t S_sfx_init[] =
 };
 
 #include <string.h>
-#include <esp_heap_caps.h>
+#include <furi_hal_memory.h>
 musicinfo_t* S_music = NULL;
 sfxinfo_t*   S_sfx = NULL;
 
 void I_InitMutableSoundTables(void)
 {
     if (!S_music) {
-        S_music = heap_caps_malloc(sizeof(S_music_init), MALLOC_CAP_SPIRAM);
+        S_music = furi_hal_psram_alloc_prefer(sizeof(S_music_init), NULL);
         if (S_music) memcpy(S_music, S_music_init, sizeof(S_music_init));
     }
     if (!S_sfx) {
-        S_sfx = heap_caps_malloc(sizeof(S_sfx_init), MALLOC_CAP_SPIRAM);
+        S_sfx = furi_hal_psram_alloc_prefer(sizeof(S_sfx_init), NULL);
         if (S_sfx) memcpy(S_sfx, S_sfx_init, sizeof(S_sfx_init));
     }
 }

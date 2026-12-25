@@ -1438,32 +1438,40 @@ static void evil_portal_start_worker(void* arg) {
     s_cred_count = 0;
 
     if(s_router_ssid_options) {
-        free(s_router_ssid_options);
+        furi_hal_psram_free(s_router_ssid_options);
         s_router_ssid_options = NULL;
     }
     if(cfg->router_ssid_options && cfg->router_ssid_options[0]) {
         size_t n = strlen(cfg->router_ssid_options);
-        s_router_ssid_options = malloc(n + 1);
-        if(s_router_ssid_options) {
-            memcpy(s_router_ssid_options, cfg->router_ssid_options, n + 1);
+        bool options_psram = false;
+        s_router_ssid_options =
+            furi_hal_psram_alloc_gate(n + 1, n + 1, &options_psram, NULL, NULL);
+        if(!s_router_ssid_options) {
+            ESP_LOGE(TAG, "[worker] router options alloc failed (%u bytes)", (unsigned)(n + 1));
+            fail_stage = "ram options";
+            goto fail;
         }
+        memcpy(s_router_ssid_options, cfg->router_ssid_options, n + 1);
     }
 
     if(s_html_buf) {
-        free(s_html_buf);
+        furi_hal_psram_free(s_html_buf);
         s_html_buf = NULL;
         s_html_len = 0;
     }
     if(cfg->html && cfg->html_len > 0) {
-        s_html_buf = malloc(cfg->html_len + 1);
-        if(s_html_buf) {
-            memcpy(s_html_buf, cfg->html, cfg->html_len);
-            s_html_buf[cfg->html_len] = 0;
-            s_html_len = cfg->html_len;
-            ESP_LOGI(TAG, "[worker] HTML buffered: %u bytes", (unsigned)s_html_len);
-        } else {
-            ESP_LOGE(TAG, "[worker] HTML buffer alloc failed");
+        bool html_psram = false;
+        s_html_buf = furi_hal_psram_alloc_gate(
+            cfg->html_len + 1, cfg->html_len + 1, &html_psram, NULL, NULL);
+        if(!s_html_buf) {
+            ESP_LOGE(TAG, "[worker] HTML buffer alloc failed (%u bytes)", (unsigned)cfg->html_len);
+            fail_stage = "ram html";
+            goto fail;
         }
+        memcpy(s_html_buf, cfg->html, cfg->html_len);
+        s_html_buf[cfg->html_len] = 0;
+        s_html_len = cfg->html_len;
+        ESP_LOGI(TAG, "[worker] HTML buffered: %u bytes", (unsigned)s_html_len);
     }
 
     // Always begin in DNS hijack mode. A stale upstream from a previous bridge
@@ -1515,19 +1523,22 @@ static void evil_portal_start_worker(void* arg) {
     return;
 
 fail:
-    s_last_error = fail_stage;
+    s_last_error =
+        (strcmp(fail_stage, "ram options") == 0 || strcmp(fail_stage, "ram html") == 0) ?
+            "Not enough RAM" :
+            fail_stage;
     ESP_LOGW(TAG, "[worker] start FAILED at %s, cleaning up", fail_stage);
     if(wifi_started) esp_wifi_stop();
     if(wifi_inited) esp_wifi_deinit();
     evil_portal_release_ap();
     stop_http();
     if(s_html_buf) {
-        free(s_html_buf);
+        furi_hal_psram_free(s_html_buf);
         s_html_buf = NULL;
         s_html_len = 0;
     }
     if(s_router_ssid_options) {
-        free(s_router_ssid_options);
+        furi_hal_psram_free(s_router_ssid_options);
         s_router_ssid_options = NULL;
     }
     s_cred_cb = NULL;
@@ -1597,7 +1608,7 @@ bool wlan_hal_evil_portal_start(const WlanHalEvilPortalConfig* cfg) {
             (unsigned)largest_internal,
             (unsigned)EP_MIN_FREE_INTERNAL,
             (unsigned)EP_MIN_LARGEST_INTERNAL);
-        s_last_error = "low heap";
+        s_last_error = "Not enough RAM";
         wlan_hal_worker_release();
         if(s_bt_was_on) {
             Bt* bt2 = furi_record_open(RECORD_BT);
@@ -1674,7 +1685,7 @@ static void evil_portal_stop_worker(void* arg) {
     evil_portal_release_ap();
 
     if(s_html_buf) {
-        free(s_html_buf);
+        furi_hal_psram_free(s_html_buf);
         s_html_buf = NULL;
         s_html_len = 0;
     }
@@ -1687,7 +1698,7 @@ static void evil_portal_stop_worker(void* arg) {
     s_verify_creds_enabled = false;
     s_creds_already_valid = false;
     if(s_router_ssid_options) {
-        free(s_router_ssid_options);
+        furi_hal_psram_free(s_router_ssid_options);
         s_router_ssid_options = NULL;
     }
     s_running = false;

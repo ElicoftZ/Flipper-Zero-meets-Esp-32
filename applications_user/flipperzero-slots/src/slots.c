@@ -3,6 +3,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <furi_hal_memory.h>
+
 #include "include/notify.h"
 #include "include/pcg32.h"
 #include "include/slots.h"
@@ -20,10 +22,9 @@ static const uint8_t REEL_WEIGHTS[4][SYM_MAX] = {
 static const uint32_t BET_STEPS[8] = {1, 2, 5, 10, 15, 25, 50, 100};
 
 slot_machine_t* slot_machine_create() {
-    slot_machine_t* sm = malloc(sizeof(slot_machine_t));
+    slot_machine_t* sm =
+        furi_hal_psram_calloc_gate(1, sizeof(slot_machine_t), 1, NULL, NULL, NULL);
     if(!sm) return NULL;
-
-    memset(sm, 0, sizeof(slot_machine_t));
 
     sm->credits = 250;
     sm->bet_index = 5;
@@ -33,7 +34,7 @@ slot_machine_t* slot_machine_create() {
 }
 
 void slot_machine_destroy(slot_machine_t* sm) {
-    if(sm) free(sm);
+    if(sm) furi_hal_psram_free(sm);
 }
 
 void start_game(pcg32_t* rng, slot_machine_t* sm) {

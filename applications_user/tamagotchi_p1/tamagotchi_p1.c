@@ -1,4 +1,5 @@
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <gui/gui.h>
 #include <input/input.h>
 #include <storage/storage.h>
@@ -398,22 +399,25 @@ static void tamagotchi_p1_init(TamaApp* const ctx) {
     if(storage_common_stat(storage, TAMA_ROM_PATH, &fi) == FSE_OK) {
         File* rom_file = storage_file_alloc(storage);
         if(storage_file_open(rom_file, TAMA_ROM_PATH, FSAM_READ, FSOM_OPEN_EXISTING)) {
-            ctx->rom = malloc((size_t)fi.size);
-            uint8_t* buf_ptr = ctx->rom;
-            size_t read = 0;
-            while(read < fi.size) {
-                size_t to_read = fi.size - read;
-                if(to_read > UINT16_MAX) to_read = UINT16_MAX;
-                uint16_t now_read = storage_file_read(rom_file, buf_ptr, (uint16_t)to_read);
-                read += now_read;
-                buf_ptr += now_read;
-            }
+            ctx->rom = furi_hal_psram_alloc_gate((size_t)fi.size, (size_t)fi.size, NULL, NULL, NULL);
+            if(ctx->rom) {
+                uint8_t* buf_ptr = ctx->rom;
+                size_t read = 0;
+                while(read < fi.size) {
+                    size_t to_read = fi.size - read;
+                    if(to_read > UINT16_MAX) to_read = UINT16_MAX;
+                    uint16_t now_read = storage_file_read(rom_file, buf_ptr, (uint16_t)to_read);
+                    if(now_read == 0) break;
+                    read += now_read;
+                    buf_ptr += now_read;
+                }
 
-            // Reorder endianess of ROM
-            for(size_t i = 0; i < fi.size; i += 2) {
-                uint8_t b = ctx->rom[i];
-                ctx->rom[i] = ctx->rom[i + 1];
-                ctx->rom[i + 1] = b & 0xF;
+                // Reorder endianess of ROM
+                for(size_t i = 0; i + 1 < fi.size; i += 2) {
+                    uint8_t b = ctx->rom[i];
+                    ctx->rom[i] = ctx->rom[i + 1];
+                    ctx->rom[i + 1] = b & 0xF;
+                }
             }
         }
 
@@ -433,28 +437,28 @@ static void tamagotchi_p1_init(TamaApp* const ctx) {
         ctx->fast_forward_done = true;
 
         // Start stepping thread
-        ctx->thread = furi_thread_alloc();
-        furi_thread_set_name(ctx->thread, "TamaLIB");
-        furi_thread_set_stack_size(ctx->thread, 1024);
-        furi_thread_set_callback(ctx->thread, tamagotchi_p1_worker);
-        furi_thread_set_context(ctx->thread, g_state_mutex);
-        g_worker_running = true;
-    furi_thread_start(ctx->thread);
+        ctx->thread = furi_thread_alloc_ex(
+            "TamaLIB", 4096, tamagotchi_p1_worker, g_state_mutex);
+        if(ctx->thread) {
+            g_worker_running = true;
+            furi_thread_start(ctx->thread);
+        }
     }
 }
 
 static void tamagotchi_p1_deinit(TamaApp* const ctx) {
     if(ctx->rom != NULL) {
         tamalib_release();
-        furi_thread_free(ctx->thread);
-        free(ctx->rom);
+        if(ctx->thread) furi_thread_free(ctx->thread);
+        furi_hal_psram_free(ctx->rom);
     }
 }
 
 int32_t tamagotchi_p1_app(void* p) {
     UNUSED(p);
 
-    TamaApp* ctx = malloc(sizeof(TamaApp));
+    TamaApp* ctx = furi_hal_psram_calloc_gate(1, sizeof(TamaApp), 1, NULL, NULL, NULL);
+    if(!ctx) return 0;
     g_state_mutex = furi_mutex_alloc(FuriMutexTypeRecursive);
     tamagotchi_p1_init(ctx);
 
@@ -560,7 +564,7 @@ int32_t tamagotchi_p1_app(void* p) {
 
     if(ctx->rom != NULL) {
         g_worker_running = false;
-        furi_thread_join(ctx->thread);
+        if(ctx->thread) furi_thread_join(ctx->thread);
 
         // The emulator is stopped, so its state can now be saved safely.
         tama_p1_save_state();
@@ -574,7 +578,7 @@ int32_t tamagotchi_p1_app(void* p) {
     furi_message_queue_free(event_queue);
     furi_mutex_free(g_state_mutex);
     tamagotchi_p1_deinit(ctx);
-    free(ctx);
+    furi_hal_psram_free(ctx);
 
     return 0;
 }

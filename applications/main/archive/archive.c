@@ -1,4 +1,5 @@
 #include "archive_i.h"
+#include <furi_hal_memory.h>
 
 static bool archive_custom_event_callback(void* context, uint32_t event) {
     furi_assert(context);
@@ -19,7 +20,9 @@ static void archive_tick_event_callback(void* context) {
 }
 
 ArchiveApp* archive_alloc(void) {
-    ArchiveApp* archive = malloc(sizeof(ArchiveApp));
+    ArchiveApp* archive =
+        furi_hal_psram_calloc_gate(1, sizeof(ArchiveApp), 1, NULL, NULL, NULL);
+    if(!archive) return NULL;
 
     archive->gui = furi_record_open(RECORD_GUI);
     archive->loader = furi_record_open(RECORD_LOADER);
@@ -92,7 +95,7 @@ void archive_free(ArchiveApp* archive) {
     furi_record_close(RECORD_GUI);
     archive->gui = NULL;
 
-    free(archive);
+    furi_hal_psram_free(archive);
 }
 
 void archive_show_loading_popup(ArchiveApp* context, bool show) {
@@ -114,6 +117,7 @@ int32_t archive_app(void* p) {
     UNUSED(p);
 
     ArchiveApp* archive = archive_alloc();
+    if(!archive) return 0;
     view_dispatcher_attach_to_gui(
         archive->view_dispatcher, archive->gui, ViewDispatcherTypeFullscreen);
     scene_manager_next_scene(archive->scene_manager, ArchiveAppSceneBrowser);

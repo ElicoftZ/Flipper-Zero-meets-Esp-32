@@ -131,7 +131,7 @@ static FlipperApplicationPreloadStatus
             FURI_LOG_E(TAG, "Section table load failed");
             return FlipperApplicationPreloadStatusInvalidFile;
         } else if(load_result == ElfLoadSectionTableResultNoMemory) {
-            FURI_LOG_E(TAG, "Not enough memory for section table");
+            FURI_LOG_E(TAG, "Not enough RAM for section table");
             return FlipperApplicationPreloadStatusNotEnoughMemory;
         } else if(load_result == ElfLoadSectionTableResultUnsupportedCode) {
             return FlipperApplicationPreloadStatusUnsupportedCode;
@@ -309,7 +309,7 @@ const char* flipper_application_preload_status_to_string(FlipperApplicationPrelo
     case FlipperApplicationPreloadStatusInvalidFile:
         return "Invalid file";
     case FlipperApplicationPreloadStatusNotEnoughMemory:
-        return "Not enough memory";
+        return "Not enough RAM";
     case FlipperApplicationPreloadStatusInvalidManifest:
         return "Invalid file manifest";
     case FlipperApplicationPreloadStatusApiTooOld:

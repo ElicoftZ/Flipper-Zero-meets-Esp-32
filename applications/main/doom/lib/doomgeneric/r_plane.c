@@ -56,13 +56,13 @@ visplane_t*		ceilingplane;
 #define MAXOPENINGS	SCREENWIDTH*64
 short*			openings = NULL;
 
-#include <esp_heap_caps.h>
+#include <furi_hal_memory.h>
 void R_AllocPlaneBuffers(void)
 {
     if (!visplanes)
-        visplanes = heap_caps_calloc(MAXVISPLANES, sizeof(visplane_t), MALLOC_CAP_SPIRAM);
+        visplanes = furi_hal_psram_calloc_prefer(MAXVISPLANES, sizeof(visplane_t), NULL);
     if (!openings)
-        openings = heap_caps_calloc(MAXOPENINGS, sizeof(short), MALLOC_CAP_SPIRAM);
+        openings = furi_hal_psram_calloc_prefer(MAXOPENINGS, sizeof(short), NULL);
 }
 short*			lastopening;
 

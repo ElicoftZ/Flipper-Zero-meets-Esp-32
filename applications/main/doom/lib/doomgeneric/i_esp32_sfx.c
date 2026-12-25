@@ -24,7 +24,7 @@
 #include "doom_i2s.h"
 
 #include <furi.h>
-#include <esp_heap_caps.h>
+#include <furi_hal_memory.h>
 
 #ifndef arrlen
 #define arrlen(x) (sizeof(x) / sizeof((x)[0]))
@@ -74,10 +74,10 @@ static sfx_sample_t* sfx_load_lump(sfxinfo_t* sfx) {
     if(nsamples + 8 > (uint32_t)lump_len) nsamples = lump_len - 8;
     if(nsamples > 32) nsamples -= 16; /* strip trailing padding */
 
-    sfx_sample_t* s = heap_caps_malloc(sizeof(*s), MALLOC_CAP_SPIRAM);
+    sfx_sample_t* s = furi_hal_psram_alloc_prefer(sizeof(*s), NULL);
     if(!s) return NULL;
-    s->data = heap_caps_malloc(nsamples * sizeof(int16_t), MALLOC_CAP_SPIRAM);
-    if(!s->data) { heap_caps_free(s); return NULL; }
+    s->data = furi_hal_psram_alloc_prefer(nsamples * sizeof(int16_t), NULL);
+    if(!s->data) { furi_hal_psram_free(s); return NULL; }
 
     const byte* src = data + 8;
     for(uint32_t i = 0; i < nsamples; i++) {

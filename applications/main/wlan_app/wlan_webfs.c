@@ -1133,11 +1133,7 @@ static void webfs_http_task_fn(void* arg) {
 
 static void webfs_free_io_buf(void) {
     if(s_io_buf) {
-        if(s_io_psram) {
-            heap_caps_free(s_io_buf);
-        } else {
-            free(s_io_buf);
-        }
+        furi_hal_psram_free(s_io_buf);
         s_io_buf = NULL;
         s_io_buf_size = 0;
         s_io_psram = false;
@@ -1146,12 +1142,12 @@ static void webfs_free_io_buf(void) {
 
 static void webfs_http_free_buffers(void) {
     if(s_http_stack) {
-        heap_caps_free(s_http_stack);
+        furi_hal_psram_free(s_http_stack);
         s_http_stack = NULL;
         s_http_stack_words = 0;
     }
     if(s_http_tcb) {
-        heap_caps_free(s_http_tcb);
+        furi_hal_psram_free(s_http_tcb);
         s_http_tcb = NULL;
     }
     webfs_free_io_buf();
@@ -1205,8 +1201,7 @@ static bool webfs_http_start_internal(void) {
         }
     }
     if(!s_http_tcb) {
-        s_http_tcb = heap_caps_malloc(
-            sizeof(StaticTask_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        s_http_tcb = furi_hal_memory_alloc_critical(sizeof(StaticTask_t));
     }
     if(!s_http_stack || !s_http_stack_words || !s_http_tcb) {
         webfs_http_free_buffers();
@@ -1632,10 +1627,8 @@ bool wlan_webfs_start_sta(void) {
 
     status_clear();
     wlan_hal_heap_trace(TAG, "WebFS", "sta open");
-    size_t free_internal =
-        heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    size_t largest_internal =
-        heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    size_t free_internal = furi_hal_memory_sram_free();
+    size_t largest_internal = furi_hal_memory_sram_largest();
     const size_t sta_min_free = furi_hal_internal_budget(
         WEBFS_STA_MIN_FREE_INTERNAL, WEBFS_STA_PSRAM_MIN_FREE_INTERNAL);
     const size_t sta_min_largest = furi_hal_internal_budget(

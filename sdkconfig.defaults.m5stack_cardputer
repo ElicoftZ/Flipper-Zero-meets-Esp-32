@@ -42,6 +42,13 @@ CONFIG_ESP_MAIN_TASK_STACK_SIZE=3072
 CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=2048
 CONFIG_ESP_TIMER_TASK_STACK_SIZE=2048
 
+# Memory protection splits D/IRAM into instruction-only and data-only regions;
+# with it enabled the heap has no MALLOC_CAP_EXEC and FAP code cannot run from
+# internal SRAM on this no-PSRAM board. Keep D/IRAM dual-mapped for the FAP
+# loader's internal-SRAM execution path.
+# CONFIG_ESP_SYSTEM_MEMPROT_FEATURE is not set
+# CONFIG_ESP_SYSTEM_MEMPROT_FEATURE_LOCK is not set
+
 # =============================================================================
 # Heap Configuration
 # =============================================================================

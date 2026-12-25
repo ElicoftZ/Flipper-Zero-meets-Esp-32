@@ -7,7 +7,6 @@
 #include "wlan_netscan.h"
 #include "wifi.h"
 
-#include <esp_heap_caps.h>
 #include <esp_system.h>
 #include <furi_hal_memory.h>
 #include <dialogs/dialogs.h>
@@ -43,14 +42,68 @@ static void wlan_app_tick_event_callback(void* context) {
     scene_manager_handle_tick_event(app->scene_manager);
 }
 
+static void wlan_app_show_unavailable(void) {
+    DialogsApp* dialogs = furi_record_open(RECORD_DIALOGS);
+    DialogMessage* msg = dialog_message_alloc();
+    if(msg) {
+        dialog_message_set_header(msg, "WiFi Unavailable", 64, 8, AlignCenter, AlignTop);
+        dialog_message_set_text(
+            msg,
+            "Not enough free RAM.\nReboot, or close other\nradio apps first.",
+            64,
+            34,
+            AlignCenter,
+            AlignCenter);
+        dialog_message_set_buttons(msg, NULL, NULL, "OK");
+        dialog_message_show(dialogs, msg);
+        dialog_message_free(msg);
+    }
+    furi_record_close(RECORD_DIALOGS);
+}
+
 static WlanApp* wlan_app_alloc(void) {
-    FuriHalPsramStatus psram_status = FuriHalPsramNoPsram;
     bool used_psram = false;
-    size_t actual_bytes = 0;
-    WlanApp* app = furi_hal_psram_calloc_gate(
-        1, sizeof(WlanApp), 1, &used_psram, &actual_bytes, &psram_status);
-    if(!app) app = calloc(1, sizeof(WlanApp));
+    WlanApp* app =
+        furi_hal_psram_calloc_gate(1, sizeof(WlanApp), 1, &used_psram, NULL, NULL);
     if(!app) return NULL;
+
+    /* Allocate the two scan tables up front through the shared gate so a
+     * tight heap returns NULL to the launch dialog instead of crashing on a
+     * later NULL dereference. calloc_gate also guarantees zeroed entries. */
+    bool ap_psram = false;
+    size_t ap_actual = 0;
+    app->ap_records = furi_hal_psram_calloc_gate(
+        WLAN_APP_MAX_APS,
+        sizeof(WlanApRecord),
+        WLAN_APP_MAX_APS,
+        &ap_psram,
+        &ap_actual,
+        NULL);
+    if(!app->ap_records) {
+        furi_hal_psram_free(app);
+        return NULL;
+    }
+    bool dev_psram = false;
+    size_t dev_actual = 0;
+    app->devices = furi_hal_psram_calloc_gate(
+        WLAN_APP_MAX_DEVICES,
+        sizeof(WlanDeviceRecord),
+        WLAN_APP_MAX_DEVICES,
+        &dev_psram,
+        &dev_actual,
+        NULL);
+    if(!app->devices) {
+        furi_hal_psram_free(app->ap_records);
+        furi_hal_psram_free(app);
+        return NULL;
+    }
+    app->ap_count = 0;
+    app->ap_selected_index = 0;
+    app->device_count = 0;
+    app->device_selected_index = 0;
+    app->lan_menu_device_idx = -1;
+    app->lan_popup_active = false;
+    app->lan_scan_complete = false;
 
     /* The jammer is inspected on every free path (stop/deinit); zero it before
      * anything can fail so it never acts on uninitialised source flags. */
@@ -171,33 +224,6 @@ static WlanApp* wlan_app_alloc(void) {
     app->webfs_ssid[0] = '\0';
     app->webfs_pw[0] = '\0';
     app->webfs_flow = false;
-
-    bool ap_psram = false;
-    size_t ap_actual = 0;
-    app->ap_records = furi_hal_psram_alloc_gate(
-        sizeof(WlanApRecord) * WLAN_APP_MAX_APS,
-        sizeof(WlanApRecord) * WLAN_APP_MAX_APS,
-        &ap_psram,
-        &ap_actual,
-        &psram_status);
-    if(!app->ap_records) app->ap_records = calloc(WLAN_APP_MAX_APS, sizeof(WlanApRecord));
-    app->ap_count = 0;
-    app->ap_selected_index = 0;
-
-    bool dev_psram = false;
-    size_t dev_actual = 0;
-    app->devices = furi_hal_psram_alloc_gate(
-        sizeof(WlanDeviceRecord) * WLAN_APP_MAX_DEVICES,
-        sizeof(WlanDeviceRecord) * WLAN_APP_MAX_DEVICES,
-        &dev_psram,
-        &dev_actual,
-        &psram_status);
-    if(!app->devices) app->devices = calloc(WLAN_APP_MAX_DEVICES, sizeof(WlanDeviceRecord));
-    app->device_count = 0;
-    app->device_selected_index = 0;
-    app->lan_menu_device_idx = -1;
-    app->lan_popup_active = false;
-    app->lan_scan_complete = false;
 
     memset(app->deauth_clients, 0, sizeof(app->deauth_clients));
     app->deauth_client_count = 0;
@@ -531,27 +557,14 @@ int32_t wlan_app(void* args) {
     /* Bail cleanly if the heap is too depleted to allocate the app safely
      * (e.g. right after a radio app like BLE Spam leaked memory) — otherwise a
      * view allocation returns NULL and we crash on first use. */
-    size_t freeh = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    size_t freeh = furi_hal_memory_sram_free();
+    size_t largest = furi_hal_memory_sram_largest();
     const size_t min_free = furi_hal_internal_budget(
         WLAN_APP_MIN_FREE_INTERNAL, WLAN_APP_PSRAM_MIN_FREE_INTERNAL);
     const size_t min_largest = furi_hal_internal_budget(
         WLAN_APP_MIN_LARGEST_INTERNAL, WLAN_APP_PSRAM_MIN_LARGEST_INTERNAL);
     if(freeh < min_free || largest < min_largest) {
-        DialogsApp* dialogs = furi_record_open(RECORD_DIALOGS);
-        DialogMessage* msg = dialog_message_alloc();
-        dialog_message_set_header(msg, "WiFi Unavailable", 64, 8, AlignCenter, AlignTop);
-        dialog_message_set_text(
-            msg,
-            "Not enough free RAM.\nReboot, or close other\nradio apps first.",
-            64,
-            34,
-            AlignCenter,
-            AlignCenter);
-        dialog_message_set_buttons(msg, NULL, NULL, "OK");
-        dialog_message_show(dialogs, msg);
-        dialog_message_free(msg);
-        furi_record_close(RECORD_DIALOGS);
+        wlan_app_show_unavailable();
         /* Nothing one-way has happened yet — hand the radio back to BT and
          * return instead of rebooting the device. */
         wlan_hal_stop();
@@ -559,6 +572,11 @@ int32_t wlan_app(void* args) {
     }
 
     WlanApp* app = wlan_app_alloc();
+    if(!app) {
+        wlan_app_show_unavailable();
+        wlan_hal_stop();
+        return 0;
+    }
     const char* arg = args;
     if(arg && strcmp(arg, "webfs") == 0) {
         /* Launched from the desktop menu: open the Web-Filesystem flow directly

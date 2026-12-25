@@ -4670,18 +4670,18 @@ const mobjinfo_t mobjinfo_init[NUMMOBJTYPES] = {
  * they do not consume DRAM unless Doom is actually running. The allocators
  * are called from DG_Init(). */
 #include <string.h>
-#include <esp_heap_caps.h>
+#include <furi_hal_memory.h>
 state_t*    states = NULL;
 mobjinfo_t* mobjinfo = NULL;
 
 void I_InitMutableInfoTables(void)
 {
     if (!states) {
-        states = heap_caps_malloc(sizeof(states_init), MALLOC_CAP_SPIRAM);
+        states = furi_hal_psram_alloc_prefer(sizeof(states_init), NULL);
         if (states) memcpy(states, states_init, sizeof(states_init));
     }
     if (!mobjinfo) {
-        mobjinfo = heap_caps_malloc(sizeof(mobjinfo_init), MALLOC_CAP_SPIRAM);
+        mobjinfo = furi_hal_psram_alloc_prefer(sizeof(mobjinfo_init), NULL);
         if (mobjinfo) memcpy(mobjinfo, mobjinfo_init, sizeof(mobjinfo_init));
     }
 }

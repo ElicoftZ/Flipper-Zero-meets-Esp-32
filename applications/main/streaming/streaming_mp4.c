@@ -4,7 +4,7 @@
 #include <string.h>
 #include <stdio.h>
 
-#include <esp_heap_caps.h>
+#include <furi_hal_memory.h>
 #include <storage/storage.h>
 
 #define TAG STREAMING_TAG
@@ -574,14 +574,10 @@ static void mp4_finalize_duration(File* file, Mp4Track* track) {
 StreamingMp4* streaming_mp4_open(const char* path, char* reason, size_t reason_size) {
     if(!path) return NULL;
 
-    const uint32_t pref_caps =
-        heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > 0 ?
-            (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) :
-            (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    StreamingMp4* mp4 = heap_caps_calloc(1, sizeof(StreamingMp4), pref_caps);
-    if(!mp4 && pref_caps != (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)) {
-        mp4 = heap_caps_calloc(1, sizeof(StreamingMp4), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    }
+    bool used_psram = false;
+    FuriHalPsramStatus psram_status = FuriHalPsramNoPsram;
+    StreamingMp4* mp4 = furi_hal_psram_calloc_gate(
+        1, sizeof(StreamingMp4), 1, &used_psram, NULL, &psram_status);
     if(!mp4) {
         mp4_set_reason(reason, reason_size, "Not enough RAM");
         return NULL;
@@ -593,7 +589,7 @@ StreamingMp4* streaming_mp4_open(const char* path, char* reason, size_t reason_s
     if(!storage_file_open(file, path, FSAM_READ, FSOM_OPEN_EXISTING)) {
         storage_file_free(file);
         furi_record_close(RECORD_STORAGE);
-        heap_caps_free(mp4);
+        furi_hal_psram_free(mp4);
         mp4_set_reason(reason, reason_size, "Cannot open file");
         return NULL;
     }
@@ -620,7 +616,7 @@ StreamingMp4* streaming_mp4_open(const char* path, char* reason, size_t reason_s
     furi_record_close(RECORD_STORAGE);
 
     if(!found_moov || (!mp4->audio.present && !mp4->video.present)) {
-        heap_caps_free(mp4);
+        furi_hal_psram_free(mp4);
         mp4_set_reason(reason, reason_size, "Not an MP4 video");
         return NULL;
     }
@@ -636,7 +632,7 @@ StreamingMp4* streaming_mp4_open(const char* path, char* reason, size_t reason_s
 }
 
 void streaming_mp4_close(StreamingMp4* mp4) {
-    if(mp4) heap_caps_free(mp4);
+    if(mp4) furi_hal_psram_free(mp4);
 }
 
 const char* streaming_mp4_path(const StreamingMp4* mp4) {

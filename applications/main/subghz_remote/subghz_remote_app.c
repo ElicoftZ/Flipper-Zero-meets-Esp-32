@@ -1,4 +1,5 @@
 #include "subghz_remote_app_i.h"
+#include <furi_hal_memory.h>
 #include <lib/toolbox/version.h>
 
 static bool subghz_remote_app_custom_event_callback(void* context, uint32_t event) {
@@ -35,7 +36,16 @@ static void subghz_remote_make_app_folder(SubGhzRemoteApp* app) {
 }
 
 SubGhzRemoteApp* subghz_remote_app_alloc() {
-    SubGhzRemoteApp* app = malloc(sizeof(SubGhzRemoteApp));
+    SubGhzRemoteApp* app =
+        furi_hal_psram_calloc_gate(1, sizeof(SubGhzRemoteApp), 1, NULL, NULL, NULL);
+    if(!app) return NULL;
+
+    app->map_preset =
+        furi_hal_psram_calloc_gate(1, sizeof(SubRemMapPreset), 1, NULL, NULL, NULL);
+    if(!app->map_preset) {
+        furi_hal_psram_free(app);
+        return NULL;
+    }
 
     furi_hal_power_suppress_charge_enter();
 
@@ -106,7 +116,6 @@ SubGhzRemoteApp* subghz_remote_app_alloc() {
         SubRemViewIDEditMenu,
         subrem_view_edit_menu_get_view(app->subrem_edit_menu));
 
-    app->map_preset = malloc(sizeof(SubRemMapPreset));
     for(uint8_t i = 0; i < SubRemSubKeyNameMaxCount; i++) {
         app->map_preset->subs_preset[i] = subrem_sub_file_preset_alloc();
     }
@@ -164,7 +173,7 @@ void subghz_remote_app_free(SubGhzRemoteApp* app) {
     for(uint8_t i = 0; i < SubRemSubKeyNameMaxCount; i++) {
         subrem_sub_file_preset_free(app->map_preset->subs_preset[i]);
     }
-    free(app->map_preset);
+    furi_hal_psram_free(app->map_preset);
 
     // Notifications
     furi_record_close(RECORD_NOTIFICATION);
@@ -176,11 +185,12 @@ void subghz_remote_app_free(SubGhzRemoteApp* app) {
     // Path strings
     furi_string_free(app->file_path);
 
-    free(app);
+    furi_hal_psram_free(app);
 }
 
 int32_t subghz_remote_app(void* arg) {
     SubGhzRemoteApp* subghz_remote_app = subghz_remote_app_alloc();
+    if(!subghz_remote_app) return 0;
 
     subghz_remote_make_app_folder(subghz_remote_app);
 

@@ -1,4 +1,5 @@
 #include "wlan_netcut.h"
+#include <furi_hal_memory.h>
 #include "wlan_hal.h"
 #include "wlan_cred_sniff.h"
 #include "wlan_html_inject.h"
@@ -625,9 +626,16 @@ static int32_t netcut_worker_fn(void* ctx) {
 // Public API
 // ---------------------------------------------------------------------------
 WlanNetcut* wlan_netcut_alloc(void) {
-    WlanNetcut* nc = malloc(sizeof(WlanNetcut));
-    memset(nc, 0, sizeof(*nc));
+    /* The L2 hook uses Xtensa atomics on hook_seq: keep this struct in
+     * internal SRAM (PSRAM atomics are not safe on the S3). */
+    WlanNetcut* nc = furi_hal_memory_alloc_internal(sizeof(WlanNetcut));
+    if(!nc) return NULL;
+    memset(nc, 0, sizeof(WlanNetcut));
     nc->mutex = furi_mutex_alloc(FuriMutexTypeNormal);
+    if(!nc->mutex) {
+        furi_hal_psram_free(nc);
+        return NULL;
+    }
     return nc;
 }
 
@@ -636,7 +644,7 @@ void wlan_netcut_free(WlanNetcut* nc) {
     wlan_netcut_stop(nc);
     s_hook_cred = NULL;
     if(nc->mutex) furi_mutex_free(nc->mutex);
-    free(nc);
+    furi_hal_psram_free(nc);
 }
 
 void wlan_netcut_set_cred_sniff(WlanNetcut* nc, WlanCredSniff* cs) {

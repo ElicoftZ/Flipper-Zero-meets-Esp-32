@@ -21,6 +21,7 @@
 #include <driver/i2s_std.h>
 #include <driver/gpio.h>
 #include <esp_heap_caps.h>
+#include <furi_hal_memory.h>
 
 #define TAG "DoomI2S"
 
@@ -91,7 +92,7 @@ bool doom_i2s_init(void) {
     }
     memset(tx_buf, 0, tx_buf_bytes);
 
-    music_scratch = heap_caps_malloc(CHUNK_FRAMES * sizeof(int32_t), MALLOC_CAP_SPIRAM);
+    music_scratch = furi_hal_psram_alloc_prefer(CHUNK_FRAMES * sizeof(int32_t), NULL);
     if(music_scratch) {
         memset(music_scratch, 0, CHUNK_FRAMES * sizeof(int32_t));
     }
@@ -143,7 +144,7 @@ err_std:
 err_chan:
     heap_caps_free(tx_buf);
     tx_buf = NULL;
-    if(music_scratch) { heap_caps_free(music_scratch); music_scratch = NULL; }
+    if(music_scratch) { furi_hal_psram_free(music_scratch); music_scratch = NULL; }
     return false;
 }
 
@@ -160,5 +161,5 @@ void doom_i2s_deinit(void) {
         i2s_tx = NULL;
     }
     if(tx_buf) { heap_caps_free(tx_buf); tx_buf = NULL; }
-    if(music_scratch) { heap_caps_free(music_scratch); music_scratch = NULL; }
+    if(music_scratch) { furi_hal_psram_free(music_scratch); music_scratch = NULL; }
 }

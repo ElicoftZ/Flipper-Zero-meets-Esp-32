@@ -93,11 +93,11 @@ angle_t			clipangle;
 // ESP32 port: 16 KB, allocated from PSRAM via R_AllocViewAngleTox().
 int*			viewangletox = NULL;
 
-#include <esp_heap_caps.h>
+#include <furi_hal_memory.h>
 void R_AllocViewAngleTox(void)
 {
     if (!viewangletox)
-        viewangletox = heap_caps_calloc(FINEANGLES/2, sizeof(int), MALLOC_CAP_SPIRAM);
+        viewangletox = furi_hal_psram_calloc_prefer(FINEANGLES/2, sizeof(int), NULL);
 }
 
 // The xtoviewangleangle[] table maps a screen pixel
@@ -110,15 +110,15 @@ scalelight_row_t*	scalelight = NULL;
 lighttable_t**		scalelightfixed = NULL;
 zlight_row_t*		zlight = NULL;
 
-#include <esp_heap_caps.h>
+#include <furi_hal_memory.h>
 void R_AllocLightTables(void)
 {
     if (!scalelight)
-        scalelight = heap_caps_calloc(LIGHTLEVELS, sizeof(scalelight_row_t), MALLOC_CAP_SPIRAM);
+        scalelight = furi_hal_psram_calloc_prefer(LIGHTLEVELS, sizeof(scalelight_row_t), NULL);
     if (!scalelightfixed)
-        scalelightfixed = heap_caps_calloc(MAXLIGHTSCALE, sizeof(lighttable_t*), MALLOC_CAP_SPIRAM);
+        scalelightfixed = furi_hal_psram_calloc_prefer(MAXLIGHTSCALE, sizeof(lighttable_t*), NULL);
     if (!zlight)
-        zlight = heap_caps_calloc(LIGHTLEVELS, sizeof(zlight_row_t), MALLOC_CAP_SPIRAM);
+        zlight = furi_hal_psram_calloc_prefer(LIGHTLEVELS, sizeof(zlight_row_t), NULL);
 }
 
 // bumped light from gun blasts

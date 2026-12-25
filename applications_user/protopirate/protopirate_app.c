@@ -1,5 +1,6 @@
 // protopirate_app.c
 #include "protopirate_app_i.h"
+#include <furi_hal_memory.h>
 
 #include <furi.h>
 #include <furi_hal.h>
@@ -32,9 +33,23 @@ static void protopirate_app_tick_event_callback(void* context) {
 
 ProtoPirateApp* protopirate_app_alloc() {
     LOG_HEAP("Pre alloc");
-    ProtoPirateApp* app = malloc(sizeof(ProtoPirateApp));
+    ProtoPirateApp* app =
+        furi_hal_psram_calloc_gate(1, sizeof(ProtoPirateApp), 1, NULL, NULL, NULL);
     if(!app) {
         FURI_LOG_E(TAG, "Failed to allocate ProtoPirateApp app !");
+        return NULL;
+    }
+
+    app->txrx = furi_hal_psram_calloc_gate(1, sizeof(ProtoPirateTxRx), 1, NULL, NULL, NULL);
+    if(!app->txrx) {
+        furi_hal_psram_free(app);
+        return NULL;
+    }
+    app->txrx->preset =
+        furi_hal_psram_calloc_gate(1, sizeof(SubGhzRadioPreset), 1, NULL, NULL, NULL);
+    if(!app->txrx->preset) {
+        furi_hal_psram_free(app->txrx);
+        furi_hal_psram_free(app);
         return NULL;
     }
 
@@ -163,10 +178,6 @@ ProtoPirateApp* protopirate_app_alloc() {
 
     // Initialize TxRx structure with minimal setup
     app->lock = ProtoPirateLockOff;
-    app->txrx = malloc(sizeof(ProtoPirateTxRx));
-    memset(app->txrx, 0, sizeof(ProtoPirateTxRx));
-
-    app->txrx->preset = malloc(sizeof(SubGhzRadioPreset));
     app->txrx->preset->name = furi_string_alloc();
     app->txrx->txrx_state = ProtoPirateTxRxStateIDLE;
     app->txrx->rx_key_state = ProtoPirateRxKeyStateIDLE;
@@ -492,8 +503,8 @@ void protopirate_app_free(ProtoPirateApp* app) {
     // Free preset
     FURI_LOG_D(TAG, "Freeing preset");
     furi_string_free(app->txrx->preset->name);
-    free(app->txrx->preset);
-    free(app->txrx);
+    furi_hal_psram_free(app->txrx->preset);
+    furi_hal_psram_free(app->txrx);
 
     // View dispatcher
     FURI_LOG_D(TAG, "Freeing view_dispatcher and scene_manager");
@@ -515,7 +526,7 @@ void protopirate_app_free(ProtoPirateApp* app) {
     furi_record_close(RECORD_GUI);
 
     FURI_LOG_I(TAG, "App free complete");
-    free(app);
+    furi_hal_psram_free(app);
 }
 
 int32_t protopirate_app(char* p) {

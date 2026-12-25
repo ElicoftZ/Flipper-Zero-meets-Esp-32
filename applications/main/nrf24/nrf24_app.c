@@ -1,4 +1,5 @@
 #include "nrf24_app.h"
+#include <furi_hal_memory.h>
 #include "nrf24_hw.h"
 #include "helpers/nrf24_jam_config.h"
 #include "helpers/nrf24_channel_source.h"
@@ -24,7 +25,8 @@ static void nrf24_app_tick_event_callback(void* context) {
 }
 
 static Nrf24App* nrf24_app_alloc(void) {
-    Nrf24App* app = malloc(sizeof(Nrf24App));
+    Nrf24App* app = furi_hal_psram_calloc_gate(1, sizeof(Nrf24App), 1, NULL, NULL, NULL);
+    if(!app) return NULL;
 
     app->gui = furi_record_open(RECORD_GUI);
     app->dialogs = furi_record_open(RECORD_DIALOGS);
@@ -134,13 +136,14 @@ static void nrf24_app_free(Nrf24App* app) {
     furi_record_close(RECORD_GUI);
     app->gui = NULL;
 
-    free(app);
+    furi_hal_psram_free(app);
 }
 
 int32_t nrf24_app(void* args) {
     UNUSED(args);
 
     Nrf24App* app = nrf24_app_alloc();
+    if(!app) return 0;
 
     /* Probe the NRF24 up front and show a clear "not available" message instead
      * of opening a menu whose every action silently fails. Consistent with the

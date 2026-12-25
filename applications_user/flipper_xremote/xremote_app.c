@@ -7,6 +7,7 @@
  */
 
 #include "xremote_app.h"
+#include <furi_hal_memory.h>
 
 //////////////////////////////////////////////////////////////////////////////
 // XRemote generic functions and definitions
@@ -204,11 +205,13 @@ void xremote_app_buttons_free(XRemoteAppButtons* buttons) {
     furi_string_free(buttons->custom_left_hold);
     furi_string_free(buttons->custom_right_hold);
     furi_string_free(buttons->custom_ok_hold);
-    free(buttons);
+    furi_hal_psram_free(buttons);
 }
 
 XRemoteAppButtons* xremote_app_buttons_alloc() {
-    XRemoteAppButtons* buttons = malloc(sizeof(XRemoteAppButtons));
+    XRemoteAppButtons* buttons =
+        furi_hal_psram_calloc_gate(1, sizeof(XRemoteAppButtons), 1, NULL, NULL, NULL);
+    if(!buttons) return NULL;
     buttons->remote = infrared_remote_alloc();
     buttons->profile = XRemoteDeviceProfileGeneral;
     buttons->app_ctx = NULL;
@@ -232,6 +235,7 @@ XRemoteAppButtons* xremote_app_buttons_load(XRemoteAppContext* app_ctx) {
     /* Show file selection dialog (returns selected file path with app_ctx->file_path) */
     if(!xremote_app_context_select_file(app_ctx, XREMOTE_APP_EXTENSION)) return NULL;
     XRemoteAppButtons* buttons = xremote_app_buttons_alloc();
+    if(!buttons) return NULL;
     buttons->app_ctx = app_ctx;
 
     /* Load buttons from the selected path */
@@ -250,7 +254,9 @@ XRemoteAppButtons* xremote_app_buttons_load(XRemoteAppContext* app_ctx) {
 //////////////////////////////////////////////////////////////////////////////
 
 XRemoteAppSettings* xremote_app_settings_alloc() {
-    XRemoteAppSettings* settings = malloc(sizeof(XRemoteAppSettings));
+    XRemoteAppSettings* settings =
+        furi_hal_psram_calloc_gate(1, sizeof(XRemoteAppSettings), 1, NULL, NULL, NULL);
+    if(!settings) return NULL;
     settings->orientation = ViewOrientationHorizontal;
     settings->exit_behavior = XRemoteAppExitPress;
     settings->repeat_count = 2;
@@ -260,7 +266,7 @@ XRemoteAppSettings* xremote_app_settings_alloc() {
 
 void xremote_app_settings_free(XRemoteAppSettings* settings) {
     xremote_app_assert_void(settings);
-    free(settings);
+    furi_hal_psram_free(settings);
 }
 
 bool xremote_app_settings_store(XRemoteAppSettings* settings) {
@@ -342,7 +348,9 @@ bool xremote_app_settings_load(XRemoteAppSettings* settings) {
 //////////////////////////////////////////////////////////////////////////////
 
 XRemoteAppContext* xremote_app_context_alloc(void* arg) {
-    XRemoteAppContext* ctx = malloc(sizeof(XRemoteAppContext));
+    XRemoteAppContext* ctx =
+        furi_hal_psram_calloc_gate(1, sizeof(XRemoteAppContext), 1, NULL, NULL, NULL);
+    if(!ctx) return NULL;
     ctx->app_argument = arg;
     ctx->file_path = NULL;
 
@@ -352,6 +360,12 @@ XRemoteAppContext* xremote_app_context_alloc(void* arg) {
 
     /* Allocate and load global app settings */
     ctx->app_settings = xremote_app_settings_alloc();
+    if(!ctx->app_settings) {
+        furi_record_close(RECORD_NOTIFICATION);
+        furi_record_close(RECORD_GUI);
+        furi_hal_psram_free(ctx);
+        return NULL;
+    }
     xremote_app_settings_load(ctx->app_settings);
 
     /* Initialize alternative names */
@@ -379,7 +393,7 @@ void xremote_app_context_free(XRemoteAppContext* ctx) {
         ctx->file_path = NULL;
     }
 
-    free(ctx);
+    furi_hal_psram_free(ctx);
 }
 
 bool xremote_app_browser_select_file(FuriString** file_path, const char* extension) {
@@ -444,6 +458,7 @@ void xremote_app_view_alloc(XRemoteApp* app, uint32_t view_id, XRemoteViewAlloca
     app->view_id = view_id;
 
     app->view_ctx = allocator(app->app_ctx);
+    xremote_app_assert_void(app->view_ctx);
     View* app_view = xremote_view_get_view(app->view_ctx);
 
     ViewDispatcher* view_disp = app->app_ctx->view_dispatcher;
@@ -464,6 +479,7 @@ void xremote_app_view_alloc2(
     app->view_id = view_id;
 
     app->view_ctx = allocator(app->app_ctx, model_ctx);
+    xremote_app_assert_void(app->view_ctx);
     View* app_view = xremote_view_get_view(app->view_ctx);
 
     ViewDispatcher* view_disp = app->app_ctx->view_dispatcher;
@@ -586,7 +602,8 @@ void xremote_app_user_context_free(XRemoteApp* app) {
 XRemoteApp* xremote_app_alloc(XRemoteAppContext* ctx) {
     furi_assert(ctx);
 
-    XRemoteApp* app = malloc(sizeof(XRemoteApp));
+    XRemoteApp* app =
+        furi_hal_psram_calloc_gate(1, sizeof(XRemoteApp), 1, NULL, NULL, NULL);
     xremote_app_assert(app, NULL);
 
     app->submenu_id = XRemoteViewNone;
@@ -608,5 +625,5 @@ void xremote_app_free(XRemoteApp* app) {
     /* Call clear callback if there is an user context attached  */
     if(app->on_clear != NULL) app->on_clear(app->context);
 
-    free(app);
+    furi_hal_psram_free(app);
 }

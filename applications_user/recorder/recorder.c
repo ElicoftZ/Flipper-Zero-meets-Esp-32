@@ -9,12 +9,14 @@
 #include <furi.h>
 #include <furi_hal.h>
 #include <furi_hal_mic.h>
+#include <furi_hal_memory.h>
 
 #include <gui/gui.h>
 #include <gui/view_port.h>
 #include <input/input.h>
 #include <storage/storage.h>
 #include <datetime/datetime.h>
+#include <dialogs/dialogs.h>
 
 #include <string.h>
 #include <stdio.h>
@@ -40,8 +42,30 @@ typedef struct {
 
     File* file;
     FuriThread* worker;
+    int16_t* chunk;
     volatile bool worker_run;
 } Recorder;
+
+static void recorder_show_low_ram(const char* text) {
+    DialogsApp* dialogs = furi_record_open(RECORD_DIALOGS);
+    DialogMessage* message = dialog_message_alloc();
+    if(message) {
+        dialog_message_set_header(message, "Recorder", 64, 2, AlignCenter, AlignTop);
+        dialog_message_set_text(message, text, 64, 32, AlignCenter, AlignCenter);
+        dialog_message_set_buttons(message, NULL, NULL, "OK");
+        dialog_message_show(dialogs, message);
+        dialog_message_free(message);
+    }
+    furi_record_close(RECORD_DIALOGS);
+}
+
+static bool recorder_have_ram(void) {
+    const size_t free_internal = furi_hal_memory_sram_free();
+    const size_t largest_internal = furi_hal_memory_sram_largest();
+    const size_t min_free = furi_hal_internal_budget(16 * 1024, 8 * 1024);
+    const size_t min_largest = 4 * 1024;
+    return free_internal >= min_free && largest_internal >= min_largest;
+}
 
 /* ---- WAV (PCM mono 16-bit) header. ESP32 + WAV are both little-endian. ---- */
 static void recorder_wav_write_header(File* file, uint32_t data_bytes) {
@@ -75,8 +99,10 @@ static void recorder_wav_write_header(File* file, uint32_t data_bytes) {
 
 static int32_t recorder_worker(void* context) {
     Recorder* app = context;
-    int16_t* buf = malloc(REC_CHUNK_SAMPLES * sizeof(int16_t));
+    int16_t* buf = app->chunk;
     uint32_t last_ui = 0;
+
+    if(!buf) return 0;
 
     while(app->worker_run) {
         size_t got = furi_hal_mic_read(buf, REC_CHUNK_SAMPLES, 200);
@@ -101,11 +127,27 @@ static int32_t recorder_worker(void* context) {
         }
     }
 
-    free(buf);
     return 0;
 }
 
 static bool recorder_start(Recorder* app) {
+    const size_t chunk_bytes = REC_CHUNK_SAMPLES * sizeof(int16_t);
+    bool used_psram = false;
+    int16_t* chunk = furi_hal_psram_alloc_gate(chunk_bytes, chunk_bytes, &used_psram, NULL, NULL);
+    if(!chunk) {
+        snprintf(app->status, sizeof(app->status), "Not enough RAM");
+        recorder_show_low_ram("Not enough RAM to record.\nClose apps and retry.");
+        return false;
+    }
+
+    FuriThread* worker = furi_thread_alloc_ex("RecWorker", 4096, recorder_worker, app);
+    if(!worker) {
+        furi_hal_psram_free(chunk);
+        snprintf(app->status, sizeof(app->status), "Not enough RAM");
+        recorder_show_low_ram("Not enough RAM to record.\nClose apps and retry.");
+        return false;
+    }
+
     storage_common_mkdir(app->storage, RECORDINGS_DIR);
 
     DateTime dt;
@@ -124,9 +166,13 @@ static bool recorder_start(Recorder* app) {
     snprintf(path, sizeof(path), "%s/%s", RECORDINGS_DIR, app->filename);
 
     app->file = storage_file_alloc(app->storage);
-    if(!storage_file_open(app->file, path, FSAM_WRITE, FSOM_CREATE_ALWAYS)) {
-        storage_file_free(app->file);
-        app->file = NULL;
+    if(!app->file || !storage_file_open(app->file, path, FSAM_WRITE, FSOM_CREATE_ALWAYS)) {
+        if(app->file) {
+            storage_file_free(app->file);
+            app->file = NULL;
+        }
+        furi_thread_free(worker);
+        furi_hal_psram_free(chunk);
         snprintf(app->status, sizeof(app->status), "Open failed (SD?)");
         return false;
     }
@@ -136,6 +182,8 @@ static bool recorder_start(Recorder* app) {
         storage_file_close(app->file);
         storage_file_free(app->file);
         app->file = NULL;
+        furi_thread_free(worker);
+        furi_hal_psram_free(chunk);
         snprintf(app->status, sizeof(app->status), "Mic busy");
         return false;
     }
@@ -146,10 +194,11 @@ static bool recorder_start(Recorder* app) {
     app->data_bytes = 0;
     app->level = 0;
     app->status[0] = '\0';
+    app->chunk = chunk;
+    app->worker_run = true;
+    app->worker = worker;
     furi_mutex_release(app->mutex);
 
-    app->worker_run = true;
-    app->worker = furi_thread_alloc_ex("RecWorker", 4096, recorder_worker, app);
     furi_thread_start(app->worker);
     return true;
 }
@@ -162,6 +211,10 @@ static void recorder_stop(Recorder* app) {
         app->worker = NULL;
     }
     furi_hal_mic_stop();
+    if(app->chunk) {
+        furi_hal_psram_free(app->chunk);
+        app->chunk = NULL;
+    }
 
     furi_mutex_acquire(app->mutex, FuriWaitForever);
     uint32_t data_bytes = app->data_bytes;
@@ -235,8 +288,16 @@ static void recorder_input_callback(InputEvent* event, void* context) {
 int32_t recorder_app(void* p) {
     UNUSED(p);
 
-    Recorder* app = malloc(sizeof(Recorder));
-    memset(app, 0, sizeof(Recorder));
+    if(!recorder_have_ram()) {
+        recorder_show_low_ram("Not enough RAM to start.\nClose apps or reboot.");
+        return 0;
+    }
+    bool used_psram = false;
+    Recorder* app = furi_hal_psram_calloc_gate(1, sizeof(Recorder), 1, &used_psram, NULL, NULL);
+    if(!app) {
+        recorder_show_low_ram("Not enough RAM to start.\nClose apps or reboot.");
+        return 0;
+    }
     app->mutex = furi_mutex_alloc(FuriMutexTypeNormal);
     app->input_queue = furi_message_queue_alloc(8, sizeof(InputEvent));
     app->storage = furi_record_open(RECORD_STORAGE);
@@ -284,6 +345,6 @@ int32_t recorder_app(void* p) {
     furi_record_close(RECORD_GUI);
     furi_record_close(RECORD_STORAGE);
     furi_mutex_free(app->mutex);
-    free(app);
+    furi_hal_psram_free(app);
     return 0;
 }

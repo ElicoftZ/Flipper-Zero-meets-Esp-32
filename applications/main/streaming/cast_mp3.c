@@ -373,8 +373,8 @@ bool cast_mp3_play(const char* path) {
     const bool psram_stack =
         furi_hal_psram_gate(8 * 1024, NULL, NULL) == FuriHalPsramAvailable;
     if(!psram_stack &&
-       (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < 12 * 1024 ||
-        heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) <
+       (furi_hal_memory_sram_free() < 12 * 1024 ||
+        furi_hal_memory_sram_largest() <
             8 * 1024 + 2048))
         goto fail;
 

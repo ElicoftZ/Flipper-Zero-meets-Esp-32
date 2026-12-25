@@ -6,6 +6,7 @@
  *   Kanal, ohne die eigene STA zu trennen). */
 
 #include "wlan_printhijack.h"
+#include <furi_hal_memory.h>
 #include "wlan_airprint.h"
 
 #include <wlan_hal.h>
@@ -227,7 +228,7 @@ static void scan_worker(void* arg) {
     build_query(query, &qlen);
     lwip_sendto(s, query, qlen, 0, (struct sockaddr*)&dst, sizeof(dst));
 
-    uint8_t* buf = malloc(RECV_BUF_SZ);
+    uint8_t* buf = furi_hal_psram_alloc_prefer(RECV_BUF_SZ, NULL);
     if(!buf) {
         lwip_close(s);
         return;
@@ -245,7 +246,7 @@ static void scan_worker(void* arg) {
             re_queried = true;
         }
     }
-    free(buf);
+    furi_hal_psram_free(buf);
     lwip_close(s);
 
     /* MACs auflösen (best effort). */

@@ -1,4 +1,5 @@
 #include "doom_music_player_worker.h"
+#include <furi_hal_memory.h>
 
 #include <furi_hal.h>
 #include <furi.h>
@@ -98,15 +99,19 @@ static int32_t music_player_worker_thread_callback(void* context) {
 }
 
 MusicPlayerWorker* music_player_worker_alloc() {
-    MusicPlayerWorker* instance = malloc(sizeof(MusicPlayerWorker));
+    MusicPlayerWorker* instance =
+        furi_hal_psram_calloc_gate(1, sizeof(MusicPlayerWorker), 1, NULL, NULL, NULL);
+    if(!instance) return NULL;
 
     NoteBlockArray_init(instance->notes);
 
-    instance->thread = furi_thread_alloc();
-    furi_thread_set_name(instance->thread, "MusicPlayerWorker");
-    furi_thread_set_stack_size(instance->thread, 1024);
-    furi_thread_set_context(instance->thread, instance);
-    furi_thread_set_callback(instance->thread, music_player_worker_thread_callback);
+    instance->thread = furi_thread_alloc_ex(
+        "MusicPlayerWorker", 4096, music_player_worker_thread_callback, instance);
+    if(!instance->thread) {
+        NoteBlockArray_clear(instance->notes);
+        furi_hal_psram_free(instance);
+        return NULL;
+    }
 
     instance->volume = 1.0f;
 
@@ -117,7 +122,7 @@ void music_player_worker_free(MusicPlayerWorker* instance) {
     furi_assert(instance);
     furi_thread_free(instance->thread);
     NoteBlockArray_clear(instance->notes);
-    free(instance);
+    furi_hal_psram_free(instance);
 }
 
 static bool is_digit(const char c) {

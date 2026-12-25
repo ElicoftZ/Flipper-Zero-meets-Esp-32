@@ -111,21 +111,25 @@ static RuntimeSession runtime = {
 };
 static portMUX_TYPE runtime_lock = portMUX_INITIALIZER_UNLOCKED;
 
+/* Every runtime buffer goes through the shared PSRAM-preferred gate: PSRAM
+ * when present, internal SRAM without eating the DMA reserve otherwise. NULL
+ * is reported as HotspotArcadeRuntimeResultNoMemory instead of faulting. */
 static void* runtime_alloc(size_t size) {
-    void* result = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if(!result) result = heap_caps_malloc(size, MALLOC_CAP_8BIT);
-    return result;
-}
-
-static void* runtime_realloc(void* pointer, size_t size) {
-    void* result =
-        heap_caps_realloc(pointer, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if(!result) result = heap_caps_realloc(pointer, size, MALLOC_CAP_8BIT);
+    bool used_psram = false;
+    FuriHalPsramStatus status = FuriHalPsramNoPsram;
+    void* result = furi_hal_psram_alloc_gate(size, size, &used_psram, NULL, &status);
+    if(!result) {
+        ESP_LOGW(
+            TAG,
+            "alloc failed: %u bytes (%s)",
+            (unsigned)size,
+            furi_hal_psram_status_text(status));
+    }
     return result;
 }
 
 static void runtime_clear_client(RuntimeClient* client) {
-    if(client->inbound) free(client->inbound);
+    if(client->inbound) furi_hal_psram_free(client->inbound);
     memset(client, 0, sizeof(*client));
     client->fd = -1;
 }
@@ -220,15 +224,18 @@ static HotspotArcadeRuntimeResult runtime_load_web_file(void) {
         const uint64_t size64 = storage_file_size(file);
         if(size64 > 0 && size64 <= HOTSPOT_ARCADE_WEB_FILE_MAX) {
             const size_t size = (size_t)size64;
-            const size_t largest_psram =
-                heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
             ESP_LOGI(
                 TAG,
-                "web=%u bytes, largest PSRAM block=%u",
+                "web=%u bytes, PSRAM free=%u largest=%u, SRAM free=%u largest=%u",
                 (unsigned)size,
-                (unsigned)largest_psram);
+                (unsigned)furi_hal_psram_free_size(),
+                (unsigned)furi_hal_psram_largest(),
+                (unsigned)furi_hal_memory_sram_free(),
+                (unsigned)furi_hal_memory_sram_largest());
+            bool data_psram = false;
+            FuriHalPsramStatus data_status = FuriHalPsramNoPsram;
             uint8_t* data =
-                heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                furi_hal_psram_alloc_gate(size, size, &data_psram, NULL, &data_status);
             if(data) {
                 size_t total = 0;
                 while(total < size) {
@@ -243,14 +250,14 @@ static HotspotArcadeRuntimeResult runtime_load_web_file(void) {
                     runtime.web_gzip_length = size;
                     result = HotspotArcadeRuntimeResultOk;
                 } else {
-                    free(data);
+                    furi_hal_psram_free(data);
                 }
             } else {
                 ESP_LOGE(
                     TAG,
-                    "web bundle requires PSRAM: web=%u bytes, largest PSRAM block=%u",
+                    "not enough RAM for web bundle: web=%u bytes (%s)",
                     (unsigned)size,
-                    (unsigned)largest_psram);
+                    furi_hal_psram_status_text(data_status));
                 result = HotspotArcadeRuntimeResultNoMemory;
             }
         }
@@ -398,6 +405,8 @@ static HotspotArcadeRuntimeResult runtime_start_dns(void) {
     runtime.dns_socket = -1;
     portEXIT_CRITICAL(&runtime_lock);
 
+    const uint32_t dns_task_caps =
+        furi_hal_psram_available() ? MALLOC_CAP_SPIRAM : MALLOC_CAP_INTERNAL;
     if(xTaskCreateWithCaps(
            runtime_dns_task,
            "HotArcDns",
@@ -405,7 +414,7 @@ static HotspotArcadeRuntimeResult runtime_start_dns(void) {
            NULL,
            4,
            &runtime.dns_task,
-           MALLOC_CAP_SPIRAM) != pdPASS) {
+           dns_task_caps) != pdPASS) {
         portENTER_CRITICAL(&runtime_lock);
         runtime.dns_run = false;
         portEXIT_CRITICAL(&runtime_lock);
@@ -504,8 +513,7 @@ static HotspotArcadeRuntimeResult runtime_start_wifi(void) {
     wifi_init_config_t wifi_init = WIFI_INIT_CONFIG_DEFAULT();
     wifi_init.static_rx_buf_num = 2;
     wifi_init.dynamic_rx_buf_num = 4;
-    wifi_init.dynamic_tx_buf_num =
-        heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > 0 ? 4 : 8;
+    wifi_init.dynamic_tx_buf_num = furi_hal_psram_available() ? 4 : 8;
     wifi_init.ampdu_rx_enable = 0;
     wifi_init.ampdu_tx_enable = 0;
     wifi_init.nvs_enable = 0;
@@ -737,7 +745,17 @@ static bool runtime_client_append(
     size_t length) {
     if(length > runtime.max_ws_message_size - client->inbound_length) return false;
     const size_t new_length = client->inbound_length + length;
-    uint8_t* resized = runtime_realloc(client->inbound, new_length + 1U);
+    const size_t old_size = client->inbound ? client->inbound_length + 1U : 0U;
+    bool used_psram = false;
+    FuriHalPsramStatus status = FuriHalPsramNoPsram;
+    uint8_t* resized = furi_hal_psram_realloc_gate(
+        client->inbound,
+        old_size,
+        new_length + 1U,
+        new_length + 1U,
+        &used_psram,
+        NULL,
+        &status);
     if(!resized) return false;
     client->inbound = resized;
     if(length) memcpy(client->inbound + client->inbound_length, payload, length);
@@ -747,7 +765,7 @@ static bool runtime_client_append(
 }
 
 static void runtime_client_reset_fragment(RuntimeClient* client) {
-    if(client->inbound) free(client->inbound);
+    if(client->inbound) furi_hal_psram_free(client->inbound);
     client->inbound = NULL;
     client->inbound_length = 0;
     client->inbound_text_fragment = false;
@@ -775,7 +793,7 @@ static esp_err_t runtime_ws_handler(httpd_req_t* request) {
     frame.payload = payload;
     error = httpd_ws_recv_frame(request, &frame, frame.len);
     if(error != ESP_OK) {
-        free(payload);
+        furi_hal_psram_free(payload);
         return error;
     }
     payload[frame.len] = '\0';
@@ -784,7 +802,7 @@ static esp_err_t runtime_ws_handler(httpd_req_t* request) {
     RuntimeClient* client = runtime_find_client_locked(fd);
     portEXIT_CRITICAL(&runtime_lock);
     if(!client) {
-        free(payload);
+        furi_hal_psram_free(payload);
         return ESP_FAIL;
     }
 
@@ -845,7 +863,7 @@ static esp_err_t runtime_ws_handler(httpd_req_t* request) {
         break;
     }
 
-    free(payload);
+    furi_hal_psram_free(payload);
     return error;
 }
 #endif
@@ -865,7 +883,7 @@ static void runtime_http_close(httpd_handle_t server, int fd) {
     }
     portEXIT_CRITICAL(&runtime_lock);
 
-    if(inbound) free(inbound);
+    if(inbound) furi_hal_psram_free(inbound);
     if(was_websocket) runtime_callback_close(fd);
     close(fd);
 }
@@ -1013,7 +1031,7 @@ static void runtime_send_work(void* argument) {
         }
     }
 
-    free(work);
+    furi_hal_psram_free(work);
     portENTER_CRITICAL(&runtime_lock);
     if(runtime.tx_work_count) --runtime.tx_work_count;
     portEXIT_CRITICAL(&runtime_lock);
@@ -1057,7 +1075,7 @@ static bool runtime_queue_text(
     portEXIT_CRITICAL(&runtime_lock);
 
     if(!server) {
-        free(work);
+        furi_hal_psram_free(work);
         return false;
     }
 
@@ -1066,7 +1084,7 @@ static bool runtime_queue_text(
     --runtime.tx_enqueuers;
     if(!queued) --runtime.tx_work_count;
     portEXIT_CRITICAL(&runtime_lock);
-    if(!queued) free(work);
+    if(!queued) furi_hal_psram_free(work);
     return queued;
 }
 #endif
@@ -1110,7 +1128,7 @@ static void runtime_teardown(void) {
     }
 
     runtime_clear_clients();
-    if(runtime.web_gzip) free(runtime.web_gzip);
+    if(runtime.web_gzip) furi_hal_psram_free(runtime.web_gzip);
     runtime.web_gzip = NULL;
     runtime.web_gzip_length = 0;
 }
@@ -1381,7 +1399,7 @@ const char* hotspot_arcade_runtime_result_to_string(HotspotArcadeRuntimeResult r
     case HotspotArcadeRuntimeResultNotRunning:
         return "not running";
     case HotspotArcadeRuntimeResultNoMemory:
-        return "out of memory";
+        return "Not enough RAM";
     case HotspotArcadeRuntimeResultStorageError:
         return "web file read failed";
     case HotspotArcadeRuntimeResultWifiError:

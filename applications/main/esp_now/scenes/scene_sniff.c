@@ -1,6 +1,7 @@
 #include "../esp_now_app.h"
 
 #include <btshim.h>
+#include <esp_err.h>
 #include <esp_wifi.h>
 #include <esp_now.h>
 #include <esp_netif.h>
@@ -62,6 +63,7 @@ static void esp_now_sniff_start(EspNowApp* app) {
             bt_start_stack_async(bt);
             furi_record_close(RECORD_BT);
         }
+        esp_now_show_error("ESP-Now", "Not enough RAM for WiFi.\nClose apps or retry.");
         return;
     }
 
@@ -77,12 +79,27 @@ static void esp_now_sniff_start(EspNowApp* app) {
     cfg.ampdu_rx_enable = 0;
     cfg.ampdu_tx_enable = 0;
     cfg.nvs_enable = 0;
-    if(esp_wifi_init(&cfg) != ESP_OK || esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK ||
-       esp_wifi_start() != ESP_OK || esp_now_init() != ESP_OK) {
-        ESP_LOGE(TAG, "WiFi/ESP-NOW init failed");
-        esp_now_deinit();
-        esp_wifi_stop();
-        esp_wifi_deinit();
+    bool wifi_inited = false;
+    bool wifi_started = false;
+    bool now_inited = false;
+    esp_err_t err = esp_wifi_init(&cfg);
+    if(err == ESP_OK) {
+        wifi_inited = true;
+        err = esp_wifi_set_mode(WIFI_MODE_STA);
+    }
+    if(err == ESP_OK) {
+        err = esp_wifi_start();
+        if(err == ESP_OK) wifi_started = true;
+    }
+    if(err == ESP_OK) {
+        err = esp_now_init();
+        if(err == ESP_OK) now_inited = true;
+    }
+    if(err != ESP_OK) {
+        ESP_LOGE(TAG, "WiFi/ESP-NOW init failed: %s", esp_err_to_name(err));
+        if(now_inited) esp_now_deinit();
+        if(wifi_started) esp_wifi_stop();
+        if(wifi_inited) esp_wifi_deinit();
         furi_hal_memory_wifi_core_leave();
         g_wifi_core_heap = false;
         if(g_bt_was_on) {
@@ -91,6 +108,10 @@ static void esp_now_sniff_start(EspNowApp* app) {
             bt_start_stack_async(bt);
             furi_record_close(RECORD_BT);
         }
+        esp_now_show_error(
+            "ESP-Now",
+            err == ESP_ERR_NO_MEM ? "Not enough RAM for WiFi.\nClose apps or retry." :
+                                    "WiFi/ESP-NOW init failed.");
         return;
     }
 

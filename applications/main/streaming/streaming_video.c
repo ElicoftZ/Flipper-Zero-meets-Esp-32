@@ -4,7 +4,7 @@
 #include <string.h>
 #include <stdio.h>
 
-#include <esp_heap_caps.h>
+#include <furi_hal_memory.h>
 
 #define TAG STREAMING_TAG
 
@@ -71,9 +71,9 @@ bool streaming_video_have_ram(uint16_t width, uint16_t height) {
     if(width == 0 || height == 0) return false;
     const size_t pic = video_picture_bytes(width, height);
     const size_t internal_need = 40 * 1024;
-    const bool has_psram = heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > 0;
-    size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    const bool has_psram = furi_hal_psram_available();
+    size_t free_internal = furi_hal_memory_sram_free();
+    size_t largest_internal = furi_hal_memory_sram_largest();
 
     if(has_psram) {
         /* StreamH264 (including its 16 KB NAL scratch) and the picture planes
@@ -81,9 +81,8 @@ bool streaming_video_have_ram(uint16_t width, uint16_t height) {
          * StreamingVideo, the MP4 reader and small UI/DMA blocks. */
         const size_t psram_internal_need = 14 * 1024;
         const size_t psram_internal_largest = 6 * 1024;
-        size_t free_psram = heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        size_t largest_psram =
-            heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        size_t free_psram = furi_hal_psram_free_size();
+        size_t largest_psram = furi_hal_psram_largest();
         const size_t largest_plane = (size_t)video_round_dim(width) * video_round_dim(height);
         const bool ok = free_psram >= pic && largest_psram >= largest_plane &&
                         free_internal >= psram_internal_need &&
@@ -323,8 +322,10 @@ bool streaming_video_start(
         return false;
     }
 
-    StreamingVideo* v = heap_caps_calloc(
-        1, sizeof(StreamingVideo), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    bool used_psram = false;
+    FuriHalPsramStatus psram_status = FuriHalPsramNoPsram;
+    StreamingVideo* v = furi_hal_psram_calloc_gate(
+        1, sizeof(StreamingVideo), 1, &used_psram, NULL, &psram_status);
     if(!v) {
         if(reason) snprintf(reason, reason_size, "Not enough RAM for video");
         return false;
@@ -333,31 +334,33 @@ bool streaming_video_start(
     v->track = track;
     v->lock = furi_mutex_alloc(FuriMutexTypeNormal);
     if(!v->lock) {
-        heap_caps_free(v);
+        furi_hal_psram_free(v);
         if(reason) snprintf(reason, reason_size, "Not enough RAM for video");
         return false;
     }
 
     if(!streaming_mp4_reader_init(&v->reader, mp4, track)) {
         furi_mutex_free(v->lock);
-        heap_caps_free(v);
+        furi_hal_psram_free(v);
         if(reason) snprintf(reason, reason_size, "Cannot open file");
         return false;
     }
 
     v->nal_cap = STREAM_VIDEO_NAL_MAX;
-    v->nal_buf = heap_caps_malloc(4 + v->nal_cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if(!v->nal_buf) {
-        v->nal_buf = heap_caps_malloc(4 + v->nal_cap, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    }
+    v->nal_buf = furi_hal_psram_alloc_gate(
+        4 + v->nal_cap,
+        4 + v->nal_cap,
+        &used_psram,
+        NULL,
+        &psram_status);
 
     v->h264 = stream_h264_alloc();
     if(!v->nal_buf || !v->h264 || !stream_h264_prepare(v->h264, track->width, track->height)) {
         if(v->h264) stream_h264_free(v->h264);
-        if(v->nal_buf) heap_caps_free(v->nal_buf);
+        if(v->nal_buf) furi_hal_psram_free(v->nal_buf);
         streaming_mp4_reader_close(&v->reader);
         furi_mutex_free(v->lock);
-        heap_caps_free(v);
+        furi_hal_psram_free(v);
         if(reason) snprintf(reason, reason_size, "Not enough RAM for video");
         return false;
     }
@@ -376,10 +379,10 @@ bool streaming_video_start(
     v->thread = furi_thread_alloc_ex_psram("StreamVideo", 12 * 1024, video_task, v);
     if(!v->thread) {
         stream_h264_free(v->h264);
-        heap_caps_free(v->nal_buf);
+        furi_hal_psram_free(v->nal_buf);
         streaming_mp4_reader_close(&v->reader);
         furi_mutex_free(v->lock);
-        heap_caps_free(v);
+        furi_hal_psram_free(v);
         if(reason) snprintf(reason, reason_size, "Not enough RAM for video");
         return false;
     }
@@ -418,10 +421,10 @@ void streaming_video_stop(void) {
         v->thread = NULL;
     }
     if(v->h264) stream_h264_free(v->h264);
-    if(v->nal_buf) heap_caps_free(v->nal_buf);
+    if(v->nal_buf) furi_hal_psram_free(v->nal_buf);
     streaming_mp4_reader_close(&v->reader);
     if(v->lock) furi_mutex_free(v->lock);
-    heap_caps_free(v);
+    furi_hal_psram_free(v);
 }
 
 bool streaming_video_is_active(void) {

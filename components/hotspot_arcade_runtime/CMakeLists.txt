@@ -10,6 +10,7 @@ if(CMAKE_BUILD_EARLY_EXPANSION OR FLIPPER_BOARD STREQUAL "lilygo_t_embed_cc1101"
         INCLUDE_DIRS "."
         REQUIRES
             furi
+            furi_hal
             storage
             btshim
             esp_wifi

@@ -19,6 +19,7 @@
 #include <sys/stat.h>
 
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <storage/storage.h>
 
 #include <esp_heap_caps.h>
@@ -638,9 +639,8 @@ bool load_pack_file(Engine& engine, uint8_t game_id, const PackCandidate& candid
     }
 
     const size_t size = static_cast<size_t>(size64);
-    char* text = static_cast<char*>(
-        heap_caps_malloc(size + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if(!text) text = static_cast<char*>(heap_caps_malloc(size + 1, MALLOC_CAP_8BIT));
+    bool text_psram = false;
+    char* text = static_cast<char*>(furi_hal_psram_alloc_prefer(size + 1, &text_psram));
     if(!text) {
         storage_file_close(file);
         storage_file_free(file);
@@ -664,7 +664,7 @@ bool load_pack_file(Engine& engine, uint8_t game_id, const PackCandidate& candid
     furi_record_close(RECORD_STORAGE);
 
     if(total != size) {
-        heap_caps_free(text);
+        furi_hal_psram_free(text);
         return false;
     }
     text[size] = '\0';
@@ -674,7 +674,7 @@ bool load_pack_file(Engine& engine, uint8_t game_id, const PackCandidate& candid
     char* extension = strrchr(fallback, '.');
     if(extension) *extension = '\0';
     parse_content_pack(engine, game_id, text, fallback);
-    heap_caps_free(text);
+    furi_hal_psram_free(text);
     return true;
 }
 
@@ -684,12 +684,9 @@ bool load_content_for_game(ServiceState* state, uint8_t game_id) {
     const char* game_directory = content_game_directory(game_id);
     if(!game_directory) return true;
 
-    PackCandidate* candidates = static_cast<PackCandidate*>(heap_caps_calloc(
-        kMaxPackCandidates, sizeof(PackCandidate), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if(!candidates) {
-        candidates = static_cast<PackCandidate*>(
-            heap_caps_calloc(kMaxPackCandidates, sizeof(PackCandidate), MALLOC_CAP_8BIT));
-    }
+    bool candidates_psram = false;
+    PackCandidate* candidates = static_cast<PackCandidate*>(
+        furi_hal_psram_calloc_prefer(kMaxPackCandidates, sizeof(PackCandidate), &candidates_psram));
     if(!candidates) {
         log_line(state, "No memory for content index");
         return false;
@@ -712,7 +709,7 @@ bool load_content_for_game(ServiceState* state, uint8_t game_id) {
                state->user_packs_dir,
                game_directory,
                state->lang)) {
-            heap_caps_free(candidates);
+            furi_hal_psram_free(candidates);
             return false;
         }
         use_translation = directory_has_pack(bundled_directory) || directory_has_pack(user_directory);
@@ -731,7 +728,7 @@ bool load_content_for_game(ServiceState* state, uint8_t game_id) {
            state->user_packs_dir,
            game_directory,
            language)) {
-        heap_caps_free(candidates);
+        furi_hal_psram_free(candidates);
         return false;
     }
 
@@ -763,7 +760,7 @@ bool load_content_for_game(ServiceState* state, uint8_t game_id) {
             log_format(state, "Pack read failed: %s", candidates[index].name);
         }
     }
-    heap_caps_free(candidates);
+    furi_hal_psram_free(candidates);
 
     if(candidate_count > limit) {
         log_format(state, "%s packs capped at %u", game_directory, static_cast<unsigned>(limit));
@@ -1009,7 +1006,7 @@ void destroy_state(ServiceState* state) {
         state->engine = nullptr;
     }
     if(state->engine_storage) {
-        heap_caps_free(state->engine_storage);
+        furi_hal_psram_free(state->engine_storage);
         state->engine_storage = nullptr;
     }
     if(state->tick_done) {
@@ -1025,13 +1022,16 @@ void destroy_state(ServiceState* state) {
         state->engine_mutex = nullptr;
     }
     state->~ServiceState();
-    heap_caps_free(state);
+    furi_hal_psram_free(state);
 }
 
 ServiceState* allocate_state() {
-    void* storage = heap_caps_calloc(1, sizeof(ServiceState), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if(!storage) storage = heap_caps_calloc(1, sizeof(ServiceState), MALLOC_CAP_8BIT);
+    /* ServiceState holds std::atomic flags and FreeRTOS handles: keep it in
+     * internal SRAM (Xtensa atomics are not PSRAM-safe) through the memory
+     * core's critical helper so a tight heap returns NoMemory cleanly. */
+    void* storage = furi_hal_memory_alloc_critical(sizeof(ServiceState));
     if(!storage) return nullptr;
+    memset(storage, 0, sizeof(ServiceState));
     ServiceState* state = new(storage) ServiceState{};
 
     state->engine_mutex = xSemaphoreCreateRecursiveMutex();
@@ -1044,12 +1044,15 @@ ServiceState* allocate_state() {
 
     /* The engine contains all game and bot state. Keep it PSRAM-only so adding
      * local players never consumes the internal DMA heap needed by the radios. */
-    state->engine_storage =
-        heap_caps_malloc(sizeof(Engine), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    bool engine_psram = false;
+    state->engine_storage = furi_hal_psram_alloc_prefer(sizeof(Engine), &engine_psram);
     if(!state->engine_storage) {
-        ESP_LOGE(kTag, "PSRAM allocation failed for %u-byte Engine", (unsigned)sizeof(Engine));
+        ESP_LOGE(kTag, "allocation failed for %u-byte Engine", (unsigned)sizeof(Engine));
         destroy_state(state);
         return nullptr;
+    }
+    if(!engine_psram) {
+        ESP_LOGW(kTag, "Engine (%u bytes) fell back to internal SRAM", (unsigned)sizeof(Engine));
     }
     state->engine = new(state->engine_storage) Engine();
     return state;
@@ -1736,7 +1739,7 @@ const char* hotspot_arcade_service_result_to_string(HotspotArcadeServiceResult r
     case HotspotArcadeServiceResultNetworkError:
         return "network error";
     case HotspotArcadeServiceResultNoMemory:
-        return "out of memory";
+        return "Not enough RAM";
     case HotspotArcadeServiceResultInternalError:
         return "internal error";
     default:

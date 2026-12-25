@@ -9,7 +9,6 @@
 #include <btshim/btshim.h>
 #include "wlan_app/wlan_hal.h"
 
-#include <esp_heap_caps.h>
 #include <storage/storage.h>
 
 #include <stdio.h>
@@ -60,8 +59,8 @@ static void python_app_suspend_radios(void) {
 }
 
 static bool python_app_have_ram(void) {
-    const size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    const size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    const size_t free_internal = furi_hal_memory_sram_free();
+    const size_t largest_internal = furi_hal_memory_sram_largest();
     const size_t min_free =
         furi_hal_internal_budget(PYTHON_APP_MIN_FREE_INTERNAL, PYTHON_APP_PSRAM_MIN_FREE_INTERNAL);
     const size_t min_largest = furi_hal_internal_budget(
@@ -249,14 +248,15 @@ int32_t python_app(void* p) {
         return 0;
     }
 
-    PythonApp* app = malloc(sizeof(PythonApp));
+    bool app_psram = false;
+    PythonApp* app =
+        furi_hal_psram_calloc_gate(1, sizeof(PythonApp), 1, &app_psram, NULL, NULL);
     if(!app) {
         FURI_LOG_W(TAG, "PythonApp alloc (%u B) failed", (unsigned)sizeof(PythonApp));
         python_app_show_low_ram();
         bt_resume_after_heavy_app();
         return 0;
     }
-    memset(app, 0, sizeof(PythonApp));
 
     bool ready = false;
     do {
@@ -285,7 +285,7 @@ int32_t python_app(void* p) {
         if(app->events) furi_message_queue_free(app->events);
         if(app->input) furi_record_close(RECORD_INPUT_EVENTS);
         if(app->gui) furi_record_close(RECORD_GUI);
-        free(app);
+        furi_hal_psram_free(app);
         python_app_show_low_ram();
         bt_resume_after_heavy_app();
         return 0;
@@ -341,7 +341,7 @@ int32_t python_app(void* p) {
     furi_message_queue_free(app->events);
     furi_record_close(RECORD_INPUT_EVENTS);
     furi_record_close(RECORD_GUI);
-    free(app);
+    furi_hal_psram_free(app);
 
     bt_resume_after_heavy_app();
     return 0;

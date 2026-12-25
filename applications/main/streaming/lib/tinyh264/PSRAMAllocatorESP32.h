@@ -2,7 +2,7 @@
 #ifndef ESP32
 #error "PSRAMAllocatorESP32.h is ESP32-specific (uses esp_heap_caps.h)."
 #endif
-#include <esp_heap_caps.h>
+#include <furi_hal_memory.h>
 #include <cstddef>
 #include <cstdlib>
 
@@ -79,9 +79,9 @@ class PSRAMAllocatorESP32 {
    */
   T* allocate(std::size_t n) noexcept {
     if (n > (std::size_t(-1) / sizeof(T))) return nullptr;
-    void* p = heap_caps_malloc(n * sizeof(T), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!p) p = malloc(n * sizeof(T));  // fallback to regular heap if PSRAM is exhausted
-    return static_cast<T*>(p);
+    /* Shared memory core gate: PSRAM when present, internal SRAM without
+     * touching the DMA reserve otherwise. NULL on failure -> kAllocationError. */
+    return static_cast<T*>(furi_hal_psram_alloc_prefer(n * sizeof(T), nullptr));
   }
 
   /**
@@ -92,7 +92,7 @@ class PSRAMAllocatorESP32 {
    * heap_caps_free() correctly identifies and frees either kind of
    * pointer.
    */
-  void deallocate(T* p, std::size_t) noexcept { heap_caps_free(p); }
+  void deallocate(T* p, std::size_t) noexcept { furi_hal_psram_free(p); }
 
   /**
    * Allocators of this type are stateless, so any two instances (even for

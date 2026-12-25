@@ -1,4 +1,5 @@
 #include "mifare_fuzzer_i.h"
+#include <furi_hal_memory.h>
 
 /// @brief mifare_fuzzer_custom_event_callback()
 /// @param context
@@ -30,7 +31,16 @@ static void mifare_fuzzer_tick_event_callback(void* context) {
 /// @brief mifare_fuzzer_alloc()
 /// @return
 MifareFuzzerApp* mifare_fuzzer_alloc() {
-    MifareFuzzerApp* app = malloc(sizeof(MifareFuzzerApp));
+    MifareFuzzerApp* app =
+        furi_hal_psram_calloc_gate(1, sizeof(MifareFuzzerApp), 1, NULL, NULL, NULL);
+    if(!app) return NULL;
+
+    // worker
+    app->worker = mifare_fuzzer_worker_alloc();
+    if(!app->worker) {
+        furi_hal_psram_free(app);
+        return NULL;
+    }
 
     app->view_dispatcher = view_dispatcher_alloc();
     app->scene_manager = scene_manager_alloc(&mifare_fuzzer_scene_handlers, app);
@@ -67,9 +77,6 @@ MifareFuzzerApp* mifare_fuzzer_alloc() {
         app->view_dispatcher,
         MifareFuzzerViewEmulator,
         mifare_fuzzer_emulator_get_view(app->emulator_view));
-
-    // worker
-    app->worker = mifare_fuzzer_worker_alloc();
 
     // storage
     app->storage = furi_record_open(RECORD_STORAGE);
@@ -144,7 +151,7 @@ void mifare_fuzzer_free(MifareFuzzerApp* app) {
 
     // App
     //FURI_LOG_D(TAG, "mifare_fuzzer_free() :: App");
-    free(app);
+    furi_hal_psram_free(app);
 }
 
 /// @brief mifare_fuzzer_app (ENTRYPOINT)
@@ -155,6 +162,7 @@ int32_t mifare_fuzzer_app(void* p) {
     //FURI_LOG_D(TAG, "mifare_fuzzer_app()");
 
     MifareFuzzerApp* app = mifare_fuzzer_alloc();
+    if(!app) return 0;
     // init some defaults
     scene_manager_set_scene_state(app->scene_manager, MifareFuzzerSceneStart, 0);
     scene_manager_set_scene_state(app->scene_manager, MifareFuzzerSceneAttack, 0);

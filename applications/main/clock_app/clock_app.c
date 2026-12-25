@@ -1,4 +1,5 @@
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <furi_hal.h>
 
 #include <gui/gui.h>
@@ -121,12 +122,14 @@ static void clock_tick(void* ctx) {
 
 int32_t clock_app(void* p) {
     UNUSED(p);
-    ClockState* plugin_state = malloc(sizeof(ClockState));
+    ClockState* plugin_state =
+        furi_hal_psram_calloc_gate(1, sizeof(ClockState), 1, NULL, NULL, NULL);
+    if(!plugin_state) return 255;
 
     plugin_state->event_queue = furi_message_queue_alloc(8, sizeof(PluginEvent));
     if(plugin_state->event_queue == NULL) {
         FURI_LOG_E(TAG, "Cannot create event queue");
-        free(plugin_state);
+        furi_hal_psram_free(plugin_state);
         return 255;
     }
     //FURI_LOG_D(TAG, "Event queue created");
@@ -135,7 +138,7 @@ int32_t clock_app(void* p) {
     if(plugin_state->mutex == NULL) {
         FURI_LOG_E(TAG, "Cannot create mutex");
         furi_message_queue_free(plugin_state->event_queue);
-        free(plugin_state);
+        furi_hal_psram_free(plugin_state);
         return 255;
     }
     //FURI_LOG_D(TAG, "Mutex created");
@@ -154,7 +157,7 @@ int32_t clock_app(void* p) {
         FURI_LOG_E(TAG, "Cannot create timer");
         furi_mutex_free(plugin_state->mutex);
         furi_message_queue_free(plugin_state->event_queue);
-        free(plugin_state);
+        furi_hal_psram_free(plugin_state);
         return 255;
     }
     //FURI_LOG_D(TAG, "Timer created");
@@ -237,7 +240,7 @@ int32_t clock_app(void* p) {
     view_port_free(view_port);
     furi_message_queue_free(plugin_state->event_queue);
     furi_mutex_free(plugin_state->mutex);
-    free(plugin_state);
+    furi_hal_psram_free(plugin_state);
 
     return 0;
 }

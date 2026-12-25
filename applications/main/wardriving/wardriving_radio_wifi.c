@@ -3,7 +3,6 @@
 #include <esp_wifi.h>
 #include <esp_netif.h>
 #include <esp_event.h>
-#include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <btshim.h>
 #include <furi_hal_memory.h>
@@ -405,8 +404,8 @@ static bool wd_wifi_heap_wait(
     size_t* out_largest) {
     uint32_t waited = 0;
     for(;;) {
-        size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-        size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+        size_t free_internal = furi_hal_memory_sram_free();
+        size_t largest_internal = furi_hal_memory_sram_largest();
         if(out_free) *out_free = free_internal;
         if(out_largest) *out_largest = largest_internal;
         if(free_internal >= free_need && largest_internal >= largest_need) return true;

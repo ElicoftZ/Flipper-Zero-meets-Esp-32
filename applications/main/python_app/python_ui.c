@@ -4,9 +4,9 @@
 #include <furi.h>
 #include <furi_hal.h>
 #include <furi_hal_display.h>
+#include <furi_hal_memory.h>
 
 #include <esp_lcd_panel_ops.h>
-#include <esp_heap_caps.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -61,12 +61,13 @@ static const char* python_ui_state_name(PythonRunState state) {
 bool python_ui_alloc(PythonApp* app) {
     furi_check(app);
 
-    PythonUi* ui = malloc(sizeof(PythonUi));
+    bool ui_psram = false;
+    PythonUi* ui =
+        furi_hal_psram_calloc_gate(1, sizeof(PythonUi), 1, &ui_psram, NULL, NULL);
     if(!ui) {
         FURI_LOG_W(TAG, "UI alloc (%u B) failed", (unsigned)sizeof(PythonUi));
         return false;
     }
-    memset(ui, 0, sizeof(PythonUi));
     app->ui = ui;
 
     ui->panel = furi_hal_display_get_panel_handle();
@@ -77,7 +78,7 @@ bool python_ui_alloc(PythonApp* app) {
 
     if(ui->panel && ui->width && ui->height) {
         const size_t bytes = (size_t)ui->width * PYTHON_GFX_STRIPE * sizeof(uint16_t);
-        ui->stripe = heap_caps_malloc(bytes, MALLOC_CAP_DMA);
+        ui->stripe = furi_hal_memory_alloc_dma(bytes);
         if(!ui->stripe) {
             FURI_LOG_E(TAG, "stripe alloc failed (%u bytes)", (unsigned)bytes);
         }
@@ -103,8 +104,8 @@ void python_ui_free(PythonApp* app) {
      * must never leave the panel holding a pointer to freed memory. */
     app->ui = NULL;
     gui_direct_draw_release(app->gui);
-    if(ui->stripe) free(ui->stripe);
-    free(ui);
+    if(ui->stripe) furi_hal_psram_free(ui->stripe);
+    furi_hal_psram_free(ui);
 }
 
 /* ------------------------------------------------------------------------- */

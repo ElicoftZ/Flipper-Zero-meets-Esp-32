@@ -1,4 +1,5 @@
 #include "../wlan_app.h"
+#include <furi_hal_memory.h>
 #include "../wlan_hal.h"
 #include "../wlan_pcap.h"
 #include <esp_wifi.h>
@@ -103,7 +104,14 @@ static bool cap_start(WlanApp* app) {
     char path[80];
     snprintf(path, sizeof(path), "/ext/wifi/%s", s_cap_name);
     s_cap_file = wlan_pcap_open(s_cap_storage, path);
-    if(!s_cap_pool) s_cap_pool = malloc(sizeof(PcapPkt) * PCAP_POOL_SIZE);
+    if(!s_cap_pool) {
+        s_cap_pool = furi_hal_psram_alloc_gate(
+            sizeof(PcapPkt) * PCAP_POOL_SIZE,
+            sizeof(PcapPkt) * PCAP_POOL_SIZE,
+            NULL,
+            NULL,
+            NULL);
+    }
     s_cap_w = s_cap_r = 0;
     s_cap_written = 0;
     if(!s_cap_file || !s_cap_pool) {
@@ -126,7 +134,7 @@ static void cap_stop(void) {
         s_cap_storage = NULL;
     }
     if(s_cap_pool) {
-        free(s_cap_pool);
+        furi_hal_psram_free(s_cap_pool);
         s_cap_pool = NULL;
     }
 }

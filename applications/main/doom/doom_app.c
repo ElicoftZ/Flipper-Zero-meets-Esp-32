@@ -10,6 +10,7 @@
 #include <esp_system.h>
 #include <esp_bt.h>
 #include <esp_heap_caps.h>
+#include <furi_hal_memory.h>
 
 #include <esp_lcd_panel_ops.h>
 #include <furi_hal_spi_bus.h>
@@ -162,8 +163,65 @@ static bool doom_wad_present(void) {
     return err == FSE_OK && (info.flags & FSF_DIRECTORY) == 0;
 }
 
+static bool doom_have_ram(void) {
+    if(furi_hal_psram_available()) {
+        const bool ok = furi_hal_psram_free_size() >= (2U * 1024U * 1024U) &&
+                        furi_hal_psram_largest() >= (1024U * 1024U) &&
+                        furi_hal_memory_sram_free_above_reserve() >= (24U * 1024U) &&
+                        furi_hal_memory_sram_largest() >= (8U * 1024U);
+        FURI_LOG_I(
+            TAG,
+            "RAM gate: PSRAM free=%u largest=%u, SRAM free=%u largest=%u -> %s",
+            (unsigned)(furi_hal_psram_free_size() / 1024),
+            (unsigned)(furi_hal_psram_largest() / 1024),
+            (unsigned)(furi_hal_memory_sram_free_above_reserve() / 1024),
+            (unsigned)(furi_hal_memory_sram_largest() / 1024),
+            ok ? "ok" : "refuse");
+        return ok;
+    }
+    /* Doom's zone needs at least MIN_RAM (1 MiB) contiguous; require room for
+     * that plus the small tables so a no-PSRAM board is refused with the dialog
+     * instead of failing inside zone init. */
+    const bool ok =
+        furi_hal_memory_sram_free_above_reserve() >= (1280U * 1024U) &&
+        furi_hal_memory_sram_largest() >= (1024U * 1024U);
+    FURI_LOG_I(
+        TAG,
+        "RAM gate (no PSRAM): SRAM free=%u largest=%u -> %s",
+        (unsigned)(furi_hal_memory_sram_free_above_reserve() / 1024),
+        (unsigned)(furi_hal_memory_sram_largest() / 1024),
+        ok ? "ok" : "refuse");
+    return ok;
+}
+
+static void doom_show_low_ram(void) {
+    DialogsApp* dialogs = furi_record_open(RECORD_DIALOGS);
+    DialogMessage* msg = dialog_message_alloc();
+    if(msg) {
+        dialog_message_set_header(msg, "Doom", 64, 2, AlignCenter, AlignTop);
+        dialog_message_set_text(
+            msg,
+            "Not enough RAM to run.\nClose apps or reboot.",
+            64,
+            32,
+            AlignCenter,
+            AlignCenter);
+        dialog_message_set_buttons(msg, NULL, NULL, "OK");
+        dialog_message_show(dialogs, msg);
+        dialog_message_free(msg);
+    }
+    furi_record_close(RECORD_DIALOGS);
+}
+
 int32_t doom_app(void* p) {
     UNUSED(p);
+
+    /* Big app gate: refuse cleanly instead of faulting inside a NULL PSRAM
+     * allocation or an incomplete zone init on a tight/no-PSRAM board. */
+    if(!doom_have_ram()) {
+        doom_show_low_ram();
+        return 0;
+    }
 
     DoomApp app = {0};
     app.release_left = furi_timer_alloc(doom_release_left_cb, FuriTimerTypeOnce, NULL);

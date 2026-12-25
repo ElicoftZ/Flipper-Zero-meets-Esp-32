@@ -1,4 +1,5 @@
 #include "infrared_app_i.h"
+#include <furi_hal_memory.h>
 
 #include <power/power_service/power.h>
 
@@ -143,10 +144,16 @@ static void infrared_find_vacant_remote_name(FuriString* name, const char* path)
 }
 
 static InfraredApp* infrared_alloc(void) {
-    InfraredApp* infrared = malloc(sizeof(InfraredApp));
+    InfraredApp* infrared =
+        furi_hal_psram_calloc_gate(1, sizeof(InfraredApp), 1, NULL, NULL, NULL);
+    if(!infrared) return NULL;
 
     infrared->task_thread =
         furi_thread_alloc_ex("InfraredTask", INFRARED_TASK_STACK_SIZE, NULL, infrared);
+    if(!infrared->task_thread) {
+        furi_hal_psram_free(infrared);
+        return NULL;
+    }
     infrared->file_path = furi_string_alloc();
     infrared->button_name = furi_string_alloc();
 
@@ -305,7 +312,7 @@ static void infrared_free(InfraredApp* infrared) {
     furi_string_free(infrared->file_path);
     furi_string_free(infrared->button_name);
 
-    free(infrared);
+    furi_hal_psram_free(infrared);
 }
 
 InfraredErrorCode infrared_add_remote_with_button(
@@ -608,6 +615,7 @@ int32_t infrared_app(void* p) {
     }
 
     InfraredApp* infrared = infrared_alloc();
+    if(!infrared) return 0;
 
     infrared_load_settings(infrared);
     infrared_make_app_folder(infrared);

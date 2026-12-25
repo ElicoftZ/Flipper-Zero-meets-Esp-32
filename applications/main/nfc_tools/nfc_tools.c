@@ -7,6 +7,7 @@
 // loader (same path the app list uses) and exits.
 
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <gui/gui.h>
 #include <gui/view_dispatcher.h>
 #include <gui/modules/submenu.h>
@@ -92,9 +93,9 @@ static bool nfc_tools_back_event_callback(void* context) {
 int32_t nfc_tools_app(void* p) {
     const char* args = p;
 
-    NfcToolsApp* app = malloc(sizeof(NfcToolsApp));
+    NfcToolsApp* app =
+        furi_hal_psram_calloc_gate(1, sizeof(NfcToolsApp), 1, NULL, NULL, NULL);
     if(!app) return 0;
-    memset(app, 0, sizeof(NfcToolsApp));
 
     app->gui = furi_record_open(RECORD_GUI);
     app->view_dispatcher = view_dispatcher_alloc();
@@ -140,6 +141,6 @@ int32_t nfc_tools_app(void* p) {
     submenu_free(app->submenu);
     view_dispatcher_free(app->view_dispatcher);
     furi_record_close(RECORD_GUI);
-    free(app);
+    furi_hal_psram_free(app);
     return 0;
 }

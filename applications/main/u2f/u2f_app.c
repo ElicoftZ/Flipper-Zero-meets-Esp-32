@@ -1,4 +1,5 @@
 #include "u2f_app_i.h"
+#include <furi_hal_memory.h>
 #include "u2f_data.h"
 #include <furi.h>
 #include <furi_hal.h>
@@ -22,7 +23,8 @@ static void u2f_app_tick_event_callback(void* context) {
 }
 
 U2fApp* u2f_app_alloc(void) {
-    U2fApp* app = malloc(sizeof(U2fApp));
+    U2fApp* app = furi_hal_psram_calloc_gate(1, sizeof(U2fApp), 1, NULL, NULL, NULL);
+    if(!app) return NULL;
 
     app->gui = furi_record_open(RECORD_GUI);
     app->notifications = furi_record_open(RECORD_NOTIFICATION);
@@ -81,12 +83,13 @@ void u2f_app_free(U2fApp* app) {
     furi_record_close(RECORD_GUI);
     furi_record_close(RECORD_NOTIFICATION);
 
-    free(app);
+    furi_hal_psram_free(app);
 }
 
 int32_t u2f_app(void* p) {
     UNUSED(p);
     U2fApp* u2f_app = u2f_app_alloc();
+    if(!u2f_app) return 0;
 
     view_dispatcher_run(u2f_app->view_dispatcher);
 

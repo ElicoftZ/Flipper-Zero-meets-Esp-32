@@ -282,11 +282,11 @@ void R_InitSpriteDefs (char** namelist)
 vissprite_t*	vissprites = NULL;
 vissprite_t*	vissprite_p;
 
-#include <esp_heap_caps.h>
+#include <furi_hal_memory.h>
 void R_AllocVissprites(void)
 {
     if (!vissprites)
-        vissprites = heap_caps_calloc(MAXVISSPRITES, sizeof(vissprite_t), MALLOC_CAP_SPIRAM);
+        vissprites = furi_hal_psram_calloc_prefer(MAXVISSPRITES, sizeof(vissprite_t), NULL);
 }
 int		newvissprite;
 

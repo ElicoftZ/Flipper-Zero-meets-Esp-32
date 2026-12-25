@@ -6,6 +6,7 @@
 #include <freertos/task.h>
 #include <furi_hal.h>
 #include <furi_hal_gps.h>
+#include <furi_hal_memory.h>
 #include <furi_hal_rtc.h>
 #include <storage/storage.h>
 #include <stdio.h>
@@ -915,12 +916,13 @@ static int32_t wd_worker(void* context) {
 /* ------------------------------------------------------------------------- */
 
 WlanWardrive* wlan_wardrive_alloc(void) {
-    WlanWardrive* wardrive = malloc(sizeof(WlanWardrive));
+    bool used_psram = false;
+    WlanWardrive* wardrive =
+        furi_hal_psram_calloc_gate(1, sizeof(WlanWardrive), 1, &used_psram, NULL, NULL);
     if(!wardrive) return NULL;
-    memset(wardrive, 0, sizeof(WlanWardrive));
     wardrive->lock = furi_mutex_alloc(FuriMutexTypeNormal);
     if(!wardrive->lock) {
-        free(wardrive);
+        furi_hal_psram_free(wardrive);
         return NULL;
     }
     return wardrive;
@@ -1089,7 +1091,7 @@ void wlan_wardrive_free(WlanWardrive* wardrive) {
     if(!wardrive) return;
     wlan_wardrive_stop(wardrive);
     furi_mutex_free(wardrive->lock);
-    free(wardrive);
+    furi_hal_psram_free(wardrive);
 }
 
 void wlan_wardrive_get_status(WlanWardrive* wardrive, WlanWardriveStatus* out) {

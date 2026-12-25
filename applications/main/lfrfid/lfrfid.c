@@ -1,4 +1,5 @@
 #include "lfrfid_i.h"
+#include <furi_hal_memory.h>
 #include <dolphin/dolphin.h>
 #include <furi_hal.h> /* BOARD_HAS_RFID */
 
@@ -59,7 +60,8 @@ static void rpc_command_callback(const RpcAppSystemEvent* event, void* context) 
 }
 
 static LfRfid* lfrfid_alloc(void) {
-    LfRfid* lfrfid = malloc(sizeof(LfRfid));
+    LfRfid* lfrfid = furi_hal_psram_calloc_gate(1, sizeof(LfRfid), 1, NULL, NULL, NULL);
+    if(!lfrfid) return NULL;
 
     lfrfid->storage = furi_record_open(RECORD_STORAGE);
     lfrfid->dialogs = furi_record_open(RECORD_DIALOGS);
@@ -69,10 +71,31 @@ static LfRfid* lfrfid_alloc(void) {
     lfrfid->file_path = furi_string_alloc_set(LFRFID_APP_FOLDER);
 
     lfrfid->dict = protocol_dict_alloc(lfrfid_protocols, LFRFIDProtocolMax);
+    if(!lfrfid->dict) {
+        furi_string_free(lfrfid->file_name);
+        furi_string_free(lfrfid->raw_file_name);
+        furi_string_free(lfrfid->file_path);
+        furi_record_close(RECORD_STORAGE);
+        furi_record_close(RECORD_DIALOGS);
+        furi_hal_psram_free(lfrfid);
+        return NULL;
+    }
 
     size_t size = protocol_dict_get_max_data_size(lfrfid->dict);
-    lfrfid->new_key_data = (uint8_t*)malloc(size);
-    lfrfid->old_key_data = (uint8_t*)malloc(size);
+    lfrfid->new_key_data = furi_hal_psram_alloc_prefer(size, NULL);
+    lfrfid->old_key_data = furi_hal_psram_alloc_prefer(size, NULL);
+    if(!lfrfid->new_key_data || !lfrfid->old_key_data) {
+        furi_hal_psram_free(lfrfid->new_key_data);
+        furi_hal_psram_free(lfrfid->old_key_data);
+        protocol_dict_free(lfrfid->dict);
+        furi_string_free(lfrfid->file_name);
+        furi_string_free(lfrfid->raw_file_name);
+        furi_string_free(lfrfid->file_path);
+        furi_record_close(RECORD_STORAGE);
+        furi_record_close(RECORD_DIALOGS);
+        furi_hal_psram_free(lfrfid);
+        return NULL;
+    }
 
     lfrfid->lfworker = lfrfid_worker_alloc(lfrfid->dict);
 
@@ -143,8 +166,8 @@ static void lfrfid_free(LfRfid* lfrfid) {
         rpc_system_app_send_exited(lfrfid->rpc_ctx);
     }
 
-    free(lfrfid->new_key_data);
-    free(lfrfid->old_key_data);
+    furi_hal_psram_free(lfrfid->new_key_data);
+    furi_hal_psram_free(lfrfid->old_key_data);
 
     // Submenu
     view_dispatcher_remove_view(lfrfid->view_dispatcher, LfRfidViewSubmenu);
@@ -191,7 +214,7 @@ static void lfrfid_free(LfRfid* lfrfid) {
     furi_record_close(RECORD_STORAGE);
     furi_record_close(RECORD_DIALOGS);
 
-    free(lfrfid);
+    furi_hal_psram_free(lfrfid);
 }
 
 int32_t lfrfid_app(void* p) {
@@ -210,6 +233,7 @@ int32_t lfrfid_app(void* p) {
     return 0;
 #endif
     LfRfid* app = lfrfid_alloc();
+    if(!app) return 0;
     char* args = p;
 
     lfrfid_make_app_folder(app);

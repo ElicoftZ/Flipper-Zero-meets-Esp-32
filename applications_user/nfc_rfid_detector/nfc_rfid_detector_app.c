@@ -1,4 +1,5 @@
 #include "nfc_rfid_detector_app_i.h"
+#include <furi_hal_memory.h>
 
 #include <furi.h>
 #include <furi_hal.h>
@@ -22,7 +23,9 @@ static void nfc_rfid_detector_app_tick_event_callback(void* context) {
 }
 
 NfcRfidDetectorApp* nfc_rfid_detector_app_alloc() {
-    NfcRfidDetectorApp* app = malloc(sizeof(NfcRfidDetectorApp));
+    NfcRfidDetectorApp* app =
+        furi_hal_psram_calloc_gate(1, sizeof(NfcRfidDetectorApp), 1, NULL, NULL, NULL);
+    if(!app) return NULL;
 
     // NFC HAL handshake state — stop() must not release an unacquired mutex
     app->nfc_acquired = false;
@@ -95,12 +98,13 @@ void nfc_rfid_detector_app_free(NfcRfidDetectorApp* app) {
     // Close records
     furi_record_close(RECORD_GUI);
 
-    free(app);
+    furi_hal_psram_free(app);
 }
 
 int32_t nfc_rfid_detector_app(void* p) {
     UNUSED(p);
     NfcRfidDetectorApp* nfc_rfid_detector_app = nfc_rfid_detector_app_alloc();
+    if(!nfc_rfid_detector_app) return 0;
 
     view_dispatcher_run(nfc_rfid_detector_app->view_dispatcher);
 

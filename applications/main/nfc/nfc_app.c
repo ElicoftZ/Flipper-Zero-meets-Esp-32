@@ -1,4 +1,5 @@
 #include "nfc_app_i.h"
+#include <furi_hal_memory.h>
 #include "api/nfc_app_api_interface.h"
 #include "helpers/protocol_support/nfc_protocol_support.h"
 #include "chameleon/chameleon.h"
@@ -43,7 +44,8 @@ static void nfc_app_rpc_command_callback(const RpcAppSystemEvent* event, void* c
 }
 
 NfcApp* nfc_app_alloc(void) {
-    NfcApp* instance = malloc(sizeof(NfcApp));
+    NfcApp* instance = furi_hal_psram_calloc_gate(1, sizeof(NfcApp), 1, NULL, NULL, NULL);
+    if(!instance) return NULL;
 
     /* malloc() does not zero, and every one of these handles is tested
      * before it is first assigned: the crack scene stops whatever
@@ -70,7 +72,7 @@ NfcApp* nfc_app_alloc(void) {
          * fail on its own, and it fails only when the board is out of RAM. */
         scene_manager_free(instance->scene_manager);
         view_dispatcher_free(instance->view_dispatcher);
-        free(instance);
+        furi_hal_psram_free(instance);
         return NULL;
     }
 
@@ -183,7 +185,7 @@ void nfc_app_free(NfcApp* instance) {
     mf_classic_key_cache_free(instance->mfc_key_cache);
     nfc_supported_cards_free(instance->nfc_supported_cards);
     if(instance->protocol_support) {
-        nfc_protocol_support_free(instance);
+        nfc_protocol_support_furi_hal_psram_free(instance);
     }
 
     // Nfc device
@@ -253,7 +255,7 @@ void nfc_app_free(NfcApp* instance) {
     furi_string_free(instance->file_path);
     furi_string_free(instance->file_name);
 
-    free(instance);
+    furi_hal_psram_free(instance);
 }
 
 void nfc_text_store_set(NfcApp* nfc, const char* text, ...) {
@@ -575,7 +577,7 @@ int32_t nfc_app(void* p) {
      * it. */
     const bool launched_over_rpc = args && strncmp(args, "RPC ", 4) == 0;
     const bool bt_released = bt_up && !launched_over_rpc &&
-                             heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < (56 * 1024);
+                             furi_hal_memory_sram_free() < (56 * 1024);
     if(bt_released) {
         FURI_LOG_I("NfcApp", "Releasing BLE stack to free RAM for NFC");
         bt_stop_stack(bt);
@@ -590,8 +592,8 @@ int32_t nfc_app(void* p) {
      * app allocates ~14 KB in small pieces, and the GUI strings it grows on
      * the way in abort the firmware if a realloc fails. The loader has
      * already taken its own share, so check what is actually left. */
-    const size_t ram_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    const size_t ram_big = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    const size_t ram_free = furi_hal_memory_sram_free();
+    const size_t ram_big = furi_hal_memory_sram_largest();
     /* After a local BLE stop the board settles around ~44 KB free internal
      * (thread stack included), which is enough for nfc_app_alloc(); the old
      * 48 KB/12 KB gate rejected exactly that BLE-on case with "Not enough RAM". */

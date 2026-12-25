@@ -4,7 +4,6 @@
 #include <furi_hal_memory.h>
 #include <storage/storage.h>
 
-#include <esp_heap_caps.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -126,9 +125,10 @@ static bool python_read_file(const char* path, char** out_src, size_t* out_size,
             break;
         }
 
-        src = malloc((size_t)size + 1);
+        bool src_psram = false;
+        src = furi_hal_psram_alloc_prefer((size_t)size + 1, &src_psram);
         if(!src) {
-            snprintf(err, err_size, "no memory for script");
+            snprintf(err, err_size, "not enough RAM for script");
             break;
         }
 
@@ -142,7 +142,7 @@ static bool python_read_file(const char* path, char** out_src, size_t* out_size,
         }
         if(total != (size_t)size) {
             snprintf(err, err_size, "short read (%u/%u)", (unsigned)total, (unsigned)size);
-            free(src);
+            furi_hal_psram_free(src);
             src = NULL;
             break;
         }
@@ -207,30 +207,35 @@ static int32_t python_worker(void* context) {
     const size_t heap_candidates_count =
         use_psram ? sizeof(heap_candidates_psram) / sizeof(heap_candidates_psram[0]) :
                     sizeof(heap_candidates_internal) / sizeof(heap_candidates_internal[0]);
-    const uint32_t heap_caps =
-        use_psram ? (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) :
-                    (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     void* heap = NULL;
     size_t heap_size = 0;
-    const size_t largest_before = heap_caps_get_largest_free_block(heap_caps);
+    bool heap_in_psram = false;
     for(size_t i = 0; i < heap_candidates_count; i++) {
-        if(heap_candidates[i] > largest_before) continue;
-        heap = heap_caps_malloc(heap_candidates[i], heap_caps);
+        bool used_psram = false;
+        FuriHalPsramStatus psram_status = FuriHalPsramNoPsram;
+        heap = furi_hal_psram_alloc_gate(
+            heap_candidates[i],
+            heap_candidates[i],
+            &used_psram,
+            NULL,
+            &psram_status);
         if(heap) {
             heap_size = heap_candidates[i];
+            heap_in_psram = used_psram;
             break;
         }
     }
     if(!heap) {
-        free(file_src);
+        furi_hal_psram_free(file_src);
         char msg[160];
         snprintf(
             msg,
             sizeof(msg),
             "not enough contiguous RAM for MicroPython\n"
-            "need %u KB heap, largest free block %u KB\n",
+            "need %u KB heap, largest free block %u KB (SRAM) / %u KB (PSRAM)\n",
             (unsigned)(PYTHON_HEAP_MIN / 1024),
-            (unsigned)(heap_caps_get_largest_free_block(heap_caps) / 1024));
+            (unsigned)(furi_hal_memory_sram_largest() / 1024),
+            (unsigned)(furi_hal_psram_largest() / 1024));
         python_runtime_output_push(runtime, msg, strlen(msg));
         runtime->state = PythonRunError;
         runtime->heartbeat = furi_get_tick();
@@ -239,10 +244,11 @@ static int32_t python_worker(void* context) {
 
     FURI_LOG_I(
         TAG,
-        "MicroPython heap %u KB in %s (largest block before alloc %u KB)",
+        "MicroPython heap %u KB in %s (free SRAM %u KB, PSRAM %u KB)",
         (unsigned)(heap_size / 1024),
-        use_psram ? "PSRAM" : "internal",
-        (unsigned)(largest_before / 1024));
+        heap_in_psram ? "PSRAM" : "internal",
+        (unsigned)(furi_hal_memory_sram_free() / 1024),
+        (unsigned)(furi_hal_psram_free_size() / 1024));
 
     volatile uint32_t stack_marker = 0;
     mp_embed_init(heap, heap_size, (void*)&stack_marker);
@@ -252,8 +258,8 @@ static int32_t python_worker(void* context) {
 
     s_output_runtime = NULL;
     mp_embed_deinit();
-    free(file_src);
-    heap_caps_free(heap);
+    furi_hal_psram_free(file_src);
+    furi_hal_psram_free(heap);
 
     if(runtime->stop_requested) {
         runtime->state = PythonRunStopped;
@@ -272,12 +278,14 @@ static int32_t python_worker(void* context) {
 }
 
 PythonRuntime* python_runtime_alloc(void) {
-    PythonRuntime* runtime = malloc(sizeof(PythonRuntime));
+    bool used_psram = false;
+    FuriHalPsramStatus psram_status = FuriHalPsramNoPsram;
+    PythonRuntime* runtime = furi_hal_psram_calloc_gate(
+        1, sizeof(PythonRuntime), 1, &used_psram, NULL, &psram_status);
     if(!runtime) return NULL;
-    memset(runtime, 0, sizeof(PythonRuntime));
     runtime->lock = furi_mutex_alloc(FuriMutexTypeNormal);
     if(!runtime->lock) {
-        free(runtime);
+        furi_hal_psram_free(runtime);
         return NULL;
     }
     runtime->state = PythonRunIdle;
@@ -306,7 +314,7 @@ void python_runtime_free(PythonRuntime* runtime) {
         furi_mutex_free(runtime->lock);
         runtime->lock = NULL;
     }
-    free(runtime);
+    furi_hal_psram_free(runtime);
 }
 
 static bool python_runtime_launch(
@@ -332,6 +340,8 @@ static bool python_runtime_launch(
     if(!runtime->thread) {
         runtime->source = NULL;
         runtime->state = PythonRunError;
+        static const char msg[] = "Not enough RAM for script worker\n";
+        python_runtime_output_push(runtime, msg, sizeof(msg) - 1);
         return false;
     }
 

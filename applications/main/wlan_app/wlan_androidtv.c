@@ -17,7 +17,6 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <freertos/queue.h>
-#include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <furi_hal_memory.h>
 #include <sdkconfig.h>
@@ -1173,8 +1172,8 @@ static void atv_worker(void* ctx) {
 // ===========================================================================
 WlanAndroidTv* wlan_androidtv_alloc(void) {
     wlan_hal_heap_trace(TAG, "ATV", "open");
-    const size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    const size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    const size_t free_internal = furi_hal_memory_sram_free();
+    const size_t largest_internal = furi_hal_memory_sram_largest();
     const size_t min_free =
         furi_hal_internal_budget(ATV_MIN_FREE_INTERNAL, ATV_PSRAM_MIN_FREE_INTERNAL);
     const size_t min_largest =
@@ -1231,7 +1230,7 @@ WlanAndroidTv* wlan_androidtv_alloc(void) {
         &stack_psram,
         &stack_actual,
         &alloc_status);
-    a->task_buf = heap_caps_malloc(sizeof(StaticTask_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    a->task_buf = furi_hal_memory_alloc_critical(sizeof(StaticTask_t));
     a->cmd_queue = xQueueCreate(2, sizeof(AtvCmdType));
     a->key_queue = xQueueCreate(16, sizeof(int));
 

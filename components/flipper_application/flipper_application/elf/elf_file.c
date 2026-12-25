@@ -6,10 +6,7 @@
 #include "../api_hashtable/api_hashtable.h"
 
 #include <furi.h>
-
-#ifdef ESP_PLATFORM
-#include <esp_heap_caps.h>
-#endif
+#include <furi_hal_memory.h>
 
 #include <stdlib.h>
 #include <string.h>
@@ -28,17 +25,68 @@
 #define FURI_LOG_D(...)
 #endif
 
-#if defined(ESP_PLATFORM) && defined(CONFIG_SPIRAM)
-/* PSRAM-first allocation: keeps internal DRAM free for FreeRTOS objects,
- * I2C/SPI command links, etc. Falls back to default heap if PSRAM full. */
-static inline void* elf_psram_malloc(size_t size) {
-    void* p = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if(!p) p = malloc(size);
+#if defined(ESP_PLATFORM)
+#define ELF_INTERNAL_DATA_CAPS (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
+#define ELF_INTERNAL_EXEC_CAPS (MALLOC_CAP_EXEC | MALLOC_CAP_8BIT)
+#else
+#define ELF_INTERNAL_DATA_CAPS 0
+#define ELF_INTERNAL_EXEC_CAPS 0
+#endif
+
+/* PSRAM-first allocations routed through the shared memory core: data/BSS
+ * and executable sections use PSRAM when it is present (the CPU reaches it
+ * through the instruction-bus alias in PSRAM_DATA_TO_INST), otherwise they
+ * fall back to internal SRAM without eating the fixed DMA reserve. Executable
+ * fallback on no-PSRAM boards uses internal executable memory. Every failure
+ * returns NULL cleanly so the loader reports Not enough RAM instead of
+ * faulting mid-load. */
+static void* elf_alloc_region(size_t size, size_t alignment, bool executable, const char* what) {
+    bool used_psram = false;
+    FuriHalPsramStatus status = FuriHalPsramNoPsram;
+    void* p = furi_hal_psram_aligned_alloc_gate(
+        size,
+        alignment ? alignment : 1,
+        executable ? ELF_INTERNAL_EXEC_CAPS : ELF_INTERNAL_DATA_CAPS,
+        &used_psram,
+        &status);
+    if(!p) {
+        FURI_LOG_W(
+            TAG,
+            "%s: %u bytes allocation failed (%s)",
+            what,
+            (unsigned)size,
+            furi_hal_psram_status_text(status));
+    } else {
+        FURI_LOG_D(
+            TAG,
+            "%s: %u bytes in %s",
+            what,
+            (unsigned)size,
+            used_psram ? "PSRAM" : "internal SRAM");
+    }
     return p;
 }
+
+static void* elf_alloc_cache(size_t size, const char* what) {
+#ifdef ESP_PLATFORM
+    bool used_psram = false;
+    FuriHalPsramStatus status = FuriHalPsramNoPsram;
+    void* p = furi_hal_psram_alloc_gate(
+        size, size, &used_psram, NULL, &status);
+    if(!p) {
+        FURI_LOG_W(
+            TAG,
+            "%s: %u bytes allocation failed (%s)",
+            what,
+            (unsigned)size,
+            furi_hal_psram_status_text(status));
+    }
+    return p;
 #else
-#define elf_psram_malloc(size) malloc(size)
+    (void)what;
+    return malloc(size);
 #endif
+}
 
 #define ELF_INVALID_ADDRESS 0xFFFFFFFF
 
@@ -94,9 +142,11 @@ static ELFSection* elf_file_get_section(ELFFile* elf, const char* name) {
 static ELFSection* elf_file_get_or_put_section(ELFFile* elf, const char* name) {
     ELFSection* section_p = elf_file_get_section(elf, name);
     if(!section_p) {
+        char* key = strdup(name);
+        if(!key) return NULL;
         ELFSectionDict_set_at(
             elf->sections,
-            strdup(name),
+            key,
             (ELFSection){
                 .data = NULL,
                 .sec_idx = 0,
@@ -444,7 +494,7 @@ static bool elf_relocate(ELFFile* elf, ELFSection* s) {
         /* Read ALL relocation entries at once into RAM (bulk read).
          * This avoids thousands of individual 12-byte SD card reads. */
         size_t rela_size = relEntries * sizeof(Elf32_Rela);
-        Elf32_Rela* rela_table = elf_psram_malloc(rela_size);
+        Elf32_Rela* rela_table = elf_alloc_cache(rela_size, "relocation table");
         if(!rela_table) {
             FURI_LOG_E(TAG, "Failed to alloc %u bytes for RELA table", (unsigned)rela_size);
             return false;
@@ -453,7 +503,7 @@ static bool elf_relocate(ELFFile* elf, ELFSection* s) {
         if(!storage_file_seek(elf->fd, s->rel_offset, true) ||
            storage_file_read(elf->fd, rela_table, rela_size) != rela_size) {
             FURI_LOG_E(TAG, "Failed to read RELA table");
-            free(rela_table);
+            furi_hal_psram_free(rela_table);
             return false;
         }
 
@@ -480,7 +530,7 @@ static bool elf_relocate(ELFFile* elf, ELFSection* s) {
                 if(!elf_read_symbol(elf, symEntry, &sym, symbol_name)) {
                     FURI_LOG_E(TAG, "  symbol read fail for entry %d", symEntry);
                     furi_string_free(symbol_name);
-                    free(rela_table);
+                    furi_hal_psram_free(rela_table);
                     return false;
                 }
 
@@ -504,7 +554,7 @@ static bool elf_relocate(ELFFile* elf, ELFSection* s) {
             }
         }
         furi_string_free(symbol_name);
-        free(rela_table);
+        furi_hal_psram_free(rela_table);
 
         FURI_LOG_I(TAG, "Relocation: %u OK, %u FAILED out of %u",
             (unsigned)resolved_ok, (unsigned)resolved_fail, (unsigned)relEntries);
@@ -530,12 +580,24 @@ typedef enum {
 } SectionType;
 
 static bool elf_load_debug_link(ELFFile* elf, Elf32_Shdr* section_header) {
-    elf->debug_link_info.debug_link_size = section_header->sh_size;
-    elf->debug_link_info.debug_link = malloc(section_header->sh_size);
+    if(section_header->sh_size == 0) {
+        elf->debug_link_info.debug_link_size = 0;
+        elf->debug_link_info.debug_link = NULL;
+        return true;
+    }
 
-    return storage_file_seek(elf->fd, section_header->sh_offset, true) &&
-           storage_file_read(elf->fd, elf->debug_link_info.debug_link, section_header->sh_size) ==
-               section_header->sh_size;
+    uint8_t* link = elf_alloc_cache(section_header->sh_size, "debug link");
+    if(!link) return false;
+
+    if(!storage_file_seek(elf->fd, section_header->sh_offset, true) ||
+       storage_file_read(elf->fd, link, section_header->sh_size) != section_header->sh_size) {
+        furi_hal_psram_free(link);
+        return false;
+    }
+
+    elf->debug_link_info.debug_link_size = section_header->sh_size;
+    elf->debug_link_info.debug_link = link;
+    return true;
 }
 
 static bool str_prefix(const char* str, const char* prefix) {
@@ -564,21 +626,8 @@ static ELFLoadSectionResult
 #ifdef ESP_PLATFORM
     const bool section_exec = (section_header->sh_flags & SHF_EXECINSTR) != 0;
     const size_t alignment = section_header->sh_addralign ? section_header->sh_addralign : 1;
-#ifdef CONFIG_SPIRAM
-    section->data = heap_caps_aligned_alloc(alignment, section_header->sh_size, MALLOC_CAP_SPIRAM);
-#endif
-    if(!section->data && !section_exec) {
-        section->data = heap_caps_aligned_alloc(
-            alignment, section_header->sh_size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    }
-    if(!section->data && section_exec) {
-#if defined(CONFIG_IDF_TARGET_ESP32S3) && !defined(CONFIG_SPIRAM) && defined(CONFIG_ESP_SYSTEM_MEMPROT_FEATURE)
-        return ELFLoadSectionResultUnsupportedCode;
-#else
-        section->data = heap_caps_aligned_alloc(
-            alignment, section_header->sh_size, MALLOC_CAP_EXEC | MALLOC_CAP_8BIT);
-#endif
-    }
+    section->data = elf_alloc_region(
+        section_header->sh_size, alignment, section_exec, "ELF section");
 #else
     section->data = aligned_malloc(section_header->sh_size, section_header->sh_addralign);
 #endif
@@ -647,6 +696,11 @@ static SectionTypeInfo elf_preload_section(
     // Load allocable section
     if(section_header->sh_flags & SHF_ALLOC) {
         ELFSection* section_p = elf_file_get_or_put_section(elf, name);
+        if(!section_p) {
+            info.type = SectionTypeData;
+            info.result = ELFLoadSectionResultNoMemory;
+            return info;
+        }
         section_p->sec_idx = section_idx;
 
         if(section_header->sh_type == SHT_PREINIT_ARRAY) {
@@ -677,6 +731,10 @@ static SectionTypeInfo elf_preload_section(
         if(str_prefix(name, ".rela")) {
             name = name + strlen(".rela");
             ELFSection* section_p = elf_file_get_or_put_section(elf, name);
+            if(!section_p) {
+                info.result = ELFLoadSectionResultNoMemory;
+                return info;
+            }
             section_p->rel_count = section_header->sh_size / sizeof(Elf32_Rela);
             section_p->rel_offset = section_header->sh_offset;
             info.result = ELFLoadSectionResultSuccess;
@@ -684,6 +742,10 @@ static SectionTypeInfo elf_preload_section(
             // Fallback for SHT_REL (shouldn't happen on Xtensa, but be safe)
             name = name + strlen(".rel");
             ELFSection* section_p = elf_file_get_or_put_section(elf, name);
+            if(!section_p) {
+                info.result = ELFLoadSectionResultNoMemory;
+                return info;
+            }
             section_p->rel_count = section_header->sh_size / sizeof(Elf32_Rel);
             section_p->rel_offset = section_header->sh_offset;
             info.result = ELFLoadSectionResultSuccess;
@@ -702,12 +764,12 @@ static SectionTypeInfo elf_preload_section(
         elf->symbol_count = section_header->sh_size / sizeof(Elf32_Sym);
 
         /* Cache entire symbol table in RAM for fast lookup */
-        elf->sym_cache = elf_psram_malloc(section_header->sh_size);
+        elf->sym_cache = elf_alloc_cache(section_header->sh_size, "symbol cache");
         if(elf->sym_cache) {
             if(!storage_file_seek(elf->fd, section_header->sh_offset, true) ||
                storage_file_read(elf->fd, elf->sym_cache, section_header->sh_size) !=
                    section_header->sh_size) {
-                free(elf->sym_cache);
+                furi_hal_psram_free(elf->sym_cache);
                 elf->sym_cache = NULL;
             }
         }
@@ -724,15 +786,17 @@ static SectionTypeInfo elf_preload_section(
 
         /* Cache entire string table in RAM */
         elf->str_cache_size = section_header->sh_size;
-        elf->str_cache = elf_psram_malloc(section_header->sh_size);
+        elf->str_cache = elf_alloc_cache(section_header->sh_size, "string cache");
         if(elf->str_cache) {
             if(!storage_file_seek(elf->fd, section_header->sh_offset, true) ||
                storage_file_read(elf->fd, elf->str_cache, section_header->sh_size) !=
                    section_header->sh_size) {
-                free(elf->str_cache);
+                furi_hal_psram_free(elf->str_cache);
                 elf->str_cache = NULL;
                 elf->str_cache_size = 0;
             }
+        } else {
+            elf->str_cache_size = 0;
         }
 
         info.type = SectionTypeStrTab;
@@ -803,8 +867,13 @@ static void elf_file_call_section_list(ELFSection* section, bool reverse_order) 
 
 ELFFile* elf_file_alloc(Storage* storage, const ElfApiInterface* api_interface) {
     ELFFile* elf = malloc(sizeof(ELFFile));
+    if(!elf) return NULL;
     memset(elf, 0, sizeof(ELFFile));
     elf->fd = storage_file_alloc(storage);
+    if(!elf->fd) {
+        free(elf);
+        return NULL;
+    }
     elf->api_interface = api_interface;
     ELFSectionDict_init(elf->sections);
     elf->init_array_called = false;
@@ -824,7 +893,7 @@ void elf_file_free(ELFFile* elf) {
             ELFSectionDict_next(it)) {
             const ELFSectionDict_itref_t* itref = ELFSectionDict_cref(it);
 #ifdef ESP_PLATFORM
-            if(itref->value.data) heap_caps_free(itref->value.data);
+            furi_hal_psram_free(itref->value.data);
 #else
             aligned_free(itref->value.data);
 #endif
@@ -835,11 +904,13 @@ void elf_file_free(ELFFile* elf) {
     }
 
     if(elf->debug_link_info.debug_link) {
-        free(elf->debug_link_info.debug_link);
+        furi_hal_psram_free(elf->debug_link_info.debug_link);
+        elf->debug_link_info.debug_link = NULL;
+        elf->debug_link_info.debug_link_size = 0;
     }
 
-    if(elf->sym_cache) free(elf->sym_cache);
-    if(elf->str_cache) free(elf->str_cache);
+    if(elf->sym_cache) furi_hal_psram_free(elf->sym_cache);
+    if(elf->str_cache) furi_hal_psram_free(elf->str_cache);
 
     elf_file_maybe_release_fd(elf);
     free(elf);
@@ -1124,7 +1195,13 @@ void elf_file_init_debug_info(ELFFile* elf, ELFDebugInfo* debug_info) {
 
     // init mmap
     debug_info->mmap_entry_count = ELFSectionDict_size(elf->sections);
-    debug_info->mmap_entries = malloc(sizeof(ELFMemoryMapEntry) * debug_info->mmap_entry_count);
+    debug_info->mmap_entries = debug_info->mmap_entry_count ?
+                                   malloc(sizeof(ELFMemoryMapEntry) * debug_info->mmap_entry_count) :
+                                   NULL;
+    if(!debug_info->mmap_entries) {
+        debug_info->mmap_entry_count = 0;
+        return;
+    }
     uint32_t mmap_entry_idx = 0;
 
     ELFSectionDict_it_t it;

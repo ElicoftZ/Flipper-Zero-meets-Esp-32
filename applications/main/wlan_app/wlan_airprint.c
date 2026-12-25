@@ -2,6 +2,7 @@
  * Siehe wlan_airprint.h. */
 
 #include "wlan_airprint.h"
+#include <furi_hal_memory.h>
 
 #include <wlan_hal.h>
 #include <furi.h>
@@ -579,14 +580,14 @@ static void save_document(
         storage_file_write(f, leftover + pre_from_leftover, leftover_len - pre_from_leftover);
         total += leftover_len - pre_from_leftover;
     }
-    uint8_t* buf = malloc(2048);
+    uint8_t* buf = furi_hal_psram_alloc_prefer(2048, NULL);
     if(buf) {
         int n;
         while((n = body_read(bd, buf, 2048)) > 0) {
             storage_file_write(f, buf, (size_t)n);
             total += (size_t)n;
         }
-        free(buf);
+        furi_hal_psram_free(buf);
     }
     storage_file_close(f);
     storage_file_free(f);
@@ -610,7 +611,7 @@ static uint32_t new_job(const char* job_name) {
 
 /* ── einen IPP-POST behandeln ───────────────────────────────────────────── */
 static void handle_ipp(int sock, Body* bd) {
-    uint8_t* ipp = malloc(4096);
+    uint8_t* ipp = furi_hal_psram_alloc_prefer(4096, NULL);
     if(!ipp) {
         send_simple(sock, "500 Internal Server Error", NULL);
         body_drain(bd);
@@ -645,7 +646,7 @@ static void handle_ipp(int sock, Body* bd) {
         resp_operation_group(ipp, &p);
         put_u8(ipp, &p, GRP_END);
         send_ipp(sock, ipp, p);
-        free(ipp);
+        furi_hal_psram_free(ipp);
         return;
     }
 
@@ -657,9 +658,9 @@ static void handle_ipp(int sock, Body* bd) {
         (unsigned)job_id, (unsigned)leftover_len);
 
     /* Antwort in einem separaten Puffer bauen (ipp trägt noch das Dokument). */
-    uint8_t* out = malloc(4096);
+    uint8_t* out = furi_hal_psram_alloc_prefer(4096, NULL);
     if(!out) {
-        free(ipp);
+        furi_hal_psram_free(ipp);
         return;
     }
     size_t p = 0;
@@ -752,13 +753,13 @@ static void handle_ipp(int sock, Body* bd) {
         break;
     }
 
-    free(out);
-    free(ipp);
+    furi_hal_psram_free(out);
+    furi_hal_psram_free(ipp);
 }
 
 /* ── eine Verbindung (HTTP/1.1 keep-alive) ──────────────────────────────── */
 static void handle_connection(int sock) {
-    SockBuf* sb = malloc(sizeof(SockBuf));
+    SockBuf* sb = furi_hal_psram_alloc_prefer(sizeof(SockBuf), NULL);
     if(!sb) return;
     sb_init(sb, sock);
 
@@ -834,7 +835,7 @@ static void handle_connection(int sock) {
     }
 
 done:
-    free(sb);
+    furi_hal_psram_free(sb);
 }
 
 /* ── Server-Task ────────────────────────────────────────────────────────── */
@@ -1125,7 +1126,7 @@ static void mdns_send_mcast(int sock, const uint8_t* buf, size_t len) {
 }
 
 static void mdns_send_announce(int sock) {
-    uint8_t* out = malloc(4096);
+    uint8_t* out = furi_hal_psram_alloc_prefer(4096, NULL);
     if(!out) return;
     MdnsWriter w;
     mdns_writer_init(&w, out, 4096);
@@ -1142,7 +1143,7 @@ static void mdns_send_announce(int sock) {
     mdns_add_a(&w);
     mdns_writer_finish(&w);
     if(w.rrcount > 0) mdns_send_mcast(sock, out, w.overflow ? w.good_len : w.len);
-    free(out);
+    furi_hal_psram_free(out);
 }
 
 static void mdns_handle_query(int sock, const uint8_t* pkt, int len, const struct sockaddr_in* src) {
@@ -1188,7 +1189,7 @@ static void mdns_handle_query(int sock, const uint8_t* pkt, int len, const struc
         }
     }
 
-    uint8_t* out = malloc(4096);
+    uint8_t* out = furi_hal_psram_alloc_prefer(4096, NULL);
     if(!out) return;
     MdnsWriter w;
     mdns_writer_init(&w, out, 4096);
@@ -1221,7 +1222,7 @@ static void mdns_handle_query(int sock, const uint8_t* pkt, int len, const struc
             mdns_send_mcast(sock, out, olen);
         }
     }
-    free(out);
+    furi_hal_psram_free(out);
 }
 
 static void mdns_task(void* arg) {
@@ -1264,7 +1265,7 @@ static void mdns_task(void* arg) {
     FURI_LOG_I(TAG, "mDNS responder on %s:%u (%u instance(s))", s_ip, (unsigned)MDNS_PORT,
                (unsigned)s_mdns_inst_count);
 
-    uint8_t* rx = malloc(1500);
+    uint8_t* rx = furi_hal_psram_alloc_prefer(1500, NULL);
     if(!rx) {
         close(sock);
         goto done;
@@ -1282,7 +1283,7 @@ static void mdns_task(void* arg) {
             announce_left--;
         }
     }
-    free(rx);
+    furi_hal_psram_free(rx);
     close(sock);
     FURI_LOG_I(TAG, "mDNS responder stopped");
 done:
@@ -1438,7 +1439,7 @@ static void airprint_load_spam_names(void) {
         }
     }
 
-    char* buf = malloc(4096);
+    char* buf = furi_hal_psram_alloc_prefer(4096, NULL);
     if(buf) {
         size_t n = storage_file_read(f, buf, 4095);
         buf[n] = 0;
@@ -1456,7 +1457,7 @@ static void airprint_load_spam_names(void) {
             }
             line = strtok(NULL, "\r\n");
         }
-        free(buf);
+        furi_hal_psram_free(buf);
     }
     storage_file_close(f);
     storage_file_free(f);

@@ -331,7 +331,7 @@ bool wlan_airsnitch_start(void) {
         s_task_stack_bytes = stack_actual;
     }
     if(!s_task_tcb) {
-        s_task_tcb = heap_caps_malloc(sizeof(StaticTask_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        s_task_tcb = furi_hal_memory_alloc_critical(sizeof(StaticTask_t));
     }
     if(!s_task_stack || !s_task_stack_bytes || !s_task_tcb) {
         furi_hal_psram_free(s_scratch);

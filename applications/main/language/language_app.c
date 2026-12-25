@@ -1,4 +1,5 @@
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <locale/locale.h>
 #include <gui/gui.h>
 #include <gui/view.h>
@@ -134,7 +135,8 @@ static bool language_input_callback(InputEvent* event, void* context) {
 
 int32_t language_app(void* p) {
     UNUSED(p);
-    LanguageApp* app = malloc(sizeof(LanguageApp));
+    LanguageApp* app = furi_hal_psram_calloc_gate(1, sizeof(LanguageApp), 1, NULL, NULL, NULL);
+    if(!app) return 0;
 
     app->gui = furi_record_open(RECORD_GUI);
     app->view = view_alloc();
@@ -169,7 +171,7 @@ int32_t language_app(void* p) {
     view_dispatcher_free(app->view_dispatcher);
     view_free(app->view);
     furi_record_close(RECORD_GUI);
-    free(app);
+    furi_hal_psram_free(app);
 
     return 0;
 }

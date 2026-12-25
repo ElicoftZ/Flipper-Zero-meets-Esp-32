@@ -1,5 +1,7 @@
 #include "wl_def.h"
 
+#include <furi_hal_memory.h>
+
 int ChunksInFile;
 int PMSpriteStart;
 int PMSoundStart;
@@ -95,8 +97,15 @@ void PM_Startup()
         alignPadding++;
 
     PMPageDataSize = (size_t) pageDataSize + alignPadding;
-    PMPageData = (uint32_t *) malloc(PMPageDataSize);
-    CHECKMALLOCRESULT(PMPageData);
+    PMPageData = (uint32_t *) furi_hal_psram_alloc_prefer(PMPageDataSize, nullptr);
+    if(!PMPageData)
+    {
+        free(pageLengths);
+        free(pageOffsets);
+        fclose(file);
+        Quit("Not enough RAM for Wolf3D data (%u bytes)", (unsigned)PMPageDataSize);
+        return;
+    }
 
     PMPages = (uint8_t **) malloc((ChunksInFile + 1) * sizeof(uint8_t *));
     CHECKMALLOCRESULT(PMPages);
@@ -150,5 +159,6 @@ void PM_Startup()
 void PM_Shutdown()
 {
     free(PMPages);
-    free(PMPageData);
+    furi_hal_psram_free(PMPageData);
+    PMPageData = nullptr;
 }

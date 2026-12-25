@@ -515,7 +515,7 @@ int dlna_ssdp_scan(DlnaDevice* out, int max, uint32_t timeout_ms) {
     StackType_t* stack = furi_hal_psram_alloc_gate(
         stack_bytes, stack_bytes, &stack_psram, &stack_actual, &stack_status);
     StaticTask_t* tcb =
-        heap_caps_malloc(sizeof(StaticTask_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        furi_hal_memory_alloc_critical(sizeof(StaticTask_t));
     if(!stack || !stack_actual || !tcb) {
         furi_hal_psram_free(stack);
         furi_hal_psram_free(tcb);

@@ -1,4 +1,5 @@
 #include "../wlan_app.h"
+#include <furi_hal_memory.h>
 #include "../wlan_hal.h"
 #include "../wlan_pcap.h"
 #include "../wlan_handshake_parser.h"
@@ -690,7 +691,12 @@ void wlan_app_scene_handshake_on_enter(void* context) {
     app->handshake_deauth_count = 0;
 
     if(!s_pkt_pool) {
-        s_pkt_pool = malloc(sizeof(HsPkt) * HS_PKT_POOL_SIZE);
+        s_pkt_pool = furi_hal_psram_alloc_gate(
+            sizeof(HsPkt) * HS_PKT_POOL_SIZE,
+            sizeof(HsPkt) * HS_PKT_POOL_SIZE,
+            NULL,
+            NULL,
+            NULL);
     }
 
     if(s_use_channel_mode) {
@@ -885,7 +891,7 @@ void wlan_app_scene_handshake_on_exit(void* context) {
     }
 
     if(s_pkt_pool) {
-        free(s_pkt_pool);
+        furi_hal_psram_free(s_pkt_pool);
         s_pkt_pool = NULL;
     }
 

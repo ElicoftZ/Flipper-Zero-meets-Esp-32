@@ -4,6 +4,7 @@
 #include "../wlan_evil_portal_bridge.h"
 
 #include <storage/storage.h>
+#include <furi_hal_memory.h>
 #include <furi_hal_rtc.h>
 #include <datetime/datetime.h>
 #include <stdio.h>
@@ -17,6 +18,7 @@ static char* s_router_options = NULL;
 static char* s_template_html = NULL; // geladenes SD-Template, gehört der Scene
 static File* s_cred_file = NULL;
 static Storage* s_storage = NULL;
+static bool s_router_options_oom = false;
 
 static void ep_cred_cb(const char* user, const char* pwd, void* ctx) {
     WlanApp* app = ctx;
@@ -72,8 +74,9 @@ static void ep_action_cb(void* ctx) {
 }
 
 // Baut "<option>SSID</option>"-Liste aus einem Scan (nur passwortgeschützte
-// APs). Allokiert via malloc, Caller frees. NULL bei leer/Fehler.
+// APs). Allocated through the shared gate, caller frees. NULL on empty/error.
 static char* ep_build_router_options(void) {
+    s_router_options_oom = false;
     if(!wlan_hal_is_started()) {
         if(!wlan_hal_start()) return NULL;
     }
@@ -82,8 +85,11 @@ static char* ep_build_router_options(void) {
     wlan_hal_scan(&raw, &count, 32);
 
     size_t cap = 1024;
-    char* buf = malloc(cap);
+    bool used_psram = false;
+    size_t actual = 0;
+    char* buf = furi_hal_psram_alloc_gate(cap, cap, &used_psram, &actual, NULL);
     if(!buf) {
+        s_router_options_oom = true;
         if(raw) free(raw);
         return NULL;
     }
@@ -111,10 +117,19 @@ static char* ep_build_router_options(void) {
 
         size_t need = off + e * 2 + 32;
         if(need >= cap) {
-            cap = need * 2;
-            char* nb = realloc(buf, cap);
-            if(!nb) { free(buf); if(raw) free(raw); return NULL; }
+            const size_t new_cap = need * 2;
+            bool new_psram = false;
+            size_t new_actual = 0;
+            char* nb = furi_hal_psram_realloc_gate(
+                buf, cap, new_cap, new_cap, &new_psram, &new_actual, NULL);
+            if(!nb) {
+                s_router_options_oom = true;
+                furi_hal_psram_free(buf);
+                if(raw) free(raw);
+                return NULL;
+            }
             buf = nb;
+            cap = new_cap;
         }
         int n = snprintf(buf + off, cap - off,
             "<option value=\"%s\">%s</option>", esc, esc);
@@ -122,7 +137,7 @@ static char* ep_build_router_options(void) {
     }
     if(raw) free(raw);
     if(off == 0) {
-        free(buf);
+        furi_hal_psram_free(buf);
         return NULL;
     }
     return buf;
@@ -246,7 +261,7 @@ void wlan_app_scene_evil_portal_on_enter(void* context) {
     ep_open_cred_file(app);
 
     if(s_template_html) {
-        free(s_template_html);
+        furi_hal_psram_free(s_template_html);
         s_template_html = NULL;
     }
 
@@ -296,10 +311,15 @@ void wlan_app_scene_evil_portal_on_enter(void* context) {
         wlan_evil_portal_view_set_busy(
             app->evil_portal_view_obj, true, "Scanning APs...");
         if(s_router_options) {
-            free(s_router_options);
+            furi_hal_psram_free(s_router_options);
             s_router_options = NULL;
         }
         s_router_options = ep_build_router_options();
+        if(!s_router_options && s_router_options_oom) {
+            wlan_evil_portal_view_set_busy(
+                app->evil_portal_view_obj, true, "Not enough RAM");
+            return;
+        }
         wlan_evil_portal_view_set_busy(app->evil_portal_view_obj, false, NULL);
     }
 
@@ -405,11 +425,11 @@ void wlan_app_scene_evil_portal_on_exit(void* context) {
     ep_drain_cred_queue(app);
     ep_close_cred_file();
     if(s_router_options) {
-        free(s_router_options);
+        furi_hal_psram_free(s_router_options);
         s_router_options = NULL;
     }
     if(s_template_html) {
-        free(s_template_html);
+        furi_hal_psram_free(s_template_html);
         s_template_html = NULL;
     }
     wlan_evil_portal_view_set_busy(app->evil_portal_view_obj, false, NULL);

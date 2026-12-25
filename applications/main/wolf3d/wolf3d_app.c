@@ -19,6 +19,7 @@
 #include <esp_system.h>
 #include <esp_bt.h>
 #include <esp_heap_caps.h>
+#include <furi_hal_memory.h>
 #include <esp_lcd_panel_ops.h>
 #include <furi_hal_spi_bus.h>
 #include <furi_hal_speaker.h>
@@ -40,8 +41,54 @@ static bool wolf3d_assets_present(void) {
     return err == FSE_OK && (info.flags & FSF_DIRECTORY) == 0;
 }
 
+static bool wolf3d_have_ram(void) {
+    bool ok;
+    if(furi_hal_psram_available()) {
+        ok = furi_hal_psram_free_size() >= (2U * 1024U * 1024U) &&
+             furi_hal_psram_largest() >= (1024U * 1024U) &&
+             furi_hal_memory_sram_free_above_reserve() >= (24U * 1024U) &&
+             furi_hal_memory_sram_largest() >= (8U * 1024U);
+    } else {
+        ok = furi_hal_memory_sram_free_above_reserve() >= (256U * 1024U) &&
+             furi_hal_memory_sram_largest() >= (64U * 1024U);
+    }
+    FURI_LOG_I(
+        TAG,
+        "RAM gate: PSRAM free=%u largest=%u, SRAM free=%u largest=%u -> %s",
+        (unsigned)(furi_hal_psram_free_size() / 1024),
+        (unsigned)(furi_hal_psram_largest() / 1024),
+        (unsigned)(furi_hal_memory_sram_free_above_reserve() / 1024),
+        (unsigned)(furi_hal_memory_sram_largest() / 1024),
+        ok ? "ok" : "refuse");
+    return ok;
+}
+
+static void wolf3d_show_low_ram(void) {
+    DialogsApp* dialogs = furi_record_open(RECORD_DIALOGS);
+    DialogMessage* msg = dialog_message_alloc();
+    if(msg) {
+        dialog_message_set_header(msg, "Wolf3D", 64, 2, AlignCenter, AlignTop);
+        dialog_message_set_text(
+            msg,
+            "Not enough RAM to run.\nClose apps or reboot.",
+            64,
+            32,
+            AlignCenter,
+            AlignCenter);
+        dialog_message_set_buttons(msg, NULL, NULL, "OK");
+        dialog_message_show(dialogs, msg);
+        dialog_message_free(msg);
+    }
+    furi_record_close(RECORD_DIALOGS);
+}
+
 int32_t wolf3d_app(void* p) {
     UNUSED(p);
+
+    if(!wolf3d_have_ram()) {
+        wolf3d_show_low_ram();
+        return 0;
+    }
 
     Gui* gui = furi_record_open(RECORD_GUI);
     FuriPubSub* input_events = furi_record_open(RECORD_INPUT_EVENTS);

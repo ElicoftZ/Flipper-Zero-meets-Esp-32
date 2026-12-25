@@ -2,7 +2,7 @@
 
 #include <storage/storage.h>
 #include <furi.h>
-#include <esp_heap_caps.h>
+#include <furi_hal_memory.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -83,8 +83,9 @@ char* wlan_evil_portal_templates_load(
             size_t len = (size_t)fsize;
             // PSRAM: interner DRAM ist mit WiFi+httpd extrem knapp; das
             // Template (mehrere KB) darf nicht den internen Heap belegen.
-            buf = heap_caps_malloc(len + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-            if(!buf) buf = malloc(len + 1); // Fallback (Board ohne PSRAM)
+            // The shared gate keeps the DMA reserve and falls back to SRAM
+            // when PSRAM is absent or full.
+            buf = furi_hal_psram_alloc_prefer(len + 1, NULL);
             if(buf) {
                 size_t total = 0;
                 while(total < len) {
@@ -95,7 +96,7 @@ char* wlan_evil_portal_templates_load(
                 }
                 buf[total] = '\0';
                 if(total == 0) {
-                    free(buf);
+                    furi_hal_psram_free(buf);
                     buf = NULL;
                 } else if(out_len) {
                     *out_len = total;

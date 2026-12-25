@@ -1,4 +1,5 @@
 #include "../wlan_app.h"
+#include <furi_hal_memory.h>
 #include "../wlan_hal.h"
 #include <input/input.h>
 
@@ -269,7 +270,7 @@ static void portscan_worker_stop(void) {
     }
     /* Nobody can read the table any more: the worker is joined and the scene
      * clears s_scanning, so hand the ~2.5 KB back to the heap. */
-    free(s_open_ports);
+    furi_hal_psram_free(s_open_ports);
     s_open_ports = NULL;
     s_open_count = 0;
 }
@@ -282,7 +283,13 @@ static void portscan_start_scan(WlanApp* app, uint32_t ip) {
     s_progress = 0;
     s_open_count = 0;
     s_scan_complete = false;
-    s_open_ports = malloc(sizeof(WlanPortscanEntry) * WLAN_PORTSCAN_MAX_OPEN);
+    s_open_ports = furi_hal_psram_calloc_gate(
+        WLAN_PORTSCAN_MAX_OPEN,
+        sizeof(WlanPortscanEntry),
+        WLAN_PORTSCAN_MAX_OPEN,
+        NULL,
+        NULL,
+        NULL);
 
     WlanPortscanViewModel* model = view_get_model(app->view_portscan);
     memset(model, 0, sizeof(*model));
@@ -291,7 +298,7 @@ static void portscan_start_scan(WlanApp* app, uint32_t ip) {
         (unsigned)((ip >> 16) & 0xFF), (unsigned)((ip >> 24) & 0xFF));
     if(!s_open_ports) {
         model->scanning = false;
-        snprintf(model->status, sizeof(model->status), "Out of memory");
+        snprintf(model->status, sizeof(model->status), "Not enough RAM");
         view_commit_model(app->view_portscan, true);
         view_dispatcher_switch_to_view(app->view_dispatcher, WlanAppViewPortscan);
         s_scan_complete = true;

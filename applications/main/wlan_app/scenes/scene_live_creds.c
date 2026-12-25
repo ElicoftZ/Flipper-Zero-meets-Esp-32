@@ -1,4 +1,5 @@
 #include "../wlan_app.h"
+#include <furi_hal_memory.h>
 #include "../wlan_netcut.h"
 #include "../wlan_cred_sniff.h"
 #include "../wlan_html_inject.h"
@@ -198,7 +199,7 @@ static bool lc_disarm_and_restore(WlanApp* app) {
     lc_disarm_monitor(app);
     bool restore_triggered =
         wlan_netcut_apply(app->netcut, app->devices, (uint8_t)app->device_count);
-    free(s_lc_snap);
+    furi_hal_psram_free(s_lc_snap);
     s_lc_snap = NULL;
     return restore_triggered;
 }
@@ -231,16 +232,17 @@ void wlan_app_scene_live_creds_on_enter(void* context) {
      * esp_wifi_init had room — see wlan_app.c). */
     if(!wlan_app_ensure_cred_sniff(app)) {
         lc_disarm_monitor(app);
-        lc_show_error(app, "Out of memory");
+        lc_show_error(app, "Not enough RAM");
         return;
     }
 
     /* Reclaim any leftover from a previous visit before re-allocating. */
-    free(s_lc_snap);
-    s_lc_snap = malloc(sizeof(WlanCredEntry) * WLAN_CRED_RING_SIZE);
+    furi_hal_psram_free(s_lc_snap);
+    s_lc_snap = furi_hal_psram_calloc_gate(
+        WLAN_CRED_RING_SIZE, sizeof(WlanCredEntry), WLAN_CRED_RING_SIZE, NULL, NULL, NULL);
     if(!s_lc_snap) {
         lc_disarm_monitor(app);
-        lc_show_error(app, "Out of memory");
+        lc_show_error(app, "Not enough RAM");
         return;
     }
 

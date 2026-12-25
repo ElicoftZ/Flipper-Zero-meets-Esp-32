@@ -1,4 +1,5 @@
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <gui/gui.h>
 #include <input/input.h>
 #include <stdlib.h>
@@ -823,8 +824,12 @@ static void doom_state_init(PluginState* const plugin_state) {
     plugin_state->gun_fired = false;
 #ifdef SOUND
 
-    plugin_state->music_instance = malloc(sizeof(MusicPlayer));
-    plugin_state->music_instance->model = malloc(sizeof(MusicPlayerModel));
+    plugin_state->music_instance =
+        furi_hal_psram_calloc_gate(1, sizeof(MusicPlayer), 1, NULL, NULL, NULL);
+    if(!plugin_state->music_instance) return;
+    plugin_state->music_instance->model =
+        furi_hal_psram_calloc_gate(1, sizeof(MusicPlayerModel), 1, NULL, NULL, NULL);
+    if(!plugin_state->music_instance->model) return;
     memset(
         plugin_state->music_instance->model->duration_history,
         0xff,
@@ -963,7 +968,12 @@ static void doom_game_tick(PluginState* const plugin_state) {
 
 int32_t doom_app() {
     FuriMessageQueue* event_queue = furi_message_queue_alloc(8, sizeof(PluginEvent));
-    PluginState* plugin_state = malloc(sizeof(PluginState));
+    PluginState* plugin_state =
+        furi_hal_psram_calloc_gate(1, sizeof(PluginState), 1, NULL, NULL, NULL);
+    if(!plugin_state) {
+        furi_message_queue_free(event_queue);
+        return 255;
+    }
     doom_state_init(plugin_state);
     plugin_state->mutex = furi_mutex_alloc(FuriMutexTypeNormal);
 
@@ -971,7 +981,7 @@ int32_t doom_app() {
         FURI_LOG_E("Doom_game", "cannot create mutex\r\n");
         furi_record_close(RECORD_NOTIFICATION);
         furi_message_queue_free(event_queue);
-        free(plugin_state);
+        furi_hal_psram_free(plugin_state);
         return 255;
     }
     FuriTimer* timer =
@@ -1091,8 +1101,8 @@ int32_t doom_app() {
 #ifdef SOUND
     music_player_worker_free(plugin_state->music_instance->worker);
     furi_mutex_free(plugin_state->music_instance->model_mutex);
-    free(plugin_state->music_instance->model);
-    free(plugin_state->music_instance);
+    furi_hal_psram_free(plugin_state->music_instance->model);
+    furi_hal_psram_free(plugin_state->music_instance);
 #endif
     furi_record_close(RECORD_NOTIFICATION);
     furi_timer_free(timer);
@@ -1102,6 +1112,6 @@ int32_t doom_app() {
     view_port_free(view_port);
     furi_message_queue_free(event_queue);
     furi_mutex_release(plugin_state->mutex);
-    free(plugin_state);
+    furi_hal_psram_free(plugin_state);
     return 0;
 }

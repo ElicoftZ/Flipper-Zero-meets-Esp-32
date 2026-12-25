@@ -371,8 +371,8 @@ bool dlna_render_httpd_start(uint32_t local_ip) {
     if(!local_ip) return false;
     if(s_httpd_task) return true;
     wlan_hal_heap_trace(TAG, "Cast", "httpd open");
-    const size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    const size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    const size_t free_internal = furi_hal_memory_sram_free();
+    const size_t largest_internal = furi_hal_memory_sram_largest();
     const size_t min_free =
         furi_hal_internal_budget(HTTPD_MIN_FREE_INTERNAL, HTTPD_PSRAM_MIN_FREE_INTERNAL);
     const size_t min_largest =
@@ -428,7 +428,7 @@ bool dlna_render_httpd_start(uint32_t local_ip) {
         &stack_actual,
         &stack_status);
     s_httpd_stack_words = stack_actual / sizeof(StackType_t);
-    s_httpd_buf = heap_caps_malloc(sizeof(StaticTask_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    s_httpd_buf = furi_hal_memory_alloc_critical(sizeof(StaticTask_t));
     if(!s_httpd_stack || !s_httpd_stack_words || !s_httpd_buf) {
         if(s_httpd_stack) furi_hal_psram_free(s_httpd_stack);
         s_httpd_stack = NULL;
@@ -647,7 +647,7 @@ static void xml_escape_into(const char* src, char* dst) {
 /* Allocate an XML-escaped copy of src. Caller frees. */
 static char* xml_escape_alloc(const char* src) {
     size_t len = xml_escape_len(src);
-    char* out = malloc(len + 1);
+    char* out = furi_hal_psram_alloc_prefer(len + 1, NULL);
     if(!out) return NULL;
     xml_escape_into(src, out);
     return out;
@@ -674,7 +674,7 @@ static bool soap_call(
     /* Body scratch is sized to the actual inner XML: SetAVTransportURI carries
      * the DIDL metadata, the other commands are tiny. Keeps the no-PSRAM
      * Cardputer's peak heap bounded. */
-    char* body = malloc(body_cap);
+    char* body = furi_hal_psram_alloc_prefer(body_cap, NULL);
     if(!body) return false;
     int bn = snprintf(
         body,
@@ -693,13 +693,13 @@ static bool soap_call(
         action);
     if(bn < 0 || (size_t)bn >= body_cap) {
         ESP_LOGE(TAG, "soap body too large (%d)", bn);
-        free(body);
+        furi_hal_psram_free(body);
         return false;
     }
 
     int s = lwip_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if(s < 0) {
-        free(body);
+        furi_hal_psram_free(body);
         return false;
     }
 
@@ -714,7 +714,7 @@ static bool soap_call(
 
     if(lwip_connect(s, (struct sockaddr*)&dst, sizeof(dst)) < 0) {
         lwip_close(s);
-        free(body);
+        furi_hal_psram_free(body);
         return false;
     }
 
@@ -740,10 +740,10 @@ static bool soap_call(
 
     if(hn <= 0 || hn >= (int)sizeof(hdr) || !send_all(s, hdr, hn) || !send_all(s, body, bn)) {
         lwip_close(s);
-        free(body);
+        furi_hal_psram_free(body);
         return false;
     }
-    free(body);
+    furi_hal_psram_free(body);
 
     char tmp[512];
     char* rbuf = resp ? resp : tmp;
@@ -777,16 +777,16 @@ bool dlna_soap_set_and_play(const DlnaTarget* t, const char* media_url, const ch
     char* title_esc = xml_escape_alloc(title ? title : "Video");
     char* url_esc = xml_escape_alloc(media_url);
     if(!title_esc || !url_esc) {
-        free(title_esc);
-        free(url_esc);
+        furi_hal_psram_free(title_esc);
+        furi_hal_psram_free(url_esc);
         return false;
     }
 
     size_t didl_cap = strlen(title_esc) + strlen(url_esc) + 640;
-    char* didl = malloc(didl_cap);
+    char* didl = furi_hal_psram_alloc_prefer(didl_cap, NULL);
     if(!didl) {
-        free(title_esc);
-        free(url_esc);
+        furi_hal_psram_free(title_esc);
+        furi_hal_psram_free(url_esc);
         return false;
     }
     int dn = snprintf(
@@ -805,21 +805,21 @@ bool dlna_soap_set_and_play(const DlnaTarget* t, const char* media_url, const ch
         cls,
         mime,
         url_esc);
-    free(title_esc);
-    free(url_esc);
+    furi_hal_psram_free(title_esc);
+    furi_hal_psram_free(url_esc);
     if(dn < 0 || (size_t)dn >= didl_cap) {
-        free(didl);
+        furi_hal_psram_free(didl);
         return false;
     }
 
     char* didl_esc = xml_escape_alloc(didl);
-    free(didl);
+    furi_hal_psram_free(didl);
     if(!didl_esc) return false;
 
     size_t inner_cap = strlen(media_url) + strlen(didl_esc) + 160;
-    char* inner = malloc(inner_cap);
+    char* inner = furi_hal_psram_alloc_prefer(inner_cap, NULL);
     if(!inner) {
-        free(didl_esc);
+        furi_hal_psram_free(didl_esc);
         return false;
     }
     int in = snprintf(
@@ -828,14 +828,14 @@ bool dlna_soap_set_and_play(const DlnaTarget* t, const char* media_url, const ch
         "<CurrentURI>%s</CurrentURI><CurrentURIMetaData>%s</CurrentURIMetaData>",
         media_url,
         didl_esc);
-    free(didl_esc);
+    furi_hal_psram_free(didl_esc);
     if(in < 0 || (size_t)in >= inner_cap) {
-        free(inner);
+        furi_hal_psram_free(inner);
         return false;
     }
 
     bool ok = soap_call(t, t->av_control, "AVTransport", "SetAVTransportURI", inner, NULL, 0);
-    free(inner);
+    furi_hal_psram_free(inner);
     if(!ok) return false;
     furi_delay_ms(250); /* give the renderer time to load the URI before Play */
     return dlna_soap_play(t);
@@ -872,12 +872,12 @@ static uint32_t hms_to_ms(const char* s) {
 }
 
 bool dlna_soap_get_position(const DlnaTarget* t, uint32_t* elapsed_ms, uint32_t* duration_ms) {
-    char* resp = malloc(2048);
+    char* resp = furi_hal_psram_alloc_prefer(2048, NULL);
     if(!resp) return false;
     bool ok =
         soap_call(t, t->av_control, "AVTransport", "GetPositionInfo", "", resp, 2048);
     if(!ok) {
-        free(resp);
+        furi_hal_psram_free(resp);
         return false;
     }
 
@@ -901,7 +901,7 @@ bool dlna_soap_get_position(const DlnaTarget* t, uint32_t* elapsed_ms, uint32_t*
             rel[b - a] = '\0';
         }
     }
-    free(resp);
+    furi_hal_psram_free(resp);
     if(duration_ms) *duration_ms = hms_to_ms(dur);
     if(elapsed_ms) *elapsed_ms = hms_to_ms(rel);
     return true;

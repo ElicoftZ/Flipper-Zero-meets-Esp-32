@@ -143,6 +143,7 @@ int slots_app(void* p) {
 
     pcg32_seed(&rng);
     slot_machine_t* sm = slot_machine_create();
+    if(!sm) return -1;
     spin_reels(&rng, sm);
 
     FuriMessageQueue* ev_queue = furi_message_queue_alloc(8, sizeof(InputEvent));

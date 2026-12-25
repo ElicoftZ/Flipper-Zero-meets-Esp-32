@@ -1,4 +1,5 @@
 #include "gpio_app_i.h"
+#include <furi_hal_memory.h>
 
 #include <furi.h>
 #include <furi_hal.h>
@@ -22,10 +23,16 @@ static void gpio_app_tick_event_callback(void* context) {
 }
 
 GpioApp* gpio_app_alloc(void) {
-    GpioApp* app = malloc(sizeof(GpioApp));
+    GpioApp* app = furi_hal_psram_calloc_gate(1, sizeof(GpioApp), 1, NULL, NULL, NULL);
+    if(!app) return NULL;
 
     app->gui = furi_record_open(RECORD_GUI);
     app->gpio_items = gpio_items_alloc();
+    if(!app->gpio_items) {
+        furi_record_close(RECORD_GUI);
+        furi_hal_psram_free(app);
+        return NULL;
+    }
 
     /* Custom Pin scene defaults (struct is malloc'd, not zeroed). Index 2 in the
      * scene's pin list is GPIO2 (Grove G2) — a safe external default. */
@@ -82,12 +89,13 @@ void gpio_app_free(GpioApp* app) {
     furi_record_close(RECORD_NOTIFICATION);
 
     gpio_items_free(app->gpio_items);
-    free(app);
+    furi_hal_psram_free(app);
 }
 
 int32_t gpio_app(void* p) {
     UNUSED(p);
     GpioApp* gpio_app = gpio_app_alloc();
+    if(!gpio_app) return 0;
 
     view_dispatcher_run(gpio_app->view_dispatcher);
 

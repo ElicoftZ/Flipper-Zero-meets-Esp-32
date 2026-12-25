@@ -64,11 +64,11 @@ int		viewwindowy;
 byte**		ylookup = NULL;
 int*		columnofs = NULL;
 
-#include <esp_heap_caps.h>
+#include <furi_hal_memory.h>
 void R_AllocDrawTables(void)
 {
-    if (!ylookup)   ylookup   = heap_caps_calloc(MAXHEIGHT, sizeof(byte*), MALLOC_CAP_SPIRAM);
-    if (!columnofs) columnofs = heap_caps_calloc(MAXWIDTH,  sizeof(int),   MALLOC_CAP_SPIRAM);
+    if (!ylookup)   ylookup   = furi_hal_psram_calloc_prefer(MAXHEIGHT, sizeof(byte*), NULL);
+    if (!columnofs) columnofs = furi_hal_psram_calloc_prefer(MAXWIDTH, sizeof(int), NULL);
 }
 
 

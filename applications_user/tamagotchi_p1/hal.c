@@ -1,4 +1,5 @@
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <furi_hal.h>
 #include <stdlib.h>
 #include <m-string.h>
@@ -23,11 +24,11 @@ static timestamp_t tamagotchi_p1_hal_clock_timestamp(void) {
 }
 
 static void* tamagotchi_p1_hal_malloc(u32_t size) {
-    return malloc(size);
+    return furi_hal_psram_alloc_prefer(size, NULL);
 }
 
 static void tamagotchi_p1_hal_free(void* ptr) {
-    free(ptr);
+    furi_hal_psram_free(ptr);
 }
 
 static void tamagotchi_p1_hal_halt(void) {

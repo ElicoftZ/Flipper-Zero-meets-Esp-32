@@ -1,4 +1,5 @@
 #include "findmy_i.h"
+#include <furi_hal_memory.h>
 #include <furi_hal_power.h>
 
 static bool findmy_custom_event_callback(void* context, uint32_t event) {
@@ -14,7 +15,8 @@ static bool findmy_back_event_callback(void* context) {
 }
 
 static FindMy* findmy_app_alloc() {
-    FindMy* app = malloc(sizeof(FindMy));
+    FindMy* app = furi_hal_psram_calloc_gate(1, sizeof(FindMy), 1, NULL, NULL, NULL);
+    if(!app) return NULL;
 
     app->gui = furi_record_open(RECORD_GUI);
     app->storage = furi_record_open(RECORD_STORAGE);
@@ -83,12 +85,13 @@ static void findmy_app_free(FindMy* app) {
     furi_record_close(RECORD_STORAGE);
     furi_record_close(RECORD_GUI);
 
-    free(app);
+    furi_hal_psram_free(app);
 }
 
 int32_t findmy_main(void* p) {
     UNUSED(p);
     FindMy* app = findmy_app_alloc();
+    if(!app) return 0;
 
     scene_manager_next_scene(app->scene_manager, FindMySceneMain);
 

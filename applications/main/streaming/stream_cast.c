@@ -312,7 +312,7 @@ bool cast_scan_start(bool audio_only, void (*cb)(void*), void* ctx) {
     const bool psram_stack =
         furi_hal_psram_gate(CAST_SCAN_THREAD_STACK, NULL, NULL) == FuriHalPsramAvailable;
     if(!psram_stack &&
-       heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) <
+       furi_hal_memory_sram_largest() <
            CAST_SCAN_THREAD_STACK + 2048) {
         g.scan_result = CastScanFailed;
         scan_set_error("Not enough RAM\nfor discovery");
@@ -461,7 +461,7 @@ static bool cmd_start(CastDlnaCmd cmd) {
     const bool psram_stack =
         furi_hal_psram_gate(4096, NULL, NULL) == FuriHalPsramAvailable;
     if(!psram_stack &&
-       heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < 4096 + 2048)
+       furi_hal_memory_sram_largest() < 4096 + 2048)
         return false;
     g.pending_cmd = cmd;
     g.cmd_busy = true;

@@ -23,7 +23,7 @@
 
 #include <stdarg.h>
 
-#include <esp_heap_caps.h>
+#include <furi_hal_memory.h>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -116,11 +116,13 @@ static byte *AutoAllocMemory(int *size, int default_ram, int min_ram)
             I_Error("Unable to allocate %i MiB of RAM for zone", default_ram);
         }
 
-        // Try to allocate the zone memory (ESP32 port: force PSRAM).
+        // Try to allocate the zone memory through the shared memory core:
+        // PSRAM when available, internal SRAM fallback otherwise.
 
         *size = default_ram * 1024 * 1024;
 
-        zonemem = heap_caps_malloc(*size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        bool used_psram = false;
+        zonemem = furi_hal_psram_alloc_prefer((size_t)*size, &used_psram);
 
         // Failed to allocate?  Reduce zone size until we reach a size
         // that is acceptable.

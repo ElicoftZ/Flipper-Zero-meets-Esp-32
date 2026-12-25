@@ -2,6 +2,7 @@
  * See the LICENSE file for information about the license. */
 
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <furi_hal.h>
 #include <input/input.h>
 #include <gui/gui.h>
@@ -644,7 +645,8 @@ void input_callback(InputEvent* input_event, void* ctx)
 /* Allocate the application state and initialize a number of stuff.
  * This is called in the entry point to create the application state. */
 AsteroidsApp* asteroids_app_alloc() {
-    AsteroidsApp *app = malloc(sizeof(AsteroidsApp));
+    AsteroidsApp *app = furi_hal_psram_calloc_gate(1, sizeof(AsteroidsApp), 1, NULL, NULL, NULL);
+    if(!app) return NULL;
 
     app->gui = furi_record_open(RECORD_GUI);
     app->view_port = view_port_alloc();
@@ -673,7 +675,7 @@ void asteroids_app_free(AsteroidsApp *app) {
     furi_message_queue_free(app->event_queue);
     app->gui = NULL;
 
-    free(app);
+    furi_hal_psram_free(app);
 }
 
 /* Return the time in milliseconds the specified key is continuously
@@ -714,6 +716,7 @@ void asteroids_update_keypress_state(AsteroidsApp *app, InputEvent input) {
 int32_t asteroids_app_entry(void* p) {
     UNUSED(p);
     AsteroidsApp *app = asteroids_app_alloc();
+    if(!app) return 0;
 
     /* Create a timer. We do data analysis in the callback. */
     FuriTimer *timer = furi_timer_alloc(game_tick, FuriTimerTypePeriodic, app);

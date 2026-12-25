@@ -1,4 +1,5 @@
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <gui/gui.h>
 #include <input/input.h>
 #include <stdlib.h>
@@ -243,8 +244,13 @@ static bool tetris_game_is_valid_pos(TetrisState* tetris_state, Point* shape) {
 static void tetris_game_try_rotation(TetrisState* tetris_state, Piece* newPiece) {
     uint8_t currRotIdx = tetris_state->currPiece.rotIdx;
 
-    Point* rotatedShape = malloc(sizeof(Point) * 4);
-    Point* kickedShape = malloc(sizeof(Point) * 4);
+    Point* rotatedShape = furi_hal_psram_alloc_prefer(sizeof(Point) * 4, NULL);
+    Point* kickedShape = furi_hal_psram_alloc_prefer(sizeof(Point) * 4, NULL);
+    if(!rotatedShape || !kickedShape) {
+        furi_hal_psram_free(rotatedShape);
+        furi_hal_psram_free(kickedShape);
+        return;
+    }
 
     memcpy(rotatedShape, &tetris_state->currPiece.p, sizeof(tetris_state->currPiece.p));
 
@@ -261,8 +267,8 @@ static void tetris_game_try_rotation(TetrisState* tetris_state, Piece* newPiece)
             break;
         }
     }
-    free(rotatedShape);
-    free(kickedShape);
+    furi_hal_psram_free(rotatedShape);
+    furi_hal_psram_free(kickedShape);
 }
 
 static bool tetris_game_row_is_line(bool row[]) {
@@ -364,13 +370,26 @@ int32_t tetris_game_app(void* context) {
     UNUSED(context);
     FuriMessageQueue* event_queue = furi_message_queue_alloc(8, sizeof(TetrisEvent));
 
-    TetrisState* tetris_state = malloc(sizeof(TetrisState));
+    TetrisState* tetris_state =
+        furi_hal_psram_calloc_gate(1, sizeof(TetrisState), 1, NULL, NULL, NULL);
+    if(!tetris_state) {
+        furi_message_queue_free(event_queue);
+        return 255;
+    }
+    Piece* newPiece = furi_hal_psram_alloc_prefer(sizeof(Piece), NULL);
+    if(!newPiece) {
+        furi_hal_psram_free(tetris_state);
+        furi_message_queue_free(event_queue);
+        return 255;
+    }
 
     tetris_state->mutex = furi_mutex_alloc(FuriMutexTypeNormal);
 
     if(!tetris_state->mutex) {
         FURI_LOG_E("TetrisGame", "cannot create mutex\r\n");
-        free(tetris_state);
+        furi_hal_psram_free(newPiece);
+        furi_hal_psram_free(tetris_state);
+        furi_message_queue_free(event_queue);
         return 255;
     }
 
@@ -388,8 +407,6 @@ int32_t tetris_game_app(void* context) {
     tetris_game_init_state(tetris_state);
 
     TetrisEvent event;
-
-    Piece* newPiece = malloc(sizeof(Piece));
 
     dolphin_deed(DolphinDeedPluginGameStart);
 
@@ -479,8 +496,8 @@ int32_t tetris_game_app(void* context) {
     view_port_free(view_port);
     furi_message_queue_free(event_queue);
     furi_mutex_free(tetris_state->mutex);
-    free(newPiece);
-    free(tetris_state);
+    furi_hal_psram_free(newPiece);
+    furi_hal_psram_free(tetris_state);
 
     return 0;
 }

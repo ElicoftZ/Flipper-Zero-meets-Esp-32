@@ -1,4 +1,5 @@
 #include <furi.h>
+#include <furi_hal_memory.h>
 
 #include <dialogs/dialogs.h>
 #include <gui/gui.h>
@@ -304,8 +305,13 @@ static bool is_alphanumeric(const char* str, uint16_t len) {
  * @returns an allocated QRCode
  */
 static QRCode* qrcode_alloc(uint8_t version) {
-    QRCode* qrcode = malloc(sizeof(QRCode));
-    qrcode->modules = malloc(qrcode_getBufferSize(version));
+    QRCode* qrcode = furi_hal_psram_calloc_gate(1, sizeof(QRCode), 1, NULL, NULL, NULL);
+    if(!qrcode) return NULL;
+    qrcode->modules = furi_hal_psram_alloc_prefer(qrcode_getBufferSize(version), NULL);
+    if(!qrcode->modules) {
+        furi_hal_psram_free(qrcode);
+        return NULL;
+    }
     return qrcode;
 }
 
@@ -315,8 +321,8 @@ static QRCode* qrcode_alloc(uint8_t version) {
  */
 static void qrcode_free(QRCode* qrcode) {
     furi_assert(qrcode);
-    free(qrcode->modules);
-    free(qrcode);
+    furi_hal_psram_free(qrcode->modules);
+    furi_hal_psram_free(qrcode);
 }
 
 /**
@@ -337,6 +343,7 @@ static bool rebuild_qrcode(QRCodeApp* instance, uint8_t mode, uint8_t version, u
     const char* cstr = furi_string_get_cstr(instance->message);
     uint16_t len = (uint16_t)furi_string_size(instance->message);
     instance->qrcode = qrcode_alloc(version);
+    if(!instance->qrcode) return false;
 
     int8_t res = qrcode_initBytes(instance->qrcode, instance->qrcode->modules, (int8_t)mode, version, ecc, (uint8_t*)cstr, len);
     if (res != 0) {
@@ -613,7 +620,9 @@ static bool qrcode_load_file(QRCodeApp* instance, const char* file_path) {
  * @returns a qrcode app instance
  */
 static QRCodeApp* qrcode_app_alloc() {
-    QRCodeApp* instance = malloc(sizeof(QRCodeApp));
+    QRCodeApp* instance =
+        furi_hal_psram_calloc_gate(1, sizeof(QRCodeApp), 1, NULL, NULL, NULL);
+    if(!instance) return NULL;
 
     instance->input_queue = furi_message_queue_alloc(8, sizeof(InputEvent));
 
@@ -654,12 +663,13 @@ static void qrcode_app_free(QRCodeApp* instance) {
 
     furi_mutex_free(instance->mutex);
 
-    free(instance);
+    furi_hal_psram_free(instance);
 }
 
 /** App entrypoint */
 int32_t qrcode_app(void* p) {
     QRCodeApp* instance = qrcode_app_alloc();
+    if(!instance) return 0;
     FuriString* file_path = furi_string_alloc();
 
     do {

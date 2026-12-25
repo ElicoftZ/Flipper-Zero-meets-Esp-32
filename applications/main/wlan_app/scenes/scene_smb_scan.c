@@ -17,8 +17,8 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <esp_heap_caps.h>
 #include <esp_log.h>
+#include <furi_hal_memory.h>
 
 #define SMB_TAG "WlanSmbScan"
 #define SMB_SCAN_PORT 445
@@ -155,7 +155,14 @@ void wlan_app_scene_smb_scan_on_enter(void* context) {
     s_rendered = 0;
     s_complete_rendered = false;
     if(!s_servers) {
-        s_servers = calloc(SMB_SCAN_MAX_SERVERS, sizeof(SmbServer));
+        bool used_psram = false;
+        s_servers = furi_hal_psram_calloc_gate(
+            SMB_SCAN_MAX_SERVERS,
+            sizeof(SmbServer),
+            SMB_SCAN_MAX_SERVERS,
+            &used_psram,
+            NULL,
+            NULL);
     }
     s_no_ram = (s_servers == NULL);
 
@@ -182,8 +189,8 @@ void wlan_app_scene_smb_scan_on_enter(void* context) {
     /* Explicit gate for the scan pthread's 6 KB stack: below this the scan is
      * refused with the on-screen "Not enough RAM" reason instead of starting a
      * thread that cannot be created. */
-    if(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < (8 * 1024) ||
-       heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) < (6144 + 1024)) {
+    if(furi_hal_memory_sram_free() < (8 * 1024) ||
+       furi_hal_memory_sram_largest() < (6144 + 1024)) {
         s_scanning = false;
         s_scan_complete = true;
         s_no_ram = true;
@@ -201,6 +208,8 @@ void wlan_app_scene_smb_scan_on_enter(void* context) {
     if(rc != 0) {
         s_scanning = false;
         s_scan_complete = true;
+        s_no_ram = true;
+        smb_scan_render(app, false);
     }
 }
 
@@ -256,7 +265,7 @@ void wlan_app_scene_smb_scan_on_exit(void* context) {
     wlan_lan_view_clear(app->view_lan);
     wlan_lan_view_set_empty_text(app->view_lan, NULL);
     if(s_servers) {
-        free(s_servers);
+        furi_hal_psram_free(s_servers);
         s_servers = NULL;
     }
     s_no_ram = false;

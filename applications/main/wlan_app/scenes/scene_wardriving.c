@@ -94,8 +94,20 @@ void wlan_app_scene_wardriving_on_enter(void* context) {
     }
 
     view_dispatcher_switch_to_view(app->view_dispatcher, WlanAppViewWardrive);
-    wd_scene_set_state(app, WardriveStateStart);
-    wd_scene_publish(app, WardriveStateStart);
+    if(!app->wardrive) {
+        wd_scene_set_state(app, WardriveStateError);
+        wlan_wardrive_view_update(
+            app->view_wardrive,
+            "ERR",
+            "APs 0  uniq 0",
+            "opening...",
+            "no GPS unit",
+            "no position",
+            "Not enough RAM");
+    } else {
+        wd_scene_set_state(app, WardriveStateStart);
+        wd_scene_publish(app, WardriveStateStart);
+    }
 }
 
 bool wlan_app_scene_wardriving_on_event(void* context, SceneManagerEvent event) {

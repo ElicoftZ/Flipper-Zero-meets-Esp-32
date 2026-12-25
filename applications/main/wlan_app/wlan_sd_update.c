@@ -1,4 +1,5 @@
 #include "wlan_sd_update.h"
+#include <furi_hal_memory.h>
 
 #include <furi.h>
 #include <storage/storage.h>
@@ -25,8 +26,7 @@
 #define SD_UPDATE_MAX_RETRY 4
 
 static void* sd_malloc(size_t n) {
-    void* p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM);
-    return p ? p : malloc(n);
+    return furi_hal_psram_alloc_prefer(n, NULL);
 }
 
 struct WlanSdUpdate {
@@ -138,7 +138,10 @@ static char* sd_update_http_get_alloc(const char* url, size_t* out_len) {
                         ok = false;
                         break;
                     }
-                    char* nb = heap_caps_realloc(buf, ncap, MALLOC_CAP_SPIRAM);
+                    bool new_psram = false;
+                    size_t new_actual = 0;
+                    char* nb = furi_hal_psram_realloc_gate(
+                        buf, cap, ncap, ncap, &new_psram, &new_actual, NULL);
                     if(!nb) {
                         ok = false;
                         break;
@@ -160,7 +163,7 @@ static char* sd_update_http_get_alloc(const char* url, size_t* out_len) {
     esp_http_client_cleanup(client);
 
     if(!ok || len == 0) {
-        if(buf) free(buf);
+        if(buf) furi_hal_psram_free(buf);
         return NULL;
     }
     buf[len] = '\0';
@@ -261,7 +264,7 @@ static bool sd_update_download_attempt(
             if(!storage_file_open(f, dest, FSAM_WRITE, FSOM_CREATE_ALWAYS)) break;
         }
 
-        chunk = malloc(SD_UPDATE_CHUNK);
+        chunk = furi_hal_psram_alloc_prefer(SD_UPDATE_CHUNK, NULL);
         if(!chunk) break;
 
         ok = true;
@@ -293,7 +296,7 @@ static bool sd_update_download_attempt(
         if(u->cancel) ok = false;
     } while(0);
 
-    if(chunk) free(chunk);
+    if(chunk) furi_hal_psram_free(chunk);
     if(f) {
         storage_file_close(f);
         storage_file_free(f);
@@ -403,7 +406,7 @@ static bool sd_update_load_local_manifest(
     File* f = storage_file_alloc(storage);
     if(!storage_file_open(f, SD_UPDATE_LOCAL_MANIFEST, FSAM_READ, FSOM_OPEN_EXISTING)) {
         storage_file_free(f);
-        free(buf);
+        furi_hal_psram_free(buf);
         return false;
     }
     size_t rd = storage_file_read(f, buf, (size_t)fi.size);
@@ -414,7 +417,7 @@ static bool sd_update_load_local_manifest(
     uint32_t cap = sd_update_count_lines(buf);
     SdManifestEntry* arr = sd_malloc(sizeof(SdManifestEntry) * cap);
     if(!arr) {
-        free(buf);
+        furi_hal_psram_free(buf);
         return false;
     }
 
@@ -536,8 +539,8 @@ static bool sd_update_sync(WlanSdUpdate* u, const char* manifest, size_t mlen) {
     }
 
     if(client) esp_http_client_cleanup(client);
-    if(lentries) free(lentries);
-    if(lbuf) free(lbuf);
+    if(lentries) furi_hal_psram_free(lentries);
+    if(lbuf) furi_hal_psram_free(lbuf);
 
     // Nur bei vollständigem Erfolg das Manifest persistieren (sonst beim
     // nächsten Lauf erneut diffen).
@@ -592,7 +595,7 @@ static void sd_update_task(void* arg) {
     }
 
     bool ok = sd_update_sync(u, manifest, mlen);
-    free(manifest);
+    furi_hal_psram_free(manifest);
 
     if(ok) {
         u->percent = 100;
@@ -609,7 +612,9 @@ static void sd_update_task(void* arg) {
 // ---------------------------------------------------------------------------
 
 WlanSdUpdate* wlan_sd_update_alloc(void) {
-    WlanSdUpdate* u = malloc(sizeof(WlanSdUpdate));
+    WlanSdUpdate* u =
+        furi_hal_psram_calloc_gate(1, sizeof(WlanSdUpdate), 1, NULL, NULL, NULL);
+    if(!u) return NULL;
     u->task = NULL;
     u->phase = WlanSdUpdateIdle;
     u->percent = 0;
@@ -626,11 +631,11 @@ WlanSdUpdate* wlan_sd_update_alloc(void) {
 void wlan_sd_update_free(WlanSdUpdate* u) {
     if(!u) return;
     wlan_sd_update_cancel(u);
-    free(u);
+    furi_hal_psram_free(u);
 }
 
 void wlan_sd_update_start(WlanSdUpdate* u) {
-    if(u->running) return;
+    if(!u || u->running) return;
     u->cancel = false;
     u->percent = 0;
     u->speed_kbps = 0;
@@ -648,7 +653,7 @@ void wlan_sd_update_start(WlanSdUpdate* u) {
 }
 
 void wlan_sd_update_cancel(WlanSdUpdate* u) {
-    if(!u->running) return;
+    if(!u || !u->running) return;
     u->cancel = true;
     for(int i = 0; i < 200 && u->running; ++i) {
         vTaskDelay(pdMS_TO_TICKS(50));
@@ -656,33 +661,33 @@ void wlan_sd_update_cancel(WlanSdUpdate* u) {
 }
 
 WlanSdUpdatePhase wlan_sd_update_get_phase(const WlanSdUpdate* u) {
-    return u->phase;
+    return u ? u->phase : WlanSdUpdateError;
 }
 
 uint8_t wlan_sd_update_get_percent(const WlanSdUpdate* u) {
-    return u->percent;
+    return u ? u->percent : 0;
 }
 
 const char* wlan_sd_update_get_error(const WlanSdUpdate* u) {
-    return u->err;
+    return u ? u->err : "Not enough RAM";
 }
 
 bool wlan_sd_update_is_running(const WlanSdUpdate* u) {
-    return u->running;
+    return u && u->running;
 }
 
 const char* wlan_sd_update_get_current_file(const WlanSdUpdate* u) {
-    return u->current_file;
+    return u ? u->current_file : "";
 }
 
 uint32_t wlan_sd_update_get_speed_kbps(const WlanSdUpdate* u) {
-    return u->speed_kbps;
+    return u ? u->speed_kbps : 0;
 }
 
 uint32_t wlan_sd_update_get_done(const WlanSdUpdate* u) {
-    return u->done_files;
+    return u ? u->done_files : 0;
 }
 
 uint32_t wlan_sd_update_get_total(const WlanSdUpdate* u) {
-    return u->total_files;
+    return u ? u->total_files : 0;
 }

@@ -2,7 +2,6 @@
 
 #include <btshim.h>
 #include <esp_bt.h>
-#include <esp_heap_caps.h>
 #include <furi_hal_bt.h>
 #include <furi_hal_memory.h>
 #include <freertos/FreeRTOS.h>
@@ -262,7 +261,7 @@ bool wd_radio_ble_start(WardrivingApp* app) {
 
     /* Mirror image of the Wi-Fi gate: a scan right after a Wi-Fi session is
      * where the controller OOMs, so refuse before arming it. */
-    size_t scan_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    size_t scan_free = furi_hal_memory_sram_free();
     if(scan_free <
        furi_hal_internal_budget(WD_BLE_MIN_SCAN_FREE_INTERNAL, WD_BLE_PSRAM_MIN_SCAN_FREE_INTERNAL)) {
         wd_set_error(app, "BLE RAM %lu KB", (unsigned long)(scan_free / 1024));

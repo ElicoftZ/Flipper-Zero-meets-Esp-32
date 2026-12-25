@@ -1,4 +1,5 @@
 #include "constants.h"
+#include <furi_hal_memory.h>
 #include "player.h"
 #include "render.h"
 #include "game_logic.h"
@@ -32,7 +33,8 @@ int32_t geometry_dash_app(void* p) {
         return -1; // Возвращаем код ошибки
     }
 
-    GeometryDashApp* app = malloc(sizeof(GeometryDashApp));
+    GeometryDashApp* app =
+        furi_hal_psram_calloc_gate(1, sizeof(GeometryDashApp), 1, NULL, NULL, NULL);
     if (!app) { // Добавлена проверка на NULL
         FURI_LOG_E(TAG, "Failed to allocate app memory");
         furi_message_queue_free(event_queue);
@@ -56,7 +58,7 @@ int32_t geometry_dash_app(void* p) {
         FURI_LOG_E(TAG, "Failed to allocate view port");
         geometry_dash_free_level_files(&app->level_files);
         LevelFileArray_clear(app->level_files);
-        free(app);
+        furi_hal_psram_free(app);
         furi_message_queue_free(event_queue);
         return -1;
     }
@@ -70,7 +72,7 @@ int32_t geometry_dash_app(void* p) {
         view_port_free(view_port);
         geometry_dash_free_level_files(&app->level_files);
         LevelFileArray_clear(app->level_files);
-        free(app);
+        furi_hal_psram_free(app);
         furi_message_queue_free(event_queue);
         return -1;
     }
@@ -200,7 +202,7 @@ int32_t geometry_dash_app(void* p) {
     // Закрываем запись в GUI
     furi_record_close(RECORD_GUI);
     // Освобождаем память, выделенную под структуру приложения
-    free(app);
+    furi_hal_psram_free(app);
     // Возвращаем код завершения (0 - успех)
     return 0;
 }

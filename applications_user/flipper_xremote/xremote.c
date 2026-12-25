@@ -141,7 +141,12 @@ static void xremote_infra_settings_restore(bool was_otg_enabled) {
 int32_t xremote_main(void* p) {
     /* Allocate context and main application */
     XRemoteAppContext* context = xremote_app_context_alloc(p);
+    if(!context) return 0;
     XRemoteApp* app = xremote_app_alloc(context);
+    if(!app) {
+        xremote_app_context_free(context);
+        return 0;
+    }
 
     /* Allocate and build the menu */
     xremote_app_submenu_alloc(app, XRemoteViewSubmenu, xremote_exit_callback);

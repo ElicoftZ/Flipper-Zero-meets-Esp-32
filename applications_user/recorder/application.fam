@@ -13,6 +13,7 @@ App(
     requires=[
         "gui",
         "storage",
+        "dialogs",
     ],
     order=55,
     # No fap_icon: this app is built into the firmware, and a 10x10 FAP icon

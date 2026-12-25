@@ -8,7 +8,10 @@ App(
     apptype=FlipperAppType.MENUEXTERNAL,
     entry_point="streaming_app",
     requires=["gui"],
-    stack_size=12 * 1024,
+    # The UI thread only browses/queues; the decoder, cast and DLNA workers
+    # run on their own tasks. 8 KB matches the other full-screen apps and
+    # gives 4 KB back to internal SRAM.
+    stack_size=8 * 1024,
     order=84,
     icon="I_Streaming_14",
     fap_category="Media",

@@ -1,4 +1,5 @@
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <furi_hal.h>
 #include <applications.h>
 #include <assets_icons.h>
@@ -2030,8 +2031,9 @@ static void momentum_settings_use_defaults_changed(VariableItem* item) {
 }
 
 static MomentumSettingsApp* momentum_settings_app_alloc(void) {
-    MomentumSettingsApp* app = malloc(sizeof(MomentumSettingsApp));
-    memset(app, 0, sizeof(MomentumSettingsApp));
+    MomentumSettingsApp* app =
+        furi_hal_psram_calloc_gate(1, sizeof(MomentumSettingsApp), 1, NULL, NULL, NULL);
+    if(!app) return NULL;
     app->settings = momentum_settings;
     app->gui = furi_record_open(RECORD_GUI);
     app->storage = furi_record_open(RECORD_STORAGE);
@@ -2147,12 +2149,13 @@ static void momentum_settings_app_free(MomentumSettingsApp* app) {
     furi_record_close(RECORD_DESKTOP);
     furi_record_close(RECORD_STORAGE);
     furi_record_close(RECORD_GUI);
-    free(app);
+    furi_hal_psram_free(app);
 }
 
 int32_t momentum_app(void* p) {
     UNUSED(p);
     MomentumSettingsApp* app = momentum_settings_app_alloc();
+    if(!app) return 0;
     view_dispatcher_run(app->view_dispatcher);
     bool reboot_for_asset_pack = false;
 

@@ -1,4 +1,5 @@
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <input/input.h>
 #include <gui/gui.h>
 #include "constants.h"
@@ -305,7 +306,11 @@ int32_t dice_dnd_app(void* p) {
 
     FuriMessageQueue* event_queue = furi_message_queue_alloc(8, sizeof(AppEvent));
 
-    State* state = malloc(sizeof(State));
+    State* state = furi_hal_psram_calloc_gate(1, sizeof(State), 1, NULL, NULL, NULL);
+    if(!state) {
+        furi_message_queue_free(event_queue);
+        return -1;
+    }
     init(state);
 
     state->mutex = furi_mutex_alloc(FuriMutexTypeNormal);
@@ -399,7 +404,7 @@ int32_t dice_dnd_app(void* p) {
     furi_record_close(RECORD_GUI);
     view_port_free(view_port);
     furi_mutex_free(state->mutex);
-    free(state);
+    furi_hal_psram_free(state);
 
     return 0;
 }

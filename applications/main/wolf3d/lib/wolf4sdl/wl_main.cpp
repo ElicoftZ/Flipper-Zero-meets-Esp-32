@@ -7,6 +7,7 @@
 #endif
 
 #include "wl_def.h"
+#include <furi_hal_memory.h>
 #include "wl_atmos.h"
 #include <SDL_syswm.h>
 
@@ -861,12 +862,12 @@ void SignonScreen (void)                        // VGA version
 {
     VL_SetVGAPlaneMode ();
 
-    byte *signonBuf = (byte *)malloc(320 * 200);
+    byte *signonBuf = (byte *)furi_hal_psram_alloc_prefer(320 * 200, nullptr);
     if (!signonBuf) return;
     memcpy(signonBuf, signon, 320 * 200);
     VL_MungePic (signonBuf,320,200);
     VL_MemToScreen (signonBuf,320,200,0,0);
-    free(signonBuf);
+    furi_hal_psram_free(signonBuf);
 }
 
 

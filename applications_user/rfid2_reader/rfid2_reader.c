@@ -5,6 +5,7 @@
 // port is on the shared I2C bus (see RFID2_I2C_PORT in components/rfid2/rfid2.h).
 
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <gui/gui.h>
 #include <gui/view_dispatcher.h>
 #include <gui/view.h>
@@ -133,9 +134,8 @@ static void r2_tick(void* ctx) {
 
 int32_t rfid2_reader_app(void* p) {
     UNUSED(p);
-    R2App* app = malloc(sizeof(R2App));
+    R2App* app = furi_hal_psram_calloc_gate(1, sizeof(R2App), 1, NULL, NULL, NULL);
     if(!app) return 0;
-    memset(app, 0, sizeof(*app));
     app->mutex = furi_mutex_alloc(FuriMutexTypeNormal);
 
     app->gui = furi_record_open(RECORD_GUI);
@@ -177,6 +177,6 @@ int32_t rfid2_reader_app(void* p) {
     view_dispatcher_free(app->view_dispatcher);
     furi_record_close(RECORD_GUI);
     furi_mutex_free(app->mutex);
-    free(app);
+    furi_hal_psram_free(app);
     return 0;
 }

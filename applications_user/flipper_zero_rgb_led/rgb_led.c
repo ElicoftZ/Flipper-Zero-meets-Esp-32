@@ -1,4 +1,5 @@
 #include "rgb_led.h"
+#include <furi_hal_memory.h>
 #include <furi.h>
 #include <furi_hal.h>
 #include <notification/notification_messages.h>
@@ -40,7 +41,8 @@ uint32_t rgb_led_exit(void* context) {
 }
 
 RgbLed* rgb_led_app_alloc() {
-    RgbLed* app = malloc(sizeof(RgbLed));
+    RgbLed* app = furi_hal_psram_calloc_gate(1, sizeof(RgbLed), 1, NULL, NULL, NULL);
+    if(!app) return NULL;
 
     // Gui
     app->gui = furi_record_open(RECORD_GUI);
@@ -106,12 +108,13 @@ void rgb_led_app_free(RgbLed* app) {
     app->notifications = NULL;
 
     // Free rest
-    free(app);
+    furi_hal_psram_free(app);
 }
 
 int32_t rgb_led_app(void* p) {
     UNUSED(p);
     RgbLed* app = rgb_led_app_alloc();
+    if(!app) return 0;
     view_dispatcher_run(app->view_dispatcher);
     rgb_led_app_free(app);
     return 0;

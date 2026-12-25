@@ -658,8 +658,8 @@ bool cast_start(
     if(s_task) return false;
 
     wlan_hal_heap_trace(TAG, "Cast", "session open");
-    const size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    const size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    const size_t free_internal = furi_hal_memory_sram_free();
+    const size_t largest_internal = furi_hal_memory_sram_largest();
     const size_t min_free =
         furi_hal_internal_budget(SESSION_MIN_FREE_INTERNAL, SESSION_PSRAM_MIN_FREE_INTERNAL);
     const size_t min_largest =
@@ -745,7 +745,7 @@ bool cast_start(
         &stack_psram,
         &stack_actual,
         &stack_status);
-    s_task_buf = heap_caps_malloc(sizeof(StaticTask_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    s_task_buf = furi_hal_memory_alloc_critical(sizeof(StaticTask_t));
     if(!s_stack || !stack_actual || !s_task_buf) {
         if(s_stack) furi_hal_psram_free(s_stack);
         s_stack = NULL;

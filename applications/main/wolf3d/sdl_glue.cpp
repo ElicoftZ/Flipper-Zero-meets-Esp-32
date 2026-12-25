@@ -17,7 +17,7 @@
 #include <stdlib.h>
 
 #include <furi.h>
-#include <esp_heap_caps.h>
+#include <furi_hal_memory.h>
 
 #define TAG "Wolf3D-SDL"
 
@@ -62,17 +62,17 @@ struct SDL_mutex {
 };
 
 extern "C" SDL_mutex* SDL_CreateMutex(void) {
-    SDL_mutex* mx = (SDL_mutex*)heap_caps_malloc(sizeof(SDL_mutex), MALLOC_CAP_INTERNAL);
+    SDL_mutex* mx = (SDL_mutex*)furi_hal_memory_alloc_internal(sizeof(SDL_mutex));
     if(!mx) return nullptr;
     mx->m = furi_mutex_alloc(FuriMutexTypeNormal);
-    if(!mx->m) { heap_caps_free(mx); return nullptr; }
+    if(!mx->m) { furi_hal_psram_free(mx); return nullptr; }
     return mx;
 }
 
 extern "C" void SDL_DestroyMutex(SDL_mutex* m) {
     if(!m) return;
     if(m->m) furi_mutex_free(m->m);
-    heap_caps_free(m);
+    furi_hal_psram_free(m);
 }
 
 extern "C" int SDL_LockMutex(SDL_mutex* m) {
@@ -165,12 +165,12 @@ extern "C" int SDL_PixelFormatEnumToMasks(uint32_t, int* bpp,
 /* ---- Surface ---- */
 
 static SDL_PixelFormat* alloc_pixfmt(int depth) {
-    SDL_PixelFormat* f = (SDL_PixelFormat*)heap_caps_calloc(1, sizeof(SDL_PixelFormat), MALLOC_CAP_SPIRAM);
+    SDL_PixelFormat* f = (SDL_PixelFormat*)furi_hal_psram_calloc_prefer(1, sizeof(SDL_PixelFormat), NULL);
     if(!f) return nullptr;
     f->BitsPerPixel = static_cast<uint8_t>(depth);
     f->BytesPerPixel = static_cast<uint8_t>((depth + 7) / 8);
     if(depth == 8) {
-        f->palette = (SDL_Palette*)heap_caps_calloc(1, sizeof(SDL_Palette), MALLOC_CAP_SPIRAM);
+        f->palette = (SDL_Palette*)furi_hal_psram_calloc_prefer(1, sizeof(SDL_Palette), NULL);
         if(f->palette) {
             f->palette->ncolors = 256;
             f->palette->refcount = 1;
@@ -182,18 +182,18 @@ static SDL_PixelFormat* alloc_pixfmt(int depth) {
 static void free_pixfmt(SDL_PixelFormat* f) {
     if(!f) return;
     if(f->palette) {
-        if(--f->palette->refcount <= 0) heap_caps_free(f->palette);
+        if(--f->palette->refcount <= 0) furi_hal_psram_free(f->palette);
     }
-    heap_caps_free(f);
+    furi_hal_psram_free(f);
 }
 
 extern "C" SDL_Surface* SDL_CreateRGBSurface(uint32_t, int w, int h, int depth,
                                              uint32_t rm, uint32_t gm,
                                              uint32_t bm, uint32_t am) {
-    SDL_Surface* s = (SDL_Surface*)heap_caps_calloc(1, sizeof(SDL_Surface), MALLOC_CAP_SPIRAM);
+    SDL_Surface* s = (SDL_Surface*)furi_hal_psram_calloc_prefer(1, sizeof(SDL_Surface), NULL);
     if(!s) return nullptr;
     s->format = alloc_pixfmt(depth);
-    if(!s->format) { heap_caps_free(s); return nullptr; }
+    if(!s->format) { furi_hal_psram_free(s); return nullptr; }
     s->format->Rmask = rm; s->format->Gmask = gm;
     s->format->Bmask = bm; s->format->Amask = am;
     s->w = w; s->h = h;
@@ -202,12 +202,12 @@ extern "C" SDL_Surface* SDL_CreateRGBSurface(uint32_t, int w, int h, int depth,
     /* 8-bit indexed Buffers können großzügig sein (320×200 = 64KB), in PSRAM.
      * RGB-Buffers nehmen wir auch PSRAM. */
     size_t bytes = static_cast<size_t>(s->pitch) * h;
-    s->pixels = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
+    s->pixels = furi_hal_psram_alloc_prefer(bytes, NULL);
     if(!s->pixels) {
         FURI_LOG_E(TAG, "SDL_CreateRGBSurface: OOM (%dx%d depth=%d, %zu bytes)",
                    w, h, depth, bytes);
         free_pixfmt(s->format);
-        heap_caps_free(s);
+        furi_hal_psram_free(s);
         return nullptr;
     }
     memset(s->pixels, 0, bytes);
@@ -221,9 +221,9 @@ extern "C" SDL_Surface* SDL_CreateRGBSurface(uint32_t, int w, int h, int depth,
 
 extern "C" void SDL_FreeSurface(SDL_Surface* s) {
     if(!s) return;
-    if(s->pixels) heap_caps_free(s->pixels);
+    if(s->pixels) furi_hal_psram_free(s->pixels);
     free_pixfmt(s->format);
-    heap_caps_free(s);
+    furi_hal_psram_free(s);
 }
 
 extern "C" int SDL_LockSurface(SDL_Surface*) { return 0; }
@@ -297,7 +297,7 @@ extern "C" int SDL_SaveBMP(SDL_Surface*, const char*) {
 extern "C" SDL_Palette* SDL_AllocPalette(int ncolors) {
     /* Bewusst PSRAM — Wolf4SDL alloziert während des Spielverlaufs viele
      * Paletten (Fade-In/Out etc.), das würde sonst DRAM ausschlachten. */
-    SDL_Palette* p = (SDL_Palette*)heap_caps_calloc(1, sizeof(SDL_Palette), MALLOC_CAP_SPIRAM);
+    SDL_Palette* p = (SDL_Palette*)furi_hal_psram_calloc_prefer(1, sizeof(SDL_Palette), NULL);
     if(!p) return nullptr;
     p->ncolors = ncolors > 256 ? 256 : ncolors;
     p->refcount = 1;
@@ -306,7 +306,7 @@ extern "C" SDL_Palette* SDL_AllocPalette(int ncolors) {
 
 extern "C" void SDL_FreePalette(SDL_Palette* p) {
     if(!p) return;
-    if(--p->refcount <= 0) heap_caps_free(p);
+    if(--p->refcount <= 0) furi_hal_psram_free(p);
 }
 
 extern "C" int SDL_SetPaletteColors(SDL_Palette* p, const SDL_Color* colors,
@@ -348,7 +348,7 @@ extern "C" int SDL_SetPaletteColors(SDL_Palette* p, const SDL_Color* colors,
 extern "C" int SDL_SetSurfacePalette(SDL_Surface* s, SDL_Palette* p) {
     if(!s || !s->format) return -1;
     if(s->format->palette && --s->format->palette->refcount <= 0)
-        heap_caps_free(s->format->palette);
+        furi_hal_psram_free(s->format->palette);
     s->format->palette = p;
     if(p) p->refcount++;
     return 0;

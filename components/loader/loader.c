@@ -344,21 +344,10 @@ static LoaderStatus loader_start_external_fap(
     FlipperApplication* app = NULL;
 
     do {
-        if(!furi_hal_psram_available()) {
-            status = LoaderStatusErrorInternal;
-            if(error_message) {
-                furi_string_set(
-                    error_message,
-                    "SD apps need PSRAM\non this board.");
-            }
-            FURI_LOG_E(TAG, "FAP %s refused: no PSRAM", path);
-            break;
-        }
-
         app = flipper_application_alloc(storage, firmware_api_interface);
         if(!app) {
             if(error_message) {
-                furi_string_set(error_message, "Failed to allocate FAP loader");
+                furi_string_set(error_message, "Not enough RAM for FAP loader");
             }
             FURI_LOG_E(TAG, "Failed to allocate FAP loader");
             break;
@@ -537,23 +526,18 @@ static LoaderMessageLoaderStatusResult loader_do_start_by_name(
             fap_exists ? 1 : 0);
         esp_rom_printf("[LDR] find_app('%s')=%p\r\n", name, (void*)app);
 
-        /* Prefer an unloaded FAP on the T-Embed when it is present and PSRAM
-         * can back its code/data. The built-in copy remains the fallback for
-         * the Cardputer, a missing FAP or a full PSRAM pool. */
+        /* Prefer an unloaded FAP when it is present: on PSRAM boards its
+         * sections use PSRAM, on the no-PSRAM Cardputers the loader keeps the
+         * internal-SRAM execution path. The built-in copy remains the fallback
+         * for a missing/unloadable FAP. */
         if(fap_path && fap_exists) {
-            if(furi_hal_psram_available()) {
-                status.value =
-                    loader_start_external_fap(loader, fap_path, args, error_message);
-                diag_flash_log("FAP launch rc=%d", (int)status.value);
-                if(status.value == LoaderStatusOk) break;
-                FURI_LOG_W(
-                    TAG,
-                    "FAP launch failed for %s; falling back to built-in app",
-                    fap_path);
-            } else {
-                diag_flash_log("FAP %s needs PSRAM", fap_path);
-                FURI_LOG_I(TAG, "FAP %s needs PSRAM; using built-in app", fap_path);
-            }
+            status.value = loader_start_external_fap(loader, fap_path, args, error_message);
+            diag_flash_log("FAP launch rc=%d", (int)status.value);
+            if(status.value == LoaderStatusOk) break;
+            FURI_LOG_W(
+                TAG,
+                "FAP launch failed for %s; falling back to built-in app",
+                fap_path);
         }
 
         if(app) {
@@ -567,13 +551,11 @@ static LoaderMessageLoaderStatusResult loader_do_start_by_name(
 
         if(fap_path) {
             status.value = LoaderStatusErrorInternal;
-            if(error_message) {
+            if(error_message && furi_string_empty(error_message)) {
                 if(!fap_exists) {
                     furi_string_printf(error_message, "App file not found:\n%s", fap_path);
-                } else if(!furi_hal_psram_available()) {
-                    furi_string_set(
-                        error_message,
-                        "SD apps need PSRAM\non this board.");
+                } else {
+                    furi_string_set(error_message, "FAP load failed");
                 }
             }
             FURI_LOG_E(

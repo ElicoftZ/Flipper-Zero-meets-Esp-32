@@ -6,7 +6,7 @@
 #include <stdio.h>
 
 #include <storage/storage.h>
-#include <esp_heap_caps.h>
+#include <furi_hal_memory.h>
 
 #include <furi_hal_speaker.h>
 
@@ -376,14 +376,14 @@ static void audio_free(StreamingAudio* a) {
         a->hmp3 = NULL;
     }
     if(a->read_buf) {
-        heap_caps_free(a->read_buf);
+        furi_hal_psram_free(a->read_buf);
         a->read_buf = NULL;
     }
     if(a->pcm) {
-        heap_caps_free(a->pcm);
+        furi_hal_psram_free(a->pcm);
         a->pcm = NULL;
     }
-    free(a);
+    furi_hal_psram_free(a);
 }
 
 void streaming_audio_deinit(void) {
@@ -408,14 +408,10 @@ static StreamingAudio* audio_alloc(
     bool is_mp4,
     char* reason,
     size_t reason_size) {
-    const uint32_t pref_caps =
-        heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > 0 ?
-            (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) :
-            (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    StreamingAudio* a = heap_caps_calloc(1, sizeof(StreamingAudio), pref_caps);
-    if(!a && pref_caps != (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)) {
-        a = heap_caps_calloc(1, sizeof(StreamingAudio), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    }
+    bool used_psram = false;
+    FuriHalPsramStatus status = FuriHalPsramNoPsram;
+    StreamingAudio* a = furi_hal_psram_calloc_gate(
+        1, sizeof(StreamingAudio), 1, &used_psram, NULL, &status);
     if(!a) {
         if(reason) snprintf(reason, reason_size, "Not enough RAM for audio");
         return NULL;
@@ -423,18 +419,14 @@ static StreamingAudio* audio_alloc(
 
     /* Prefer PSRAM for the decoder frame buffer; fall back to internal RAM
      * on the no-PSRAM boards (it is only 4.6 KB). */
-    a->pcm = heap_caps_malloc(
+    a->pcm = furi_hal_psram_alloc_gate(
         PCM_FRAMES_MAX * 2 * sizeof(int16_t),
-        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if(!a->pcm) {
-        a->pcm = heap_caps_malloc(
-            PCM_FRAMES_MAX * 2 * sizeof(int16_t),
-            MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    }
-    a->read_buf = heap_caps_malloc(READ_BUF_SIZE, pref_caps);
-    if(!a->read_buf && pref_caps != (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)) {
-        a->read_buf = heap_caps_malloc(READ_BUF_SIZE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    }
+        PCM_FRAMES_MAX * 2 * sizeof(int16_t),
+        &used_psram,
+        NULL,
+        &status);
+    a->read_buf = furi_hal_psram_alloc_gate(
+        READ_BUF_SIZE, READ_BUF_SIZE, &used_psram, NULL, &status);
     if(!a->pcm || !a->read_buf) {
         audio_free(a);
         if(reason) snprintf(reason, reason_size, "Not enough RAM for audio");

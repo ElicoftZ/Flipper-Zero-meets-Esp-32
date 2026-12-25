@@ -1,4 +1,5 @@
 #include "bad_usb_app_i.h"
+#include <furi_hal_memory.h>
 #include <furi.h>
 #include <furi_hal.h>
 #include <toolbox/path.h>
@@ -56,7 +57,9 @@ void bad_usb_set_interface(BadUsbApp* app, BadUsbHidInterface interface) {
 }
 
 BadUsbApp* bad_usb_app_alloc(char* arg) {
-    BadUsbApp* app = malloc(sizeof(BadUsbApp));
+    BadUsbApp* app =
+        furi_hal_psram_calloc_gate(1, sizeof(BadUsbApp), 1, NULL, NULL, NULL);
+    if(!app) return NULL;
 
     app->bad_usb_script = NULL;
 
@@ -184,11 +187,12 @@ void bad_usb_app_free(BadUsbApp* app) {
         furi_check(furi_hal_usb_set_config(app->usb_if_prev, NULL));
     }
 
-    free(app);
+    furi_hal_psram_free(app);
 }
 
 int32_t bad_usb_app(void* p) {
     BadUsbApp* bad_usb_app = bad_usb_app_alloc((char*)p);
+    if(!bad_usb_app) return 0;
 
     view_dispatcher_run(bad_usb_app->view_dispatcher);
 

@@ -1,5 +1,6 @@
 
 #include <gui/gui.h>
+#include <furi_hal_memory.h>
 #include <stdlib.h>
 #include <dolphin/dolphin.h>
 #include <dialogs/dialogs.h>
@@ -496,8 +497,18 @@ int32_t blackjack_app(void *p) {
      * This is required because generate_deck() checks deck.cards
      * before it allocates the deck.
      */
-    GameState* game_state = calloc(1, sizeof(GameState));
-    game_state->menu = calloc(1, sizeof(Menu));
+    GameState* game_state =
+        furi_hal_psram_calloc_gate(1, sizeof(GameState), 1, NULL, NULL, NULL);
+    if(!game_state) {
+        furi_message_queue_free(event_queue);
+        return 255;
+    }
+    game_state->menu = furi_hal_psram_calloc_gate(1, sizeof(Menu), 1, NULL, NULL, NULL);
+    if(!game_state->menu) {
+        furi_hal_psram_free(game_state);
+        furi_message_queue_free(event_queue);
+        return 255;
+    }
     game_state->menu->menu_width = 40;
 
     /*
@@ -626,7 +637,7 @@ int32_t blackjack_app(void *p) {
     free(game_state->deck.cards);
     free_menu(game_state->menu);
     queue_clear(&(game_state->queue_state));
-    free(game_state);
+    furi_hal_psram_free(game_state);
     furi_message_queue_free(event_queue);
 
     return return_code;

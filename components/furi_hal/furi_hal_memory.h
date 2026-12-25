@@ -409,6 +409,62 @@ static inline void* furi_hal_psram_alloc_prefer(size_t bytes, bool* used_psram) 
     return furi_hal_psram_alloc_gate(bytes, bytes, used_psram, &actual, NULL);
 }
 
+/* Aligned PSRAM-preferred allocation for memory with alignment requirements
+ * (ELF sections, DMA-aligned buffers): PSRAM when available, otherwise
+ * internal SRAM with the caller's required capabilities (e.g.
+ * MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT for data, MALLOC_CAP_EXEC |
+ * MALLOC_CAP_8BIT for executable code on no-PSRAM boards). The internal
+ * fallback preserves the fixed DMA reserve. */
+static inline void* furi_hal_psram_aligned_alloc_gate(
+    size_t bytes,
+    size_t alignment,
+    uint32_t internal_caps,
+    bool* used_psram,
+    FuriHalPsramStatus* status_out) {
+    if(used_psram) *used_psram = false;
+    if(bytes == 0) {
+        if(status_out) *status_out = FuriHalPsramExhausted;
+        return NULL;
+    }
+    if(alignment == 0) alignment = 1;
+
+    FuriHalPsramStatus status = furi_hal_psram_gate(bytes, NULL, NULL);
+    if(status_out) *status_out = status;
+
+    if(status == FuriHalPsramAvailable) {
+#ifdef ESP_PLATFORM
+        void* p = heap_caps_aligned_alloc(
+            alignment, bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
+        void* p = NULL;
+#endif
+        if(p) {
+            if(used_psram) *used_psram = true;
+            return p;
+        }
+        status = FuriHalPsramExhausted;
+        if(status_out) *status_out = status;
+    }
+
+    if(!furi_hal_memory_sram_has_room(bytes)) {
+        if(status_out) *status_out = FuriHalPsramInternalReserve;
+        return NULL;
+    }
+#ifdef ESP_PLATFORM
+    const uint32_t caps = (internal_caps ? internal_caps : MALLOC_CAP_INTERNAL) |
+                          MALLOC_CAP_8BIT;
+    if(heap_caps_get_free_size(caps) < bytes ||
+       heap_caps_get_largest_free_block(caps) < bytes) {
+        if(status_out) *status_out = FuriHalPsramInternalFailed;
+        return NULL;
+    }
+    return heap_caps_aligned_alloc(alignment, bytes, caps);
+#else
+    (void)internal_caps;
+    return NULL;
+#endif
+}
+
 static inline void* furi_hal_psram_calloc_gate(
     size_t count,
     size_t size,
@@ -461,6 +517,13 @@ static inline void* furi_hal_psram_calloc_gate(
         *status_out = FuriHalPsramInternalFailed;
     }
     return p;
+}
+
+static inline void* furi_hal_psram_calloc_prefer(
+    size_t count,
+    size_t size,
+    bool* used_psram) {
+    return furi_hal_psram_calloc_gate(count, size, count, used_psram, NULL, NULL);
 }
 
 static inline void* furi_hal_psram_realloc_gate(

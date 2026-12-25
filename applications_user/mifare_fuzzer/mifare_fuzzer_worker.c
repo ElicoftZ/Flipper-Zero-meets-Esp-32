@@ -1,13 +1,20 @@
 #include "mifare_fuzzer_worker.h"
+#include <furi_hal_memory.h>
 #include "mifare_fuzzer_i.h"
 
 /// @brief mifare_fuzzer_worker_alloc()
 /// @return
 MifareFuzzerWorker* mifare_fuzzer_worker_alloc() {
-    MifareFuzzerWorker* mifare_fuzzer_worker = malloc(sizeof(MifareFuzzerWorker));
+    MifareFuzzerWorker* mifare_fuzzer_worker = furi_hal_psram_calloc_gate(
+        1, sizeof(MifareFuzzerWorker), 1, NULL, NULL, NULL);
+    if(!mifare_fuzzer_worker) return NULL;
     // Worker thread attributes
     mifare_fuzzer_worker->thread = furi_thread_alloc_ex(
         "MifareFuzzerWorker", 8192, mifare_fuzzer_worker_task, mifare_fuzzer_worker);
+    if(!mifare_fuzzer_worker->thread) {
+        furi_hal_psram_free(mifare_fuzzer_worker);
+        return NULL;
+    }
     mifare_fuzzer_worker->state = MifareFuzzerWorkerStateStop;
 
     mifare_fuzzer_worker->nfc = nfc_alloc();
@@ -25,7 +32,7 @@ void mifare_fuzzer_worker_free(MifareFuzzerWorker* mifare_fuzzer_worker) {
     nfc_free(mifare_fuzzer_worker->nfc);
     nfc_device_free(mifare_fuzzer_worker->nfc_device);
 
-    free(mifare_fuzzer_worker);
+    furi_hal_psram_free(mifare_fuzzer_worker);
 }
 
 /// @brief mifare_fuzzer_worker_stop()

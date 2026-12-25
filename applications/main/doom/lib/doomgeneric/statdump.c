@@ -58,11 +58,11 @@ static const char *player_colors[] =
 static wbstartstruct_t* captured_stats = NULL;
 static int num_captured_stats = 0;
 
-#include <esp_heap_caps.h>
+#include <furi_hal_memory.h>
 void I_AllocCapturedStats(void)
 {
     if (!captured_stats)
-        captured_stats = heap_caps_calloc(MAX_CAPTURES, sizeof(wbstartstruct_t), MALLOC_CAP_SPIRAM);
+        captured_stats = furi_hal_psram_calloc_prefer(MAX_CAPTURES, sizeof(wbstartstruct_t), NULL);
 }
 
 #if ORIGCODE

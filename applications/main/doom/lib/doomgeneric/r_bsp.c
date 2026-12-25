@@ -46,11 +46,11 @@ sector_t*	backsector;
 /* ESP32 port: allocated from PSRAM at app start (~12 KB). */
 drawseg_t*	drawsegs = NULL;
 
-#include <esp_heap_caps.h>
+#include <furi_hal_memory.h>
 void R_AllocDrawsegs(void)
 {
     if (!drawsegs)
-        drawsegs = heap_caps_calloc(MAXDRAWSEGS, sizeof(drawseg_t), MALLOC_CAP_SPIRAM);
+        drawsegs = furi_hal_psram_calloc_prefer(MAXDRAWSEGS, sizeof(drawseg_t), NULL);
 }
 drawseg_t*	ds_p;
 

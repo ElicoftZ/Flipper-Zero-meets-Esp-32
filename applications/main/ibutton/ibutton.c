@@ -1,4 +1,5 @@
 #include "ibutton_i.h"
+#include <furi_hal_memory.h>
 
 #include <toolbox/path.h>
 #include <dolphin/dolphin.h>
@@ -78,7 +79,8 @@ void ibutton_tick_event_callback(void* context) {
 }
 
 iButton* ibutton_alloc(void) {
-    iButton* ibutton = malloc(sizeof(iButton));
+    iButton* ibutton = furi_hal_psram_calloc_gate(1, sizeof(iButton), 1, NULL, NULL, NULL);
+    if(!ibutton) return NULL;
 
     ibutton->file_path = furi_string_alloc();
 
@@ -170,7 +172,7 @@ void ibutton_free(iButton* ibutton) {
 
     furi_string_free(ibutton->file_path);
 
-    free(ibutton);
+    furi_hal_psram_free(ibutton);
 }
 
 bool ibutton_load_key(iButton* ibutton, bool show_error) {
@@ -267,6 +269,7 @@ void ibutton_widget_callback(GuiButtonType result, InputType type, void* context
 
 int32_t ibutton_app(void* arg) {
     iButton* ibutton = ibutton_alloc();
+    if(!ibutton) return 0;
 
     ibutton_make_app_folder(ibutton);
 

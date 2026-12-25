@@ -3,7 +3,9 @@
 #include <furi.h>
 #include <furi_hal.h>
 #include <furi_hal_light.h>
+#include <furi_hal_memory.h>
 #include <furi_hal_rtc.h>
+#include <dialogs/dialogs.h>
 #include <dolphin/dolphin.h>
 #include <gui/gui.h>
 #include <gui/view.h>
@@ -20,6 +22,52 @@
 #define TAG "Wardriving"
 
 _Static_assert(sizeof(WardrivingApp) <= 4096, "WardrivingApp unexpectedly large");
+
+/* Launch footprint: app struct + views + the 12 KB worker stack. The worker
+ * runs Wi-Fi/BLE bring-up, so keep its stack in the internal pool; the gates
+ * below refuse cleanly when an earlier radio session left too little RAM. */
+#define WD_APP_MIN_FREE_INTERNAL       (32 * 1024)
+#define WD_APP_MIN_LARGEST_INTERNAL    (12 * 1024)
+#define WD_APP_PSRAM_MIN_FREE_INTERNAL (12 * 1024)
+#define WD_APP_PSRAM_MIN_LARGEST_INTERNAL (6 * 1024)
+
+static void wd_show_low_ram(void) {
+    DialogsApp* dialogs = furi_record_open(RECORD_DIALOGS);
+    DialogMessage* message = dialog_message_alloc();
+    if(message) {
+        dialog_message_set_header(message, "Wardriving", 64, 8, AlignCenter, AlignTop);
+        dialog_message_set_text(
+            message,
+            "Not enough RAM to run.\nClose apps or reboot.",
+            64,
+            34,
+            AlignCenter,
+            AlignCenter);
+        dialog_message_set_buttons(message, NULL, NULL, "OK");
+        dialog_message_show(dialogs, message);
+        dialog_message_free(message);
+    }
+    furi_record_close(RECORD_DIALOGS);
+}
+
+static bool wd_app_have_ram(void) {
+    const size_t free_internal = furi_hal_memory_sram_free();
+    const size_t largest_internal = furi_hal_memory_sram_largest();
+    const size_t min_free =
+        furi_hal_internal_budget(WD_APP_MIN_FREE_INTERNAL, WD_APP_PSRAM_MIN_FREE_INTERNAL);
+    const size_t min_largest = furi_hal_internal_budget(
+        WD_APP_MIN_LARGEST_INTERNAL, WD_APP_PSRAM_MIN_LARGEST_INTERNAL);
+    const bool ok = free_internal >= min_free && largest_internal >= min_largest;
+    FURI_LOG_I(
+        TAG,
+        "app gate: %u B free, %u B largest; need %u/%u -> %s",
+        (unsigned)free_internal,
+        (unsigned)largest_internal,
+        (unsigned)min_free,
+        (unsigned)min_largest,
+        ok ? "ok" : "refuse");
+    return ok;
+}
 
 /* The radios themselves live in wardriving_radio_wifi.c,
  * wardriving_radio_ble.c and wardriving_radio_subghz.c. This file only
@@ -1215,9 +1263,26 @@ static bool wd_input(InputEvent* event, void* context) {
 int32_t wardriving_app(void* p) {
     UNUSED(p);
 
-    WardrivingApp* app = malloc(sizeof(WardrivingApp));
-    if(!app) return -1;
-    memset(app, 0, sizeof(WardrivingApp));
+    if(!wd_app_have_ram()) {
+        wd_show_low_ram();
+        return 0;
+    }
+
+    bool used_psram = false;
+    WardrivingApp* app =
+        furi_hal_psram_calloc_gate(1, sizeof(WardrivingApp), 1, &used_psram, NULL, NULL);
+    if(!app) {
+        wd_show_low_ram();
+        return 0;
+    }
+    app->worker =
+        furi_thread_alloc_ex("Wardriving", 12 * 1024, wd_worker, app);
+    if(!app->worker) {
+        FURI_LOG_W(TAG, "worker thread alloc failed");
+        furi_hal_psram_free(app);
+        wd_show_low_ram();
+        return 0;
+    }
     app->mode = WdModeAll;
     app->csv_lock = furi_mutex_alloc(FuriMutexTypeNormal);
     app->storage = furi_record_open(RECORD_STORAGE);
@@ -1252,13 +1317,8 @@ int32_t wardriving_app(void* p) {
         },
         true);
 
-    app->worker = furi_thread_alloc();
-    furi_thread_set_name(app->worker, "Wardriving");
-    /* 12 KB: this worker drives esp_wifi_init/scan plus SubGHz, and the
-     * port's WiFi worker uses a 16 KB task stack for the same calls. */
-    furi_thread_set_stack_size(app->worker, 12 * 1024);
-    furi_thread_set_callback(app->worker, wd_worker);
-    furi_thread_set_context(app->worker, app);
+    /* 12 KB worker stack: this thread drives esp_wifi_init/scan plus SubGHz,
+     * and the port's WiFi worker uses a 16 KB task stack for the same calls. */
     furi_thread_start(app->worker);
 
     view_dispatcher_run(app->dispatcher);
@@ -1278,6 +1338,6 @@ int32_t wardriving_app(void* p) {
     furi_record_close(RECORD_GUI);
     furi_record_close(RECORD_STORAGE);
     furi_mutex_free(app->csv_lock);
-    free(app);
+    furi_hal_psram_free(app);
     return 0;
 }

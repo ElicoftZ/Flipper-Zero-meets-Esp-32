@@ -7,7 +7,6 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <freertos/queue.h>
-#include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <furi_hal_memory.h>
 
@@ -858,8 +857,8 @@ WlanSmb* wlan_smb_alloc(void) {
                            FuriHalPsramAvailable &&
                        furi_hal_psram_gate(
                            WLAN_SMB_DL_CHUNK_PSRAM, NULL, NULL) == FuriHalPsramAvailable;
-    size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    size_t free_internal = furi_hal_memory_sram_free();
+    size_t largest_internal = furi_hal_memory_sram_largest();
     size_t min_free = psram ? WLAN_SMB_MIN_FREE_PSRAM : WLAN_SMB_MIN_FREE_INTERNAL;
     size_t min_largest = psram ? WLAN_SMB_MIN_LARGEST_PSRAM : internal_min_largest;
     if(free_internal < min_free || largest_internal < min_largest) {
@@ -916,7 +915,7 @@ WlanSmb* wlan_smb_alloc(void) {
         &stack_psram,
         &stack_actual);
     s->stack_bytes = stack_actual;
-    s->task_buf = heap_caps_malloc(sizeof(StaticTask_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    s->task_buf = furi_hal_memory_alloc_critical(sizeof(StaticTask_t));
     s->cmd_queue = xQueueCreate(2, sizeof(SmbCmdType));
 
     if(!s->chunk || !s->stack || !s->task_buf || !s->cmd_queue || !s->storage) {

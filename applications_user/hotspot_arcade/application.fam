@@ -3,8 +3,11 @@ App(
     name="Hotspot Arcade",
     apptype=FlipperAppType.EXTERNAL,
     entry_point="hotspot_arcade_app",
-    requires=["gui", "storage", "notification"],
-    stack_size=16 * 1024,
+    requires=["gui", "storage", "notification", "dialogs"],
+    # Thin UI only: the SoftAP, HTTP/WebSocket server and game engine run in
+    # their own service tasks. 8 KB matches the other full-screen apps and
+    # frees 8 KB of internal SRAM for the service stack.
+    stack_size=8 * 1024,
     fap_category="Games",
     fap_icon="hotspot_arcade_10px.png",
     fap_file_assets="assets",

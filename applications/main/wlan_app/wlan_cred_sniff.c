@@ -1,4 +1,5 @@
 #include "wlan_cred_sniff.h"
+#include <furi_hal_memory.h>
 #include "wlan_parse_helpers.h"
 
 #include <esp_log.h>
@@ -986,16 +987,15 @@ bool wlan_cred_sniff_armed(WlanCredSniff* cs) {
 // ===========================================================================
 
 WlanCredSniff* wlan_cred_sniff_alloc(void) {
-    WlanCredSniff* cs = malloc(sizeof(WlanCredSniff));
-    if(!cs) {
-        /* ~15KB allocation; on low-RAM boards (C6, no PSRAM) this can fail when
-         * WiFi+BLE are already up. Bail out cleanly instead of memset(NULL). */
-        return NULL;
-    }
-    memset(cs, 0, sizeof(*cs));
+    /* ~15KB allocation whose ring/armed fields use Xtensa atomics: keep it in
+     * internal SRAM through the shared reserve-aware allocator so it stays
+     * atomic-safe and returns NULL cleanly on a tight heap. */
+    WlanCredSniff* cs = furi_hal_memory_alloc_internal(sizeof(WlanCredSniff));
+    if(!cs) return NULL;
+    memset(cs, 0, sizeof(WlanCredSniff));
     return cs;
 }
 
 void wlan_cred_sniff_free(WlanCredSniff* cs) {
-    if(cs) free(cs);
+    if(cs) furi_hal_psram_free(cs);
 }

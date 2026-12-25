@@ -12,6 +12,7 @@
 #include <math.h>
 
 #include <esp_heap_caps.h>
+#include <furi_hal_memory.h>
 #include <esp_random.h>
 #include <esp_timer.h>
 
@@ -160,7 +161,5 @@ inline long random(long upper_bound) {
 }
 
 inline void* ps_malloc(size_t size) {
-    void* memory = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if(!memory) memory = heap_caps_malloc(size, MALLOC_CAP_8BIT);
-    return memory;
+    return furi_hal_psram_alloc_prefer(size, nullptr);
 }

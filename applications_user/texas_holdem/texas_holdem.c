@@ -1,4 +1,5 @@
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <gui/gui.h>
 #include <gui/view_port.h>
 #include <input/input.h>
@@ -223,7 +224,8 @@ static void select_action(TexasHoldemApp* app) {
 int32_t texas_holdem_app(void* p) {
     UNUSED(p);
 
-    TexasHoldemApp* app = malloc(sizeof(TexasHoldemApp));
+    TexasHoldemApp* app =
+        furi_hal_psram_calloc_gate(1, sizeof(TexasHoldemApp), 1, NULL, NULL, NULL);
     if(!app) {
         return -1;
     }
@@ -234,7 +236,7 @@ int32_t texas_holdem_app(void* p) {
     if(!app->input_queue || !app->view_port) {
         if(app->view_port) view_port_free(app->view_port);
         if(app->input_queue) furi_message_queue_free(app->input_queue);
-        free(app);
+        furi_hal_psram_free(app);
         return -1;
     }
 
@@ -290,7 +292,7 @@ int32_t texas_holdem_app(void* p) {
     view_port_free(app->view_port);
     furi_message_queue_free(app->input_queue);
     furi_record_close(RECORD_GUI);
-    free(app);
+    furi_hal_psram_free(app);
 
     return 0;
 }

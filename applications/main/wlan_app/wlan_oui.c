@@ -1,4 +1,5 @@
 #include "wlan_oui.h"
+#include <furi_hal_memory.h>
 
 #include <furi.h>
 #include <storage/storage.h>
@@ -62,16 +63,11 @@ static int oui_compare(const void* a, const void* b) {
 }
 
 static char* oui_alloc_buf(size_t bytes) {
-    char* p = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if(!p) p = malloc(bytes);
-    return p;
+    return furi_hal_psram_alloc_prefer(bytes, NULL);
 }
 
 static OuiEntry* oui_alloc_entries(size_t count) {
-    size_t bytes = sizeof(OuiEntry) * count;
-    OuiEntry* p = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if(!p) p = malloc(bytes);
-    return p;
+    return furi_hal_psram_alloc_prefer(sizeof(OuiEntry) * count, NULL);
 }
 
 WlanOuiTable* wlan_oui_load(void) {
@@ -133,13 +129,13 @@ WlanOuiTable* wlan_oui_load(void) {
     }
 
     if(line_count == 0) {
-        free(file_buf);
+        furi_hal_psram_free(file_buf);
         return NULL;
     }
 
     OuiEntry* entries = oui_alloc_entries(line_count);
     if(!entries) {
-        free(file_buf);
+        furi_hal_psram_free(file_buf);
         return NULL;
     }
 
@@ -193,16 +189,20 @@ WlanOuiTable* wlan_oui_load(void) {
         }
     }
 
-    free(file_buf);
+    furi_hal_psram_free(file_buf);
 
     if(idx == 0) {
-        free(entries);
+        furi_hal_psram_free(entries);
         return NULL;
     }
 
     qsort(entries, idx, sizeof(OuiEntry), oui_compare);
 
-    WlanOuiTable* t = malloc(sizeof(WlanOuiTable));
+    WlanOuiTable* t = furi_hal_psram_calloc_gate(1, sizeof(WlanOuiTable), 1, NULL, NULL, NULL);
+    if(!t) {
+        furi_hal_psram_free(entries);
+        return NULL;
+    }
     t->entries = entries;
     t->count = idx;
     return t;
@@ -210,8 +210,8 @@ WlanOuiTable* wlan_oui_load(void) {
 
 void wlan_oui_free(WlanOuiTable* t) {
     if(!t) return;
-    free(t->entries);
-    free(t);
+    furi_hal_psram_free(t->entries);
+    furi_hal_psram_free(t);
 }
 
 const char* wlan_oui_lookup(WlanOuiTable* t, const uint8_t mac[6]) {

@@ -540,11 +540,11 @@ P_BlockThingsIterator
 intercept_t*	intercepts = NULL;
 intercept_t*	intercept_p;
 
-#include <esp_heap_caps.h>
+#include <furi_hal_memory.h>
 void P_AllocIntercepts(void)
 {
     if (!intercepts)
-        intercepts = heap_caps_calloc(MAXINTERCEPTS, sizeof(intercept_t), MALLOC_CAP_SPIRAM);
+        intercepts = furi_hal_psram_calloc_prefer(MAXINTERCEPTS, sizeof(intercept_t), NULL);
 }
 
 divline_t 	trace;
