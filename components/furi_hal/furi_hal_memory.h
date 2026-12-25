@@ -7,6 +7,7 @@
 #include <string.h>
 
 #ifdef ESP_PLATFORM
+#include <sdkconfig.h>
 #include <esp_heap_caps.h>
 #include "boards/board.h"
 #endif
@@ -54,6 +55,23 @@ extern "C" {
  * heaps may use PSRAM where the board has it. */
 #define FURI_HAL_MEMORY_WIFI_CORE_MIN_FREE_INTERNAL (56U * 1024U)
 #define FURI_HAL_MEMORY_WIFI_CORE_MIN_LARGEST_INTERNAL (28U * 1024U)
+
+/* ---- BLE core internal-SRAM budget --------------------------------------
+ * The BLE controller and its DMA pools must stay in internal SRAM on every
+ * board. On the T-Embed only the NimBLE host buffers may live in PSRAM
+ * (CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL); on the no-PSRAM Cardputers the
+ * host is internal too. These floors cover the measured controller + NimBLE
+ * bring-up with headroom for the running app; below them nimble_port_init()
+ * aborts inside ESP-IDF instead of returning an error, so every BLE start
+ * path checks this first. */
+#define FURI_HAL_MEMORY_BLE_CORE_MIN_FREE_INTERNAL_SRAM  (48U * 1024U)
+#define FURI_HAL_MEMORY_BLE_CORE_MIN_FREE_INTERNAL_PSRAM (40U * 1024U)
+#define FURI_HAL_MEMORY_BLE_CORE_MIN_LARGEST_INTERNAL    (12U * 1024U)
+
+typedef struct {
+    size_t min_free_internal;
+    size_t min_largest_internal;
+} FuriHalMemoryBleBudget;
 
 typedef struct {
     bool has_psram;
@@ -162,6 +180,14 @@ static inline bool furi_hal_memory_wifi_core_fits(void) {
 void furi_hal_memory_wifi_core_enter(void);
 void furi_hal_memory_wifi_core_leave(void);
 
+/* Same shared default-allocation mode for a BLE stack lifetime: the BLE
+ * controller, its DMA pools and the task/control allocations stay in internal
+ * SRAM, while explicit PSRAM allocations (the NimBLE host buffers on T-Embed)
+ * keep using PSRAM. Balanced with furi_hal_memory_ble_core_leave(); shares the
+ * radio-core heap mode with the WiFi session. */
+void furi_hal_memory_ble_core_enter(void);
+void furi_hal_memory_ble_core_leave(void);
+
 /* ---- PSRAM availability gate -------------------------------------------
  *
  * The T-Embed has 8 MB octal PSRAM; the Cardputer has none. Every helper
@@ -209,6 +235,38 @@ static inline size_t furi_hal_psram_largest(void) {
 
 static inline bool furi_hal_psram_available(void) {
     return furi_hal_psram_total() > 0;
+}
+
+/* true when this board routes NimBLE host buffers to PSRAM (T-Embed). The
+ * controller core stays internal either way. */
+static inline bool furi_hal_memory_ble_host_in_psram(void) {
+#if defined(CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL)
+    return BOARD_HAS_PSRAM != 0;
+#else
+    return false;
+#endif
+}
+
+static inline void furi_hal_memory_ble_budget_get(FuriHalMemoryBleBudget* budget) {
+    if(!budget) return;
+    budget->min_free_internal = furi_hal_memory_ble_host_in_psram() ?
+                                    FURI_HAL_MEMORY_BLE_CORE_MIN_FREE_INTERNAL_PSRAM :
+                                    FURI_HAL_MEMORY_BLE_CORE_MIN_FREE_INTERNAL_SRAM;
+    budget->min_largest_internal = FURI_HAL_MEMORY_BLE_CORE_MIN_LARGEST_INTERNAL;
+}
+
+static inline bool furi_hal_memory_ble_core_fits_values(
+    size_t free_bytes,
+    size_t largest_bytes) {
+    FuriHalMemoryBleBudget budget;
+    furi_hal_memory_ble_budget_get(&budget);
+    return free_bytes >= budget.min_free_internal &&
+           largest_bytes >= budget.min_largest_internal;
+}
+
+static inline bool furi_hal_memory_ble_core_fits(void) {
+    return furi_hal_memory_ble_core_fits_values(
+        furi_hal_memory_sram_free(), furi_hal_memory_sram_largest());
 }
 
 /* Pick an internal-RAM budget for the active board. The Cardputer has no PSRAM

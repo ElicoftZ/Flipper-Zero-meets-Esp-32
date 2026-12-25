@@ -129,6 +129,26 @@ static bool s_started = false;
 static bool s_bt_was_on = false;
 /* True while this HAL owns the WiFi-core internal-heap mode entered at start. */
 static bool s_wifi_core_heap = false;
+/* true once the BLE controller's reserved RAM has been handed back to the heap.
+ * That release is one-way (ESP-IDF has no re-reserve API), so this latches
+ * Bluetooth off until the device restarts. Declared up here because the WiFi
+ * worker's init path and the BT-restore helper read it. */
+static bool s_bt_mem_released = false;
+/* True if Bluetooth should be brought back once WiFi releases the radio: it
+ * was advertising/connected, or it is enabled in settings (e.g. a previous
+ * low-RAM start left it Unavailable and we should retry after WiFi frees its
+ * SRAM). One-way released is handled separately by s_bt_mem_released. */
+static bool wlan_bt_should_restore(void) {
+    if(s_bt_mem_released) return false;
+    Bt* bt = furi_record_open(RECORD_BT);
+    const BtStatus st = bt_get_status(bt);
+    bool was_on = (st == BtStatusAdvertising || st == BtStatusConnected);
+    if(!was_on) {
+        was_on = bt_is_enabled(bt);
+    }
+    furi_record_close(RECORD_BT);
+    return was_on;
+}
 /* Latched when the STA disconnected for an authentication/handshake failure
  * (typically a wrong saved password), cleared on the next connect attempt. */
 static volatile bool s_auth_fail_latched = false;
@@ -156,9 +176,8 @@ static bool wlan_reason_is_auth(uint8_t reason) {
 }
 /* true once the BLE controller's reserved RAM has been handed back to the heap.
  * That release is one-way (ESP-IDF has no re-reserve API), so this latches
- * Bluetooth off until the device restarts. Declared up here because the WiFi
- * worker's init path reads it. */
-static bool s_bt_mem_released = false;
+ * Bluetooth off until the device restarts. Declared up top because the WiFi
+ * worker's init path and the BT-restore helper read it. */
 static bool s_netif_inited = false;
 /* Ownership guards so the WiFi app only tears down what it created itself. */
 static bool s_event_loop_ours = false;
@@ -784,10 +803,7 @@ void wlan_hal_release_bt(void) {
      * capturing here, opening the WiFi app and backing out without scanning
      * would leave Bluetooth down with nothing to restore it. */
     if(!s_bt_was_on && !s_bt_mem_released) {
-        Bt* bt = furi_record_open(RECORD_BT);
-        const BtStatus st = bt_get_status(bt);
-        s_bt_was_on = (st == BtStatusAdvertising || st == BtStatusConnected);
-        furi_record_close(RECORD_BT);
+        s_bt_was_on = wlan_bt_should_restore();
     }
     Bt* bt = furi_record_open(RECORD_BT);
     bt_stop_stack(bt); // idempotent: no-op if the serial stack was never up
@@ -816,10 +832,7 @@ bool wlan_hal_start(void) {
      * unguarded re-read here would overwrite the correct "was on" answer with
      * false and Bluetooth would never be restored. */
     if(!s_bt_was_on && !s_bt_mem_released) {
-        Bt* bt = furi_record_open(RECORD_BT);
-        const BtStatus st = bt_get_status(bt);
-        s_bt_was_on = (st == BtStatusAdvertising || st == BtStatusConnected);
-        furi_record_close(RECORD_BT);
+        s_bt_was_on = wlan_bt_should_restore();
     }
 
     wlan_hal_release_bt();
@@ -836,7 +849,9 @@ bool wlan_hal_start(void) {
             (unsigned)FURI_HAL_MEMORY_WIFI_CORE_MIN_LARGEST_INTERNAL);
         heap_caps_print_heap_info(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
         /* We already stopped BLE above to make room for WiFi. Put it back so
-         * a refused startup does not silently kill Bluetooth for the boot. */
+         * a refused startup does not silently kill Bluetooth for the boot.
+         * Release the worker first so the restored stack sees the full heap. */
+        wlan_hal_worker_release();
         if(s_bt_was_on && !s_bt_mem_released) {
             Bt* bt = furi_record_open(RECORD_BT);
             bt_start_stack_async(bt);
@@ -908,6 +923,11 @@ void wlan_hal_stop(void) {
         furi_hal_memory_wifi_core_leave();
         s_wifi_core_heap = false;
     }
+    /* Give the WiFi worker stack + command queue back before restoring BLE:
+     * the BT service runs its shared SRAM budget gate immediately, and the
+     * 12 KB worker stack held here was enough to make that gate refuse.
+     * wlan_hal_run_in_worker() lazily recreates the worker on demand. */
+    wlan_hal_worker_release();
     const uint32_t wifi_ms = (uint32_t)((esp_timer_get_time() - t_all) / 1000);
     const bool was_started = (wifi_ms > 0 || s_started);
 

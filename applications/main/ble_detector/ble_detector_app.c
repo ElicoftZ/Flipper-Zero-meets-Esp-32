@@ -3,6 +3,7 @@
 #include "ble_detector_parse.h"
 
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <btshim.h>
 #include <dialogs/dialogs.h>
 #include <gui/gui.h>
@@ -55,22 +56,12 @@
 /* No report for this long while the host still believes a discovery is running
  * means the scan is silently dead; revive it. */
 #define DETECTOR_STALL_MS 5000
-/* Memory budget for bringing up the BLE radio (no-PSRAM board, see
- * ble_spam_hal.c): measured controller + Bluedroid consumption is ~36 KB
- * (free 74 KB -> 37.7 KB at ready, serial capture 2026-07-02) and bring-up
- * allocations accumulate monotonically, so the gate guarantees free >=
- * consumption + a floor. 48 KB = ~36 KB + a 12 KB floor (above btshim's
- * 10 KB "safe to allocate a thread" floor); the detector only scans
- * afterwards -- no RPC session, no pairing. The old 54 KB threshold sat on
- * the post-BLE-session heap floor (every init/deinit cycle leaves ~13 KB of
- * Bluedroid globals behind) and made the detector refuse to start after
- * running BLE Spam -- silently. Failures are now shown on screen with the
- * actual numbers, so this can be re-tuned from hardware reports. */
-#if defined(CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL)
-#define DETECTOR_MIN_HEAP (32 * 1024)
-#else
-#define DETECTOR_MIN_HEAP (48 * 1024)
-#endif
+/* Memory budget for bringing up the BLE radio: the shared BLE core budget in
+ * furi_hal_memory.h (48 KB free / 12 KB largest internal on no-PSRAM boards,
+ * 40 KB / 12 KB on PSRAM boards where only the NimBLE host lives in PSRAM).
+ * The detector itself only scans afterwards -- no RPC session, no pairing.
+ * Failures are shown on screen with the actual numbers instead of letting
+ * ESP-IDF abort mid-init. */
 #define DETECTOR_TIMEOUT_MS 2000
 
 typedef struct {
@@ -342,25 +333,39 @@ static bool radio_start(DetectorApp* app) {
         radio_fail(app, "BLE radio busy.\nExit other BLE apps\nand retry.");
         return false;
     }
-    size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
-    if(free_internal < DETECTOR_MIN_HEAP ||
-       largest_internal < BT_MIN_LARGEST_INTERNAL) {
+    size_t free_internal = furi_hal_memory_sram_free();
+    size_t largest_internal = furi_hal_memory_sram_largest();
+    FuriHalMemoryBleBudget budget;
+    furi_hal_memory_ble_budget_get(&budget);
+    if(!furi_hal_memory_ble_core_fits_values(free_internal, largest_internal)) {
         snprintf(
             app->error_reason,
             sizeof(app->error_reason),
             "Not enough RAM:\n%u KB free, %u KB largest\n(need %u/%u KB)",
             (unsigned)(free_internal / 1024),
             (unsigned)(largest_internal / 1024),
-            (unsigned)(DETECTOR_MIN_HEAP / 1024),
-            (unsigned)(BT_MIN_LARGEST_INTERNAL / 1024));
+            (unsigned)(budget.min_free_internal / 1024),
+            (unsigned)(budget.min_largest_internal / 1024));
         radio_release(app);
         return false;
     }
     /* Bring up controller + NimBLE host (replaces the old controller init /
      * bluedroid init chain). The detector registers no GATT services. */
     if(!furi_ble_stack_start(&detector_stack_hooks, NULL)) {
-        radio_fail(app, "BLE stack\nstart failed.");
+        free_internal = furi_hal_memory_sram_free();
+        largest_internal = furi_hal_memory_sram_largest();
+        if(!furi_hal_memory_ble_core_fits_values(free_internal, largest_internal)) {
+            snprintf(
+                app->error_reason,
+                sizeof(app->error_reason),
+                "Not enough RAM:\n%u KB free, %u KB largest\n(need %u/%u KB)",
+                (unsigned)(free_internal / 1024),
+                (unsigned)(largest_internal / 1024),
+                (unsigned)(budget.min_free_internal / 1024),
+                (unsigned)(budget.min_largest_internal / 1024));
+        } else {
+            radio_fail(app, "BLE stack\nstart failed.");
+        }
         /* A failed start can leave the controller inited without a host. */
         radio_release(app);
         return false;

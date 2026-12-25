@@ -1598,6 +1598,7 @@ bool wlan_hal_evil_portal_start(const WlanHalEvilPortalConfig* cfg) {
             (unsigned)EP_MIN_FREE_INTERNAL,
             (unsigned)EP_MIN_LARGEST_INTERNAL);
         s_last_error = "low heap";
+        wlan_hal_worker_release();
         if(s_bt_was_on) {
             Bt* bt2 = furi_record_open(RECORD_BT);
             bt_start_stack(bt2);
@@ -1616,6 +1617,7 @@ bool wlan_hal_evil_portal_start(const WlanHalEvilPortalConfig* cfg) {
         s_last_error = "dispatch";
         furi_hal_memory_wifi_core_leave();
         s_wifi_core_heap = false;
+        wlan_hal_worker_release();
         if(s_bt_was_on) {
             Bt* bt2 = furi_record_open(RECORD_BT);
             bt_start_stack(bt2);
@@ -1627,6 +1629,7 @@ bool wlan_hal_evil_portal_start(const WlanHalEvilPortalConfig* cfg) {
     if(!sa.result) {
         furi_hal_memory_wifi_core_leave();
         s_wifi_core_heap = false;
+        wlan_hal_worker_release();
         if(s_bt_was_on) {
             ESP_LOGW(TAG, "start: failed in worker, restoring BLE");
             Bt* bt2 = furi_record_open(RECORD_BT);
@@ -1703,6 +1706,9 @@ void wlan_hal_evil_portal_stop(void) {
         furi_hal_memory_wifi_core_leave();
         s_wifi_core_heap = false;
     }
+    /* Release the worker stack/queue before the restored BLE stack runs its
+     * shared SRAM budget gate; run_in_worker recreates it on demand. */
+    wlan_hal_worker_release();
 
     /* The worker stopped and deinitialised WiFi, so hand the radio back to
      * Bluetooth if it was advertising/connected before the portal started. */

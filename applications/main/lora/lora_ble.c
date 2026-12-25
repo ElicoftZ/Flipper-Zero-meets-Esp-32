@@ -1166,20 +1166,18 @@ bool lora_ble_start(LoraApp* app) {
         return false;
     }
 
-    const size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    const size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
-    const size_t ble_min_free =
-        furi_hal_internal_budget(LORA_BLE_MIN_FREE_INTERNAL, LORA_BLE_PSRAM_MIN_FREE_INTERNAL);
-    const size_t ble_min_largest = furi_hal_internal_budget(
-        LORA_BLE_MIN_LARGEST_INTERNAL, LORA_BLE_PSRAM_MIN_LARGEST_INTERNAL);
-    if(free_internal < ble_min_free || largest_internal < ble_min_largest) {
+    FuriHalMemoryBleBudget budget;
+    furi_hal_memory_ble_budget_get(&budget);
+    const size_t free_internal = furi_hal_memory_sram_free();
+    const size_t largest_internal = furi_hal_memory_sram_largest();
+    if(!furi_hal_memory_ble_core_fits_values(free_internal, largest_internal)) {
         FURI_LOG_W(
             TAG,
             "ble gate: %u B free, %u B largest; need %u B free, %u B largest",
             (unsigned)free_internal,
             (unsigned)largest_internal,
-            (unsigned)ble_min_free,
-            (unsigned)ble_min_largest);
+            (unsigned)budget.min_free_internal,
+            (unsigned)budget.min_largest_internal);
         lora_app_notice(
             app,
             "Phone BLE",

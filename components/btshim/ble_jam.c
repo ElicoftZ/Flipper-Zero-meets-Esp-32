@@ -234,7 +234,7 @@ static int32_t jam_thread(void* context) {
     (void)context;
     s_rt.error = BLE_JAM_ERR_NONE;
 
-    if(!bt_app_radio_acquire(BLE_JAM_MIN_FREE_INTERNAL)) {
+    if(!bt_app_radio_acquire(0)) {
         s_rt.error = bt_is_mem_released() ? BLE_JAM_ERR_MEM_RELEASED : BLE_JAM_ERR_NO_RAM;
         jam_set_status(BleJamStatusError);
         return 0;
@@ -250,10 +250,7 @@ static int32_t jam_thread(void* context) {
         if(bt_is_mem_released()) {
             s_rt.error = BLE_JAM_ERR_MEM_RELEASED;
         } else {
-            s_rt.error = (heap_caps_get_free_size(MALLOC_CAP_INTERNAL) <
-                          BLE_JAM_MIN_FREE_INTERNAL) ?
-                             BLE_JAM_ERR_NO_RAM :
-                             BLE_JAM_ERR_STACK;
+            s_rt.error = furi_hal_memory_ble_core_fits() ? BLE_JAM_ERR_STACK : BLE_JAM_ERR_NO_RAM;
         }
         bt_app_radio_release();
         jam_set_status(BleJamStatusError);

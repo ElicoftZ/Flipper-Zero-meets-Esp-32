@@ -1525,6 +1525,9 @@ static void webfs_sta_stop_worker(void* arg) {
 /* ---- public API ------------------------------------------ */
 
 static void webfs_restore_bt_if_needed(void) {
+    /* Free the WiFi worker stack/queue before BLE restore runs its shared
+     * SRAM budget gate; run_in_worker recreates the worker on demand. */
+    wlan_hal_worker_release();
     if(s_bt_was_on) {
         s_bt_was_on = false;
         Bt* bt = furi_record_open(RECORD_BT);

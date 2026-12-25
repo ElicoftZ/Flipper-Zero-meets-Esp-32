@@ -5,6 +5,7 @@
 #include <esp_heap_caps.h>
 #include <esp_attr.h>
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <sdkconfig.h>
 #include <btshim.h>
 #include <string.h>
@@ -16,21 +17,11 @@
 #include <host/ble_hs_mbuf.h>
 #include <os/os_mbuf.h>
 
-/* See ble_spam_hal.c for the measured reality: a running controller costs only
- * ~36 KB and the first-boot host init costs a one-time ~13 KB, so after any
- * BLE session the floor is ~60 KB. The old 72 KB gate could never clear that
- * floor again, so walk/tracker/race were permanently "not enough RAM" once spam
- * (or a prior walk) had run. Match spam's 54 KB. Walk also runs a GATT *client*
+/* Use the shared BLE core budget in furi_hal_memory.h (48 KB free / 12 KB
+ * largest internal on no-PSRAM boards, 40 KB / 12 KB on PSRAM boards where
+ * only the NimBLE host lives in PSRAM). Walk also runs a GATT *client*
  * (discovery allocates more than spam's advertising), so the "HAL ready
- * free=..." log is left in to confirm walk keeps enough runtime headroom; raise
- * this if discovery is seen to OOM. */
-#if defined(CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL)
-/* T-Embed (PSRAM): NimBLE host buffers are external; internal RAM only covers
- * the controller pool (~22 KB) plus app headroom. */
-#define BLE_WALK_MIN_FREE_INTERNAL (32 * 1024)
-#else
-#define BLE_WALK_MIN_FREE_INTERNAL (54 * 1024)
-#endif
+ * free=..." log stays in to confirm walk keeps enough runtime headroom. */
 
 #define TAG "BleWalkHal"
 
@@ -302,6 +293,7 @@ bool ble_walk_hal_start(void) {
     // until reboot. Refuse cleanly; the radio needs a reboot to come back.
     if(bt_is_mem_released()) {
         ESP_LOGE(TAG, "BLE controller RAM was released for WiFi; reboot to use BLE");
+        bt_show_radio_dialog("Bluetooth", "BLE radio RAM was\nreleased for WiFi.\nReboot to use BLE.");
         return false;
     }
 
@@ -314,14 +306,20 @@ bool ble_walk_hal_start(void) {
      * nothing. Bounded poll for the state the memory gate below reads. */
     bt_wait_radio_idle(500);
 
-    size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    if(free_internal < BLE_WALK_MIN_FREE_INTERNAL) {
+    size_t free_internal = furi_hal_memory_sram_free();
+    size_t largest_internal = furi_hal_memory_sram_largest();
+    FuriHalMemoryBleBudget budget;
+    furi_hal_memory_ble_budget_get(&budget);
+    if(!furi_hal_memory_ble_core_fits_values(free_internal, largest_internal)) {
         ESP_LOGE(
             TAG,
-            "Not enough RAM for BLE walk: %u free, need >= %u",
+            "Not enough RAM for BLE walk: %u free / %u largest, need >= %u / %u",
             (unsigned)free_internal,
-            (unsigned)BLE_WALK_MIN_FREE_INTERNAL);
+            (unsigned)largest_internal,
+            (unsigned)budget.min_free_internal,
+            (unsigned)budget.min_largest_internal);
         ble_walk_hal_abort_bringup();
+        bt_show_not_enough_ram_dialog("Bluetooth");
         return false;
     }
 
@@ -330,7 +328,9 @@ bool ble_walk_hal_start(void) {
      * registration — each procedure carries its own callback). */
     if(!furi_ble_stack_start(&walk_stack_hooks, NULL)) {
         ESP_LOGE(TAG, "BLE stack start failed");
+        const bool no_ram = !furi_hal_memory_ble_core_fits();
         ble_walk_hal_abort_bringup();
+        if(no_ram) bt_show_not_enough_ram_dialog("Bluetooth");
         return false;
     }
 

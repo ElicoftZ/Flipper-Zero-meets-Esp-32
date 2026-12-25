@@ -12,6 +12,7 @@
 
 #include <furi.h>
 #include <sdkconfig.h>
+#include <furi_hal_memory.h>
 #include "../furi_ble/profile_interface.h"
 #include "bt_settings.h"
 
@@ -21,33 +22,12 @@ extern "C" {
 
 #define RECORD_BT "bt"
 
-/* Minimum free internal RAM / largest free block required before bringing up
- * the BLE stack. Memory budget (cardputer_adv, serial capture 2026-07-02, see
- * ble_spam_hal.c): the controller + Bluedroid consume ~36 KB from the moment
- * the radio starts and bring-up allocations accumulate monotonically, so the
- * gates must guarantee free >= ~36 KB consumption + a floor for whatever runs
- * afterwards, and largest >= the biggest single init allocation (BTU task
- * stack 4096 B, controller task stack 3584 B, BTC task stack 3072 B -- a
- * 12 KB largest-block guard is ~2-3x that). 56 KB free keeps ~20 KB of
- * post-start headroom while still passing after a BLE session (~54-66 KB
- * left: the first Bluedroid init leaks ~13 KB of one-time persistent globals
- * on this no-PSRAM IDF build, plus ~7 KB per further init/deinit cycle), so
- * Settings -> Bluetooth keeps working after BLE Spam / BLE Detector ran. The
- * old 72 KB / 24 KB gates were calibrated before the BLE footprint was
- * shrunk; at 72 KB they silently refused to start after any BLE app session.
- * Every enable path checks this and refuses gracefully instead. Starting
- * below the free threshold OOM-aborts *inside* ESP-IDF and reboots the
- * firmware. Tune on hardware. */
-#if defined(CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL)
-/* T-Embed / PSRAM boards: NimBLE host buffers live in PSRAM and only the
- * controller DMA pool needs internal RAM (~22 KB measured after boot). The
- * no-PSRAM Bluedroid-era 56 KB guard would refuse every restart here. */
-#define BT_MIN_FREE_INTERNAL (24 * 1024)
-#define BT_MIN_LARGEST_INTERNAL (12 * 1024)
-#else
-#define BT_MIN_FREE_INTERNAL (56 * 1024)
-#define BT_MIN_LARGEST_INTERNAL (12 * 1024)
-#endif
+/* BLE radio bring-up uses the shared BLE core budget from furi_hal_memory.h
+ * (FuriHalMemoryBleBudget): free and largest internal SRAM floors sized for
+ * the controller + NimBLE host on no-PSRAM boards, and for the controller
+ * only on PSRAM boards where NimBLE host buffers live in PSRAM. Every enable
+ * path checks this and refuses gracefully with an on-screen dialog instead of
+ * letting ESP-IDF abort mid-init and reboot the firmware. */
 
 typedef struct Bt Bt;
 
@@ -209,19 +189,28 @@ bool bt_is_mem_released(void);
  * allocator's free lists). */
 size_t bt_get_free_internal(void);
 
+/** Show the standard on-screen "Not enough RAM" dialog on the dialogs service.
+ * Coalesces calls from concurrent/back-to-back refusal paths and is a no-op
+ * when the dialogs service or GUI is not up yet. */
+void bt_show_not_enough_ram_dialog(const char* header);
+
+/** Show an arbitrary on-screen dialog for a BLE refusal reason. Same
+ * coalescing/no-op rules as bt_show_not_enough_ram_dialog(). */
+void bt_show_radio_dialog(const char* header, const char* text);
+
 /** Hand the radio to a caller that drives NimBLE itself (BLE Spam, BLE Jam,
  * BLE Detector).
  *
  * Stops the service's own stack (which may hold ~36-64 KB), waits for the
  * controller to reach IDLE, tears down a controller left INITED/ENABLED by a
- * partial start, then checks the heap gate. min_free_internal must cover the
- * controller + host bring-up plus whatever the caller does afterwards: below it
- * nimble_port_init() runs out of internal RAM and aborts *inside* ESP-IDF
- * instead of returning an error, which reboots the board.
+ * partial start, then checks the shared BLE core budget (and the optional
+ * min_free_internal floor). Below the budget nimble_port_init() runs out of
+ * internal RAM and aborts *inside* ESP-IDF instead of returning an error,
+ * which reboots the board.
  *
  * Returns false, leaving the radio fully quiet, when the controller's RAM was
  * released for WiFi, when the BT service record does not exist, when the radio
- * will not settle, or when the heap gate fails. Pair with
+ * will not settle, or when the budget check fails. Pair with
  * bt_app_radio_release().
  *
  * Not reentrant: callers serialize through the BT service queue, so only one

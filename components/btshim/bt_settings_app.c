@@ -82,9 +82,11 @@ static void bt_settings_toggle_callback(VariableItem* item) {
      * toggle from persisting an ON that the service will silently reject, and
      * gives the user immediate feedback. */
     if(app->settings.enabled) {
-        size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-        size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
-        if(free_internal < BT_MIN_FREE_INTERNAL || largest_internal < BT_MIN_LARGEST_INTERNAL) {
+        FuriHalMemoryBleBudget budget;
+        furi_hal_memory_ble_budget_get(&budget);
+        size_t free_internal = furi_hal_memory_sram_free();
+        size_t largest_internal = furi_hal_memory_sram_largest();
+        if(!furi_hal_memory_ble_core_fits_values(free_internal, largest_internal)) {
             app->settings.enabled = false;
             variable_item_set_current_value_index(item, 0);
             variable_item_set_current_value_text(item, bt_setting_text[0]);
@@ -92,9 +94,11 @@ static void bt_settings_toggle_callback(VariableItem* item) {
                 app, "Bluetooth", "Not enough RAM.\nClose apps or reboot,\nthen retry.");
             FURI_LOG_W(
                 TAG,
-                "BT enable refused: %u B free, %u B largest",
+                "BT enable refused: %u B free, %u B largest (need %u / %u)",
                 (unsigned)free_internal,
-                (unsigned)largest_internal);
+                (unsigned)largest_internal,
+                (unsigned)budget.min_free_internal,
+                (unsigned)budget.min_largest_internal);
             return;
         }
     }

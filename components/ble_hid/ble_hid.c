@@ -605,8 +605,8 @@ BleHid* ble_hid_alloc(const BleHidConfig* config) {
     ble_device_config.device_name = ble_hid->config.device_name;
 
     /* Bring up controller + NimBLE host and register the HID services.
-     * The heap gate (BT_MIN_FREE_INTERNAL) must already have been checked by
-     * the BT service before reaching here. */
+     * The shared BLE core budget (furi_hal_memory.h) must already have been
+     * checked by the BT service before reaching here. */
     if(!furi_ble_stack_start(&ble_hid_stack_hooks, ble_hid)) {
         ESP_LOGE(TAG, "BLE stack start failed");
         goto error;
@@ -615,6 +615,9 @@ BleHid* ble_hid_alloc(const BleHidConfig* config) {
     return ble_hid;
 
 error:
+    /* Reclaim a partially initialised controller so the next BLE owner starts
+     * from a fully idle radio. */
+    furi_ble_stack_stop();
     ble_hid_lock_global();
     if(ble_hid_state.active == ble_hid) {
         ble_hid_state.active = NULL;

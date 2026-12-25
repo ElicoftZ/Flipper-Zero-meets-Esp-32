@@ -5,6 +5,7 @@
 #include <esp_log.h>
 #include <esp_heap_caps.h>
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <furi_hal_random.h>
 #include <btshim.h>
 #include <dolphin/dolphin.h>
@@ -17,43 +18,21 @@
 #include <host/ble_hs.h>
 #include <host/ble_hs_id.h>
 
-/* Minimum free internal heap required to bring up the BLE controller +
- * NimBLE host for spam. Below this, nimble_port_init()'s internal msys pool
- * allocations run out of RAM and abort inside ESP-IDF instead of returning an
- * error.
- *
- * Memory budget (cardputer_adv, serial capture 2026-07-02): controller +
- * Bluedroid consume ~36 KB total (free goes 74 KB -> 37.7 KB at "HAL ready")
- * and bring-up allocations accumulate monotonically, so the gate only has to
- * guarantee free >= consumption + a floor for the running app/GUI afterwards.
- * 48 KB = ~36 KB measured consumption + a 12 KB floor (above the 10 KB
- * "safe to allocate a thread" floor btshim uses). It also stays below the
- * ~54-60 KB left after any previous BLE session -- the first Bluedroid init
- * on a boot costs a one-time ~13 KB of persistent globals that deinit does
- * not reclaim, plus ~7 KB per further init/deinit cycle -- so back-to-back
- * handovers (e.g. BLE Detector -> BLE Spam) still start. The old 54 KB
- * threshold sat exactly on that post-session floor and made the reverse
- * handover flaky.
- *
- * PSRAM boards (T-Embed) run NimBLE host buffers from external SPIRAM, so only
- * the controller DMA pool (~22 KB measured) needs internal RAM. A 48 KB gate
- * would refuse BLE Spam on the T-Embed with WiFi/other services active even
- * though the stack fits; 32 KB leaves ~10 KB headroom for the running app. */
-#if defined(CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL)
-#define BLE_SPAM_MIN_FREE_INTERNAL (32 * 1024)
-#else
-#define BLE_SPAM_MIN_FREE_INTERNAL (48 * 1024)
-#endif
+/* Minimum internal heap required to bring up the BLE controller + NimBLE host
+ * for spam comes from the shared BLE core budget in furi_hal_memory.h
+ * (48 KB free / 12 KB largest on no-PSRAM boards, 40 KB / 12 KB on PSRAM
+ * boards where only the NimBLE host lives in PSRAM). Below it,
+ * nimble_port_init()'s internal allocations run out of RAM and abort inside
+ * ESP-IDF instead of returning an error, so every start path gates first and
+ * refuses with an on-screen dialog. */
 
 #define TAG "BleSpamHal"
 
 static volatile bool s_advertising = false;
-/* The BLE controller + NimBLE host deinit leaks ~13-20 KB per init/deinit
- * cycle on this no-PSRAM IDF build, so cycling it per spam attack quickly drops
- * below the 72 KB start threshold and the next start fails. Keep the stack up
- * across attacks: start() is idempotent, the running scene only stops
- * *advertising* on exit, and full teardown happens once when leaving the spam
- * section. */
+/* Keep the stack up across consecutive attacks in one app session so each
+ * attack starts instantly; the full teardown happens once on leaving the
+ * section/app and reclaims the host + controller allocations before the next
+ * radio owner (BLE Detector or the serial RPC stack) brings its own up. */
 static bool s_hal_started = false;
 /* The dolphin deed is claimed once per app run by the first real attack, not by
  * the menu prewarm, so browsing the menu does not bump it. */
@@ -127,9 +106,8 @@ static int spam_gap_event(struct ble_gap_event* event, void* arg) {
  * esp_bt_controller_get_status() == IDLE / host fully down and bail
  * silently -- and loses the phone's serial link. */
 static void ble_spam_hal_radio_teardown(void) {
-    /* Same semantics as before (full Bluedroid + controller teardown from any
-     * state), now centralized in btshim with bounded status polling instead of
-     * the fixed furi_delay_ms(50) chain. */
+    /* Full NimBLE host + controller teardown, waited out until the radio is
+     * idle and its task/stack allocations are back in the heap. */
     bt_radio_teardown(1000);
 
     // Restart btshim
@@ -153,7 +131,7 @@ bool ble_spam_hal_have_ram(void) {
     if(esp_bt_controller_get_status() != ESP_BT_CONTROLLER_STATUS_IDLE) {
         return true;
     }
-    return heap_caps_get_free_size(MALLOC_CAP_INTERNAL) >= BLE_SPAM_MIN_FREE_INTERNAL;
+    return furi_hal_memory_ble_core_fits();
 }
 
 /* Random static address (top two bits of the MSB set), written while
@@ -187,7 +165,7 @@ static void ble_spam_hal_suspend_wifi(void) {
 
 static bool ble_spam_hal_bringup(void) {
     // Already up from a previous attack in this session: reuse it. This is what
-    // keeps repeated attacks from cycling (and leaking) the controller.
+    // keeps repeated attacks from cycling the controller.
     if(s_hal_started && furi_ble_stack_is_up()) {
         ESP_LOGI(TAG, "BLE spam HAL already started, reusing");
         return true;
@@ -199,6 +177,7 @@ static bool ble_spam_hal_bringup(void) {
     // would fault. Refuse cleanly; the radio needs a reboot to come back.
     if(bt_is_mem_released()) {
         ESP_LOGE(TAG, "BLE controller RAM was released for WiFi; reboot to use BLE");
+        bt_show_radio_dialog("BLE Spam", "BLE radio RAM was\nreleased for WiFi.\nReboot to use BLE.");
         return false;
     }
 
@@ -217,19 +196,24 @@ static bool ble_spam_hal_bringup(void) {
      * braces check for the IDLE/UNINITIALIZED state the memory gate reads. */
     bt_wait_radio_idle(500);
 
-    // Memory gate: bringing up the BLE controller + NimBLE host needs ~48 KB
-    // internal RAM. If it fails mid-init it aborts inside ESP-IDF instead of
-    // returning an error, taking the whole device down. Check now (after
-    // freeing the serial stack) and bail cleanly if there isn't enough -- the
-    // caller returns to the menu.
-    size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    if(free_internal < BLE_SPAM_MIN_FREE_INTERNAL) {
+    // Memory gate: use the shared BLE core budget (furi_hal_memory.h). If it
+    // fails mid-init ESP-IDF aborts instead of returning an error, taking the
+    // whole device down. Check now (after freeing the serial stack), bail
+    // cleanly and show the reason on screen.
+    size_t free_internal = furi_hal_memory_sram_free();
+    size_t largest_internal = furi_hal_memory_sram_largest();
+    FuriHalMemoryBleBudget budget;
+    furi_hal_memory_ble_budget_get(&budget);
+    if(!furi_hal_memory_ble_core_fits_values(free_internal, largest_internal)) {
         ESP_LOGE(
             TAG,
-            "Not enough RAM for BLE spam: %u free, need >= %u",
+            "Not enough RAM for BLE spam: %u free / %u largest, need >= %u / %u",
             (unsigned)free_internal,
-            (unsigned)BLE_SPAM_MIN_FREE_INTERNAL);
+            (unsigned)largest_internal,
+            (unsigned)budget.min_free_internal,
+            (unsigned)budget.min_largest_internal);
         ble_spam_hal_radio_teardown();
+        bt_show_not_enough_ram_dialog("BLE Spam");
         return false;
     }
 
@@ -238,7 +222,9 @@ static bool ble_spam_hal_bringup(void) {
     // advertises.
     if(!furi_ble_stack_start(&spam_stack_hooks, NULL)) {
         ESP_LOGE(TAG, "BLE stack start failed");
+        const bool no_ram = !furi_hal_memory_ble_core_fits();
         ble_spam_hal_radio_teardown();
+        if(no_ram) bt_show_not_enough_ram_dialog("BLE Spam");
         return false;
     }
 

@@ -24,6 +24,9 @@
 #include <esp_heap_caps.h>
 #include <ble_stack.h>
 #include <ble_serial.h>
+#include <dialogs/dialogs.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 
 #define BT_RPC_EVENT_BUFF_SENT    (1UL << 0)
 #define BT_RPC_EVENT_DISCONNECTED (1UL << 1)
@@ -62,6 +65,52 @@ void bt_mark_mem_released(void) {
 }
 bool bt_is_mem_released(void) {
     return s_bt_mem_released;
+}
+
+/* ---- On-screen refusal dialogs ----
+ *
+ * Serial logs are not readable on these boards, so a refused BLE bring-up
+ * must explain itself on screen. Two refusal paths can fire back-to-back (the
+ * radio borrower and the BT service restore); coalesce them so the user sees
+ * one modal dialog instead of a stack of them. */
+static portMUX_TYPE s_dialog_lock = portMUX_INITIALIZER_UNLOCKED;
+static volatile bool s_dialog_active = false;
+static volatile int64_t s_dialog_last_us = 0;
+
+void bt_show_radio_dialog(const char* header, const char* text) {
+    if(!header || !text) return;
+    if(!furi_record_exists(RECORD_DIALOGS)) return;
+
+    taskENTER_CRITICAL(&s_dialog_lock);
+    const int64_t now = esp_timer_get_time();
+    if(s_dialog_active || (s_dialog_last_us != 0 && now - s_dialog_last_us < 2000000)) {
+        taskEXIT_CRITICAL(&s_dialog_lock);
+        return;
+    }
+    s_dialog_active = true;
+    taskEXIT_CRITICAL(&s_dialog_lock);
+
+    DialogsApp* dialogs = furi_record_open(RECORD_DIALOGS);
+    DialogMessage* message = dialog_message_alloc();
+    if(message) {
+        dialog_message_set_header(message, header, 64, 8, AlignCenter, AlignTop);
+        dialog_message_set_text(message, text, 64, 34, AlignCenter, AlignCenter);
+        dialog_message_set_buttons(message, NULL, NULL, "OK");
+        dialog_message_show(dialogs, message);
+        dialog_message_free(message);
+    }
+    furi_record_close(RECORD_DIALOGS);
+
+    taskENTER_CRITICAL(&s_dialog_lock);
+    s_dialog_last_us = esp_timer_get_time();
+    s_dialog_active = false;
+    taskEXIT_CRITICAL(&s_dialog_lock);
+}
+
+void bt_show_not_enough_ram_dialog(const char* header) {
+    bt_show_radio_dialog(
+        header ? header : "Bluetooth",
+        "Not enough RAM.\nClose apps or reboot,\nthen retry.");
 }
 
 BtStatus bt_get_status(Bt* bt) {
@@ -167,6 +216,12 @@ static void bt_storage_callback(const void* message, void* context) {
 /* ---- Allocation ---- */
 
 static Bt* bt_alloc(void) {
+    /* On PSRAM boards plain malloc() prefers external RAM; keep the BT
+     * service's own control structures/DMA-adjacent state in internal SRAM
+     * (dynamically allocated work such as RPC sessions runs while the BLE
+     * stack holds the same core heap mode). */
+    furi_hal_memory_ble_core_enter();
+
     /* calloc, not malloc: several fields (beacon_active, rpc_session, status_cb,
      * suppress_pin_screen, ...) are otherwise read before being written. */
     Bt* bt = calloc(1, sizeof(Bt));
@@ -207,6 +262,7 @@ static Bt* bt_alloc(void) {
 
     bt->pin = 0;
 
+    furi_hal_memory_ble_core_leave();
     return bt;
 }
 
@@ -550,21 +606,21 @@ static void bt_statusbar_update(Bt* bt) {
 
 /* Crash guard shared by every path that can bring the controller up: with no
  * PSRAM the alloc OOM-aborts *inside* ESP-IDF instead of failing, so the heap
- * must be checked first. */
+ * must be checked first against the shared BLE core budget. */
 static bool bt_radio_mem_ok(void) {
     {
         static int last_ok = -2;
         const int now_ok =
             s_bt_mem_released ||
-            heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < BT_MIN_FREE_INTERNAL ||
-            heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) < BT_MIN_LARGEST_INTERNAL;
+            !furi_hal_memory_ble_core_fits_values(
+                furi_hal_memory_sram_free(), furi_hal_memory_sram_largest());
         if(now_ok != last_ok) {
             last_ok = now_ok;
             fw_diag_log(
                 "BT memok released=%d free=%u largest=%u",
                 (int)s_bt_mem_released,
-                (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-                (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+                (unsigned)furi_hal_memory_sram_free(),
+                (unsigned)furi_hal_memory_sram_largest());
         }
     }
     if(s_bt_mem_released) {
@@ -572,16 +628,18 @@ static bool bt_radio_mem_ok(void) {
         return false;
     }
 
-    size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
-    if(free_internal < BT_MIN_FREE_INTERNAL || largest_internal < BT_MIN_LARGEST_INTERNAL) {
+    FuriHalMemoryBleBudget budget;
+    furi_hal_memory_ble_budget_get(&budget);
+    const size_t free_internal = furi_hal_memory_sram_free();
+    const size_t largest_internal = furi_hal_memory_sram_largest();
+    if(!furi_hal_memory_ble_core_fits_values(free_internal, largest_internal)) {
         FURI_LOG_W(
             TAG,
             "Only %u B free / %u B largest (need %u / %u); refusing BLE start",
             (unsigned)free_internal,
             (unsigned)largest_internal,
-            (unsigned)BT_MIN_FREE_INTERNAL,
-            (unsigned)BT_MIN_LARGEST_INTERNAL);
+            (unsigned)budget.min_free_internal,
+            (unsigned)budget.min_largest_internal);
         return false;
     }
 
@@ -598,6 +656,7 @@ static void bt_change_profile(Bt* bt, BtMessage* message) {
         bt->current_profile = NULL;
         if(message->profile_instance) *message->profile_instance = NULL;
         if(message->result) *message->result = false;
+        if(!s_bt_mem_released) bt_show_not_enough_ram_dialog("Bluetooth");
         return;
     }
 
@@ -606,12 +665,14 @@ static void bt_change_profile(Bt* bt, BtMessage* message) {
 
         bt_keys_storage_load(bt->keys_storage);
 
+        furi_hal_memory_ble_core_enter();
         bt->current_profile = furi_hal_bt_change_app(
             message->data.profile.template,
             message->data.profile.params,
             bt_keys_storage_get_root_keys(bt->keys_storage),
             bt_on_gap_event_callback,
             bt);
+        furi_hal_memory_ble_core_leave();
         if(bt->current_profile) {
             FURI_LOG_I(TAG, "Bt App started");
             if(bt->bt_settings.enabled) {
@@ -672,6 +733,9 @@ static void bt_start_application(Bt* bt) {
     FURI_LOG_I(TAG, "bt_start_application: current_profile=%p", (void*)bt->current_profile);
     if(!bt->current_profile) {
         FURI_LOG_I(TAG, "Starting ble_profile_serial...");
+        /* Profile object + controller allocations belong to the internal-SRAM
+         * BLE core; NimBLE host buffers still take their explicit PSRAM path. */
+        furi_hal_memory_ble_core_enter();
         /* Use serial profile as default (same as STM32) */
         bt->current_profile = furi_hal_bt_change_app(
             ble_profile_serial,
@@ -679,6 +743,7 @@ static void bt_start_application(Bt* bt) {
             bt_keys_storage_get_root_keys(bt->keys_storage),
             bt_on_gap_event_callback,
             bt);
+        furi_hal_memory_ble_core_leave();
 
         if(!bt->current_profile) {
             FURI_LOG_E(TAG, "BLE App start failed");
@@ -837,17 +902,25 @@ bool bt_app_radio_acquire(size_t min_free_internal) {
         return false;
     }
 
-    const size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    if(free_internal < min_free_internal) {
+    const size_t free_internal = furi_hal_memory_sram_free();
+    const size_t largest_internal = furi_hal_memory_sram_largest();
+    FuriHalMemoryBleBudget budget;
+    furi_hal_memory_ble_budget_get(&budget);
+    size_t required_free = budget.min_free_internal;
+    if(min_free_internal > required_free) required_free = min_free_internal;
+    if(free_internal < required_free || largest_internal < budget.min_largest_internal) {
         FURI_LOG_E(
             TAG,
-            "borrowed radio needs %u B free internal, have %u B; refusing",
-            (unsigned)min_free_internal,
-            (unsigned)free_internal);
+            "borrowed radio needs %u B free / %u B largest internal, have %u / %u; refusing",
+            (unsigned)required_free,
+            (unsigned)budget.min_largest_internal,
+            (unsigned)free_internal,
+            (unsigned)largest_internal);
         /* Put the radio back the way we found it: the service's stack was
          * stopped above, and leaving it down would silently disable Bluetooth
          * for the rest of the boot on a board that had it on. */
         bt_app_radio_release();
+        bt_show_not_enough_ram_dialog("Bluetooth");
         return false;
     }
 
@@ -931,10 +1004,10 @@ static void bt_handle_start_stack_impl(Bt* bt) {
         return;
     }
 
-    /* A radio borrower may have left the host/controller up while the service
-     * status is Off. Starting a second controller init on top of that aborts,
-     * so reclaim the stale stack first. */
-    if(bt->status == BtStatusOff &&
+    /* A radio borrower or a failed start may have left the host/controller up
+     * while the service status says down. Starting a second controller init
+     * on top of that aborts, so reclaim the stale stack first. */
+    if((bt->status == BtStatusOff || bt->status == BtStatusUnavailable) &&
        (furi_ble_stack_is_up() ||
         esp_bt_controller_get_status() != ESP_BT_CONTROLLER_STATUS_IDLE)) {
         FURI_LOG_W(TAG, "Recovering stale BLE stack before start");
@@ -950,20 +1023,28 @@ static void bt_handle_start_stack_impl(Bt* bt) {
         }
     }
 
-    /* Crash guard: bringing up the controller + Bluedroid reserves ~64 KB. If the
-     * heap is already too low the alloc OOM-aborts *inside* ESP-IDF (before
-     * furi_hal_bt_start_radio_stack() can return false), taking the firmware down.
-     * Check first and refuse gracefully — this is the fix for "BT reboots when
-     * turned on" on this no-PSRAM board. */
+    /* Crash guard: bringing up the controller + NimBLE host needs the shared
+     * BLE core internal-SRAM budget. If the heap is already too low the alloc
+     * OOM-aborts *inside* ESP-IDF (before furi_hal_bt_start_radio_stack() can
+     * return false), taking the firmware down. Check first, refuse gracefully
+     * and tell the user on screen. */
     if(!bt_radio_mem_ok()) {
         bt->status = BtStatusUnavailable;
+        if(!s_bt_mem_released) bt_show_not_enough_ram_dialog("Bluetooth");
         return;
     }
 
     if(furi_hal_bt_start_radio_stack()) {
         bt_start_application(bt);
-        if(bt->bt_settings.enabled) {
-            furi_hal_bt_start_advertising();
+        if(bt->current_profile) {
+            if(bt->bt_settings.enabled) {
+                furi_hal_bt_start_advertising();
+            }
+        } else {
+            bt->status = BtStatusUnavailable;
+            if(!furi_hal_memory_ble_core_fits()) {
+                bt_show_not_enough_ram_dialog("Bluetooth");
+            }
         }
     } else {
         FURI_LOG_E(TAG, "Radio stack start failed");
@@ -1219,12 +1300,18 @@ int32_t bt_srv(void* p) {
 #endif
 
     if(bt->bt_settings.enabled) {
-        /* Start the BLE stack and default profile */
-        if(furi_hal_bt_start_radio_stack()) {
+        /* Use the same shared BLE core budget as every on-demand start path;
+         * refusing at boot leaves the desktop heap intact instead of aborting
+         * inside ESP-IDF before the record even exists. */
+        if(!bt_radio_mem_ok()) {
+            FURI_LOG_W(TAG, "Insufficient internal RAM at boot; BLE stack stays down");
+            bt->status = BtStatusUnavailable;
+        } else if(furi_hal_bt_start_radio_stack()) {
             bt_init_keys_settings(bt);
             furi_hal_bt_set_key_storage_change_callback(bt_on_key_storage_change_callback, bt);
         } else {
             FURI_LOG_E(TAG, "Radio stack start failed");
+            bt->status = BtStatusUnavailable;
         }
     } else {
         FURI_LOG_I(TAG, "BT disabled in settings, skipping BLE stack init");

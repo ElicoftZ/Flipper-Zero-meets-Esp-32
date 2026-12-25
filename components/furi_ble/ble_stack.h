@@ -38,8 +38,11 @@ typedef struct FuriBleStackHooks {
 
 /** Bring up the BT controller + NimBLE host. Blocks until the host syncs with
  * the controller (typ. < 200 ms after controller enable) or a 5 s timeout.
- * The heap gate (BT_MIN_FREE_INTERNAL in btshim.h) must be checked by the
- * CALLER before calling this: OOM inside IDF aborts the firmware.
+ * The shared BLE core budget (furi_hal_memory.h) is enforced here as a final
+ * guard: OOM inside IDF aborts the firmware, so the caller should still check
+ * it first to give the user an on-screen reason. The controller and its DMA
+ * pools are kept in internal SRAM for the whole stack lifetime; on PSRAM
+ * boards only the NimBLE host buffers may live in PSRAM.
  * @return true when synced and ready. On failure the stack is fully torn
  * down again before returning. */
 bool furi_ble_stack_start(const FuriBleStackHooks* hooks, void* context);

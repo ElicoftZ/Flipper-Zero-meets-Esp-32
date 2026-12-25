@@ -8,36 +8,57 @@
 
 #define TAG "FuriHalMemory"
 
-/* WiFi radio sessions are serialized by the single radio owner, so a plain
- * refcount is enough to keep the default-allocation policy balanced. */
+/* WiFi and BLE radio sessions are serialized by the single radio owner, and
+ * both need plain malloc() to prefer internal SRAM for their session lifetime.
+ * A plain refcount is enough to keep the default-allocation policy balanced. */
 #ifdef ESP_PLATFORM
-static int s_wifi_core_refs = 0;
-#endif
+static int s_radio_core_refs = 0;
 
-void furi_hal_memory_wifi_core_enter(void) {
-#ifdef ESP_PLATFORM
+static void memory_radio_core_heap_enter(void) {
     if(!furi_hal_psram_available()) return;
-    if(s_wifi_core_refs++ == 0) {
+    if(s_radio_core_refs++ == 0) {
         size_t limit = furi_hal_memory_sram_budget();
         if(limit < FURI_HAL_MEMORY_WIFI_CORE_MIN_FREE_INTERNAL) {
             limit = FURI_HAL_MEMORY_WIFI_CORE_MIN_FREE_INTERNAL;
         }
         heap_caps_malloc_extmem_enable(limit);
     }
-#endif
 }
 
-void furi_hal_memory_wifi_core_leave(void) {
-#ifdef ESP_PLATFORM
+static void memory_radio_core_heap_leave(void) {
     if(!furi_hal_psram_available()) return;
-    if(s_wifi_core_refs <= 0) return;
-    if(--s_wifi_core_refs == 0) {
+    if(s_radio_core_refs <= 0) return;
+    if(--s_radio_core_refs == 0) {
         size_t restore = 0;
 #if defined(CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL)
         restore = CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL;
 #endif
         heap_caps_malloc_extmem_enable(restore);
     }
+}
+#endif
+
+void furi_hal_memory_wifi_core_enter(void) {
+#ifdef ESP_PLATFORM
+    memory_radio_core_heap_enter();
+#endif
+}
+
+void furi_hal_memory_wifi_core_leave(void) {
+#ifdef ESP_PLATFORM
+    memory_radio_core_heap_leave();
+#endif
+}
+
+void furi_hal_memory_ble_core_enter(void) {
+#ifdef ESP_PLATFORM
+    memory_radio_core_heap_enter();
+#endif
+}
+
+void furi_hal_memory_ble_core_leave(void) {
+#ifdef ESP_PLATFORM
+    memory_radio_core_heap_leave();
 #endif
 }
 

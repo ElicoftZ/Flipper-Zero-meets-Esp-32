@@ -809,18 +809,25 @@ BleSerial* ble_serial_alloc(const BleSerialConfig* config) {
         config->device_name, config->bonding, config->pairing);
 
     /* Bring up controller + NimBLE host and register the serial services.
-     * The heap gate (BT_MIN_FREE_INTERNAL) must already have been checked by
-     * the BT service before reaching here — OOM inside IDF aborts. */
+     * The shared BLE core budget (furi_hal_memory.h) must already have been
+     * checked by the BT service before reaching here — OOM inside IDF aborts. */
     if(!furi_ble_stack_start(&serial_stack_hooks, NULL)) {
         ESP_LOGE(TAG, "BLE stack start failed");
+        ble_serial_reset_initialized();
         return NULL;
     }
 
     BleSerial* serial = calloc(1, sizeof(BleSerial));
-    if(!serial) return NULL;
+    if(!serial) {
+        furi_ble_stack_stop();
+        ble_serial_reset_initialized();
+        return NULL;
+    }
 
     serial->mutex = xSemaphoreCreateMutex();
     if(!serial->mutex) {
+        furi_ble_stack_stop();
+        ble_serial_reset_initialized();
         free(serial);
         return NULL;
     }

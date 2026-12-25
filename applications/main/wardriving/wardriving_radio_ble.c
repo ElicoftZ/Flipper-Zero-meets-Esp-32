@@ -19,19 +19,11 @@
 
 #define TAG "WardrivingBLE"
 
-/* Same memory policy as the BLE detector: the NimBLE controller + host need
- * ~36 KB, and bring-up allocations accumulate, so refuse instead of aborting
- * inside ESP-IDF when the internal heap cannot afford the scan. */
-#define WD_BLE_MIN_FREE_INTERNAL (48 * 1024)
-#define WD_BLE_MIN_LARGEST_INTERNAL (24 * 1024)
-/* T-Embed (PSRAM): NimBLE host buffers live in PSRAM; only the controller and
- * task TCB need internal RAM. */
-#define WD_BLE_PSRAM_MIN_FREE_INTERNAL (16 * 1024)
-#define WD_BLE_PSRAM_MIN_LARGEST_INTERNAL (8 * 1024)
-/* GAP discovery allocates its report state and per-report buffers on top of
- * the stack footprint. After a Wi-Fi session the heap can clear the stack
- * gate above and still be too small for the scan, so the scan has its own
- * floor; below it the controller aborts instead of failing the call. */
+/* BLE core bring-up uses the shared BLE budget in furi_hal_memory.h; the
+ * scan-specific floor below stays app-local because GAP discovery allocates
+ * report state on top of the stack footprint. After a Wi-Fi session the heap
+ * can clear the stack gate and still be too small for the scan, so below this
+ * floor the scan is refused instead of letting the controller abort. */
 #define WD_BLE_MIN_SCAN_FREE_INTERNAL (24 * 1024)
 #define WD_BLE_PSRAM_MIN_SCAN_FREE_INTERNAL (6 * 1024)
 #define WD_BLE_RETRY_MS 10000
@@ -247,12 +239,9 @@ bool wd_radio_ble_start(WardrivingApp* app) {
         return false;
     }
 
-    size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
-    if(free_internal <
-           furi_hal_internal_budget(WD_BLE_MIN_FREE_INTERNAL, WD_BLE_PSRAM_MIN_FREE_INTERNAL) ||
-       largest_internal <
-           furi_hal_internal_budget(WD_BLE_MIN_LARGEST_INTERNAL, WD_BLE_PSRAM_MIN_LARGEST_INTERNAL)) {
+    size_t free_internal = furi_hal_memory_sram_free();
+    size_t largest_internal = furi_hal_memory_sram_largest();
+    if(!furi_hal_memory_ble_core_fits_values(free_internal, largest_internal)) {
         wd_set_error(
             app,
             "BLE RAM %lu/%lu KB",
@@ -357,12 +346,9 @@ bool wd_radio_ble_emu_start(WardrivingApp* app) {
         return false;
     }
 
-    size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
-    if(free_internal <
-           furi_hal_internal_budget(WD_BLE_MIN_FREE_INTERNAL, WD_BLE_PSRAM_MIN_FREE_INTERNAL) ||
-       largest_internal <
-           furi_hal_internal_budget(WD_BLE_MIN_LARGEST_INTERNAL, WD_BLE_PSRAM_MIN_LARGEST_INTERNAL)) {
+    size_t free_internal = furi_hal_memory_sram_free();
+    size_t largest_internal = furi_hal_memory_sram_largest();
+    if(!furi_hal_memory_ble_core_fits_values(free_internal, largest_internal)) {
         wd_set_error(
             app,
             "BLE RAM %lu/%lu KB",

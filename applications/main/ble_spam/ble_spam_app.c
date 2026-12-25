@@ -2,6 +2,7 @@
 #include "ble_uuid_db.h"
 #include "ble_spam_hal.h"
 #include "ble_walk_hal.h"
+#include <btshim.h>
 #include <dialogs/dialogs.h>
 #include "views/ble_spam_view.h"
 #include "views/ble_walk_scan_view.h"
@@ -169,19 +170,29 @@ int32_t ble_spam_app(void* args) {
      * instead — consistent with the BT/SubGHz/NFC "not available" gating. */
     if(!ble_spam_hal_have_ram()) {
         FURI_LOG_W("BleSpam", "Not enough RAM for BLE radio; refusing launch");
+        const bool mem_released = bt_is_mem_released();
         DialogsApp* dialogs = furi_record_open(RECORD_DIALOGS);
         DialogMessage* message = dialog_message_alloc();
-        dialog_message_set_header(message, "BLE Spam Unavailable", 64, 8, AlignCenter, AlignTop);
-        dialog_message_set_text(
-            message,
-            "Not enough free RAM to\nstart the BLE radio on\nthis board (no PSRAM).",
-            64,
-            34,
-            AlignCenter,
-            AlignCenter);
-        dialog_message_set_buttons(message, NULL, NULL, "OK");
-        dialog_message_show(dialogs, message);
-        dialog_message_free(message);
+        if(message) {
+            dialog_message_set_header(
+                message,
+                mem_released ? "BLE Spam Unavailable" : "Not enough RAM",
+                64,
+                8,
+                AlignCenter,
+                AlignTop);
+            dialog_message_set_text(
+                message,
+                mem_released ? "BLE radio RAM was\nreleased for WiFi.\nReboot to use BLE." :
+                               "Not enough free RAM to\nstart the BLE radio.\nClose apps or reboot.",
+                64,
+                34,
+                AlignCenter,
+                AlignCenter);
+            dialog_message_set_buttons(message, NULL, NULL, "OK");
+            dialog_message_show(dialogs, message);
+            dialog_message_free(message);
+        }
         furi_record_close(RECORD_DIALOGS);
         ble_spam_app_free(app);
         ble_uuid_db_deinit();

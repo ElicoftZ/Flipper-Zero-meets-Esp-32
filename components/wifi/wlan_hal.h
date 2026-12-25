@@ -12,10 +12,11 @@
 bool wlan_hal_start(void);
 
 /** Beende den WiFi-Stack und stelle BT wieder her. Idempotent. Der BT-Stack
- *  wird ASYNCHRON im BT-Service-Thread neu gestartet (ruft nicht auf); das
- *  Ergebnis (inkl. gemessener Dauer) erscheint als Banner auf dem Screen.
- *  Spätere synchrone bt_start_stack()/bt_stop_stack()-Aufrufe werden durch die
- *  FIFO-Queue dahinter serialisiert und warten ggf. — kein Race. */
+ *  wird erst nach Freigabe des WiFi-Workers ASYNCHRON im BT-Service-Thread neu
+ *  gestartet (ruft nicht auf); das Ergebnis (inkl. gemessener Dauer) erscheint
+ *  als Banner auf dem Screen. Spätere synchrone
+ *  bt_start_stack()/bt_stop_stack()-Aufrufe werden durch die FIFO-Queue dahinter
+ *  serialisiert und warten ggf. — kein Race. */
 void wlan_hal_stop(void);
 
 bool wlan_hal_is_started(void);

@@ -26,6 +26,7 @@
 #include <esp_bt.h>
 #include <esp_err.h>
 #include <esp_log.h>
+#include <furi_hal_memory.h>
 #include <nvs_flash.h>
 
 #include <nimble/nimble_port.h>
@@ -51,6 +52,23 @@ static SemaphoreHandle_t s_sync_sem;
 static SemaphoreHandle_t s_host_exited_sem;
 static volatile bool s_started = false;
 static volatile bool s_synced = false;
+/* Default-allocation heap mode held while the BLE stack (controller + host) is
+ * up: plain malloc() must stay in internal SRAM so the controller/DMA pools do
+ * not land in PSRAM on T-Embed; explicit PSRAM allocations (NimBLE host
+ * buffers with CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL) still use PSRAM. */
+static bool s_core_heap = false;
+
+static void ble_stack_core_heap_enter(void) {
+    if(s_core_heap) return;
+    furi_hal_memory_ble_core_enter();
+    s_core_heap = true;
+}
+
+static void ble_stack_core_heap_leave(void) {
+    if(!s_core_heap) return;
+    furi_hal_memory_ble_core_leave();
+    s_core_heap = false;
+}
 
 static const FuriBleStackHooks* s_hooks = NULL;
 static void* s_hooks_ctx = NULL;
@@ -107,6 +125,25 @@ static bool ble_stack_wait_host_exit(void) {
     return true;
 }
 
+/* Bring the controller back to IDLE from any enabled/inited state so a failed
+ * start or a partial teardown never leaves RAM held for the next stack owner. */
+static void ble_stack_controller_cleanup(void) {
+    esp_bt_controller_status_t status = esp_bt_controller_get_status();
+    if(status == ESP_BT_CONTROLLER_STATUS_ENABLED) {
+        esp_err_t err = esp_bt_controller_disable();
+        if(err != ESP_OK) {
+            ESP_LOGW(TAG, "controller disable failed: %s", esp_err_to_name(err));
+        }
+        status = esp_bt_controller_get_status();
+    }
+    if(status == ESP_BT_CONTROLLER_STATUS_INITED) {
+        esp_err_t err = esp_bt_controller_deinit();
+        if(err != ESP_OK) {
+            ESP_LOGW(TAG, "controller deinit failed: %s", esp_err_to_name(err));
+        }
+    }
+}
+
 static void ble_stack_stop_internal(void) {
     bool graceful = false;
     if(s_synced) {
@@ -132,6 +169,12 @@ static void ble_stack_stop_internal(void) {
     if(err != ESP_OK) {
         ESP_LOGE(TAG, "nimble_port_deinit failed: %s", esp_err_to_name(err));
     }
+    ble_stack_controller_cleanup();
+    /* The host/controller tasks self-delete during deinit; yield so the idle
+     * task returns their TCB/stack before the caller's heap gate reads free
+     * RAM for the next stack owner. */
+    vTaskDelay(pdMS_TO_TICKS(5));
+    ble_stack_core_heap_leave();
     s_hooks = NULL;
     s_hooks_ctx = NULL;
     s_prev_sync = NULL;
@@ -160,6 +203,27 @@ bool furi_ble_stack_start(const FuriBleStackHooks* hooks, void* context) {
         return ok;
     }
 
+    /* Shared BLE core budget (furi_hal_memory.h): refuse before entering IDF
+     * when internal SRAM cannot cover the controller + host bring-up, so an
+     * OOM aborts nowhere inside ESP-IDF. */
+    FuriHalMemoryBleBudget budget;
+    furi_hal_memory_ble_budget_get(&budget);
+    const size_t free_internal = furi_hal_memory_sram_free();
+    const size_t largest_internal = furi_hal_memory_sram_largest();
+    if(!furi_hal_memory_ble_core_fits_values(free_internal, largest_internal)) {
+        ESP_LOGE(
+            TAG,
+            "Not enough internal RAM for BLE: %u free, %u largest (need %u / %u)",
+            (unsigned)free_internal,
+            (unsigned)largest_internal,
+            (unsigned)budget.min_free_internal,
+            (unsigned)budget.min_largest_internal);
+        xSemaphoreGive(s_mutex);
+        return false;
+    }
+
+    ble_stack_core_heap_enter();
+
     /* NVS is used by the controller (calibration) and the NimBLE bond store. */
     esp_err_t err = nvs_flash_init();
     if(err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
@@ -169,6 +233,7 @@ bool furi_ble_stack_start(const FuriBleStackHooks* hooks, void* context) {
     }
     if(err != ESP_OK) {
         ESP_LOGE(TAG, "nvs_flash_init failed: %s", esp_err_to_name(err));
+        ble_stack_core_heap_leave();
         xSemaphoreGive(s_mutex);
         return false;
     }
@@ -180,6 +245,8 @@ bool furi_ble_stack_start(const FuriBleStackHooks* hooks, void* context) {
     err = nimble_port_init();
     if(err != ESP_OK) {
         ESP_LOGE(TAG, "nimble_port_init failed: %s", esp_err_to_name(err));
+        ble_stack_controller_cleanup();
+        ble_stack_core_heap_leave();
         xSemaphoreGive(s_mutex);
         return false;
     }
@@ -206,6 +273,8 @@ bool furi_ble_stack_start(const FuriBleStackHooks* hooks, void* context) {
         if(hooks->register_services(context) != 0) {
             ESP_LOGE(TAG, "profile service registration failed");
             nimble_port_deinit();
+            ble_stack_controller_cleanup();
+            ble_stack_core_heap_leave();
             xSemaphoreGive(s_mutex);
             return false;
         }
@@ -244,20 +313,9 @@ void furi_ble_stack_stop(void) {
         /* A failed start or deinit can leave the controller ENABLED while the
          * host is already down. Reclaim it here so a later start does not try
          * to initialize the controller a second time. */
-        esp_bt_controller_status_t status = esp_bt_controller_get_status();
-        if(status == ESP_BT_CONTROLLER_STATUS_ENABLED) {
-            esp_err_t err = esp_bt_controller_disable();
-            if(err != ESP_OK) {
-                ESP_LOGW(TAG, "controller disable failed: %s", esp_err_to_name(err));
-            }
-            status = esp_bt_controller_get_status();
-        }
-        if(status == ESP_BT_CONTROLLER_STATUS_INITED) {
-            esp_err_t err = esp_bt_controller_deinit();
-            if(err != ESP_OK) {
-                ESP_LOGW(TAG, "controller deinit failed: %s", esp_err_to_name(err));
-            }
-        }
+        ble_stack_controller_cleanup();
+        vTaskDelay(pdMS_TO_TICKS(5));
+        ble_stack_core_heap_leave();
         xSemaphoreGive(s_mutex);
         return;
     }
