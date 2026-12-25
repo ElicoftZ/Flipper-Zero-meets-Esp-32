@@ -40,7 +40,9 @@ CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=65536
 CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY=y
 CONFIG_SPIRAM_FETCH_INSTRUCTIONS=y
 CONFIG_SPIRAM_RODATA=y
-CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
+# WiFi and lwIP core BSS (net80211/pp/lwip/bt) must stay in internal SRAM;
+# placing it in PSRAM breaks the WiFi controller/DMA path.
+# CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY is not set
 
 # CPU / FreeRTOS (unicore for Furi compatibility)
 CONFIG_FREERTOS_UNICORE=y
@@ -153,6 +155,8 @@ CONFIG_ESP_INT_WDT_CHECK_CPU1=n
 # mbedTLS / NFC / WiFi
 CONFIG_MBEDTLS_DES_C=y
 CONFIG_MBEDTLS_HARDWARE_AES=y
+# TLS/socket payload heaps live in PSRAM on this board; WiFi/lwIP core stays
+# in internal SRAM (see the WiFi section below).
 CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
 CONFIG_ESP_TLS_INSECURE=y
 CONFIG_ESP_TLS_SKIP_SERVER_CERT_VERIFY=y
@@ -164,20 +168,20 @@ CONFIG_ESP_TLS_SKIP_SERVER_CERT_VERIFY=y
 # CONFIG_ESP_WIFI_NVS_ENABLED is not set
 
 # WiFi internal-DRAM footprint reductions (SoftAP/hotspot/streaming reliability)
-# With SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y the ESP-IDF Kconfig choice forbids
-# dynamic TX buffers, so keep the static TX pool small (4 = ~6.4 KB) and let
-# the PSRAM-backed cache queue (32) absorb bursts instead of letting Kconfig
-# fall back to its default static TX count of 16.
+# The WiFi/lwIP core stays in internal SRAM on every board: no PSRAM-preferred
+# WiFi/LWIP allocation and the compact dynamic-TX profile used by the Cardputer.
 CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=3
 CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=8
-CONFIG_ESP_WIFI_STATIC_TX_BUFFER=y
-CONFIG_ESP_WIFI_TX_BUFFER_TYPE=0
-CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=4
-CONFIG_ESP_WIFI_CACHE_TX_BUFFER_NUM=32
+# CONFIG_ESP_WIFI_STATIC_TX_BUFFER is not set
+CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER=y
+CONFIG_ESP_WIFI_TX_BUFFER_TYPE=1
+CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=8
+CONFIG_ESP_WIFI_IRAM_OPT=n
+CONFIG_ESP_WIFI_RX_IRAM_OPT=n
 # CONFIG_ESP_WIFI_AMPDU_RX_ENABLED is not set
 # CONFIG_ESP_WIFI_AMPDU_TX_ENABLED is not set
 CONFIG_ESP_WIFI_MGMT_SBUF_NUM=16
-CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+# CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP is not set
 
 # Crash evidence: ELF core dump to the `coredump` partition at 0xf20000
 # (single-boot release: 0x610000)

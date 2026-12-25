@@ -26,10 +26,8 @@
 #define TAG "EvilPortal"
 #define DNS_PORT 53
 #define DNS_TASK_STACK 4096
-#define EP_MIN_FREE_INTERNAL (56 * 1024)
-#define EP_MIN_LARGEST_INTERNAL (28 * 1024)
-#define EP_PSRAM_MIN_FREE_INTERNAL (24 * 1024)
-#define EP_PSRAM_MIN_LARGEST_INTERNAL (12 * 1024)
+#define EP_MIN_FREE_INTERNAL FURI_HAL_MEMORY_WIFI_CORE_MIN_FREE_INTERNAL
+#define EP_MIN_LARGEST_INTERNAL FURI_HAL_MEMORY_WIFI_CORE_MIN_LARGEST_INTERNAL
 #define EP_AP_IP_STR "192.168.4.1"
 #define EP_AP_IPV4   0xC0A80401U
 
@@ -110,6 +108,7 @@ static volatile bool s_verify_connected = false;
 static volatile bool s_verify_failed = false;
 static volatile uint8_t s_verify_disconnect_reason = 0;
 static bool s_bt_was_on = false;
+static bool s_wifi_core_heap = false;
 static bool s_event_handlers_registered = false;
 
 static void evil_ap_event_handler(void* arg, esp_event_base_t event_base, int32_t event_id, void* event_data) {
@@ -1588,20 +1587,16 @@ bool wlan_hal_evil_portal_start(const WlanHalEvilPortalConfig* cfg) {
     // damit klar wird, wer das interne RAM belegt.
     heap_caps_print_heap_info(MALLOC_CAP_INTERNAL);
 
-    size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    const size_t min_free =
-        furi_hal_internal_budget(EP_MIN_FREE_INTERNAL, EP_PSRAM_MIN_FREE_INTERNAL);
-    const size_t min_largest =
-        furi_hal_internal_budget(EP_MIN_LARGEST_INTERNAL, EP_PSRAM_MIN_LARGEST_INTERNAL);
-    if(free_internal < min_free || largest_internal < min_largest) {
+    size_t free_internal = furi_hal_memory_sram_free();
+    size_t largest_internal = furi_hal_memory_sram_largest();
+    if(!furi_hal_memory_wifi_core_fits_values(free_internal, largest_internal)) {
         ESP_LOGW(
             TAG,
             "start refused: %u B free, %u B largest (need %u / %u)",
             (unsigned)free_internal,
             (unsigned)largest_internal,
-            (unsigned)min_free,
-            (unsigned)min_largest);
+            (unsigned)EP_MIN_FREE_INTERNAL,
+            (unsigned)EP_MIN_LARGEST_INTERNAL);
         s_last_error = "low heap";
         if(s_bt_was_on) {
             Bt* bt2 = furi_record_open(RECORD_BT);
@@ -1612,10 +1607,15 @@ bool wlan_hal_evil_portal_start(const WlanHalEvilPortalConfig* cfg) {
         return false;
     }
 
+    furi_hal_memory_wifi_core_enter();
+    s_wifi_core_heap = true;
+
     EpStartArgs sa = {.cfg = cfg, .result = false};
     if(!wlan_hal_run_in_worker(evil_portal_start_worker, &sa)) {
         ESP_LOGE(TAG, "start: worker dispatch failed");
         s_last_error = "dispatch";
+        furi_hal_memory_wifi_core_leave();
+        s_wifi_core_heap = false;
         if(s_bt_was_on) {
             Bt* bt2 = furi_record_open(RECORD_BT);
             bt_start_stack(bt2);
@@ -1624,12 +1624,16 @@ bool wlan_hal_evil_portal_start(const WlanHalEvilPortalConfig* cfg) {
         }
         return false;
     }
-    if(!sa.result && s_bt_was_on) {
-        ESP_LOGW(TAG, "start: failed in worker, restoring BLE");
-        Bt* bt2 = furi_record_open(RECORD_BT);
-        bt_start_stack(bt2);
-        furi_record_close(RECORD_BT);
-        s_bt_was_on = false;
+    if(!sa.result) {
+        furi_hal_memory_wifi_core_leave();
+        s_wifi_core_heap = false;
+        if(s_bt_was_on) {
+            ESP_LOGW(TAG, "start: failed in worker, restoring BLE");
+            Bt* bt2 = furi_record_open(RECORD_BT);
+            bt_start_stack(bt2);
+            furi_record_close(RECORD_BT);
+            s_bt_was_on = false;
+        }
     }
     if(sa.result) {
         dolphin_deed(DolphinDeedWifiPortal);
@@ -1694,6 +1698,11 @@ void wlan_hal_evil_portal_stop(void) {
         return;
     }
     wlan_hal_run_in_worker(evil_portal_stop_worker, NULL);
+
+    if(s_wifi_core_heap) {
+        furi_hal_memory_wifi_core_leave();
+        s_wifi_core_heap = false;
+    }
 
     /* The worker stopped and deinitialised WiFi, so hand the radio back to
      * Bluetooth if it was advertising/connected before the portal started. */

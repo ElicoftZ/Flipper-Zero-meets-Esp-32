@@ -33,12 +33,10 @@
  * bytes were available, wasting 12 KB of scarce internal DRAM. Allocate and
  * pass the same byte count; 12 KB keeps headroom for HTTPS-era callbacks. */
 #define WLAN_HAL_WORKER_STACK_BYTES (12U * 1024U)
-#define WLAN_HAL_MIN_FREE_INTERNAL (48 * 1024)
-#define WLAN_HAL_MIN_LARGEST_INTERNAL (24 * 1024)
-/* T-Embed (PSRAM): WiFi/lwIP buffers prefer PSRAM, so only the driver task,
- * DMA-capable static buffers and the WLAN worker TCB need internal RAM. */
-#define WLAN_HAL_PSRAM_MIN_FREE_INTERNAL (16 * 1024)
-#define WLAN_HAL_PSRAM_MIN_LARGEST_INTERNAL (8 * 1024)
+/* WiFi core (controller + DMA buffers + lwIP) must live in internal SRAM on
+ * every board; the shared floors in furi_hal_memory.h are the measured
+ * bring-up budget (static_rx=2 / dynamic_rx=4 / dynamic_tx=4). PSRAM only
+ * carries TLS/socket payload heaps, never the WiFi/lwIP core. */
 
 /* ---- Handover timing, surfaced ON SCREEN ----
  *
@@ -129,6 +127,8 @@ typedef struct {
 
 static bool s_started = false;
 static bool s_bt_was_on = false;
+/* True while this HAL owns the WiFi-core internal-heap mode entered at start. */
+static bool s_wifi_core_heap = false;
 /* Latched when the STA disconnected for an authentication/handshake failure
  * (typically a wrong saved password), cleared on the next connect attempt. */
 static volatile bool s_auth_fail_latched = false;
@@ -305,25 +305,33 @@ static void wlan_worker_fn(void* arg) {
             wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
             cfg.static_rx_buf_num = 2;
             cfg.dynamic_rx_buf_num = 4;
-            cfg.dynamic_tx_buf_num = furi_hal_psram_available() ? 4 : 8;
+            /* Same compact dynamic-TX profile on every board: the WiFi core
+             * allocates from internal SRAM (see heap mode in wlan_hal_start). */
+            cfg.dynamic_tx_buf_num = 4;
             cfg.ampdu_rx_enable = 0;
             cfg.ampdu_tx_enable = 0;
             cfg.nvs_enable = 0;
 
-            /* TEMP DIAGNOSTIC: esp_wifi_init has been failing ESP_ERR_NO_MEM.
-             * Log free + largest-contiguous internal RAM to see whether it's a
-             * total-free shortfall or fragmentation (needs a big contiguous block). */
-            ESP_LOGW(TAG, "before wifi_init: free_internal=%u largest=%u",
-                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+            ESP_LOGW(
+                TAG,
+                "before wifi_init: free_internal=%u largest=%u",
+                (unsigned)furi_hal_memory_sram_free(),
+                (unsigned)furi_hal_memory_sram_largest());
 
             err = esp_wifi_init(&cfg);
             if(err == ESP_ERR_NO_MEM && !s_bt_mem_released) {
-                /* Fallback: the reversible BLE teardown reclaimed the heap, but
-                 * WiFi still does not fit because the controller's *reserved*
-                 * region is in the way. Hand that back too — this costs
-                 * Bluetooth for the rest of the boot, which is why it is only
-                 * done when WiFi would otherwise be impossible. */
+                /* The reversible teardown's last blocks may still be on the
+                 * way back to the heap. Retry once before taking the one-way
+                 * BLE-RAM release: that latch costs Bluetooth until reboot. */
+                furi_delay_ms(10);
+                err = esp_wifi_init(&cfg);
+            }
+            if(err == ESP_ERR_NO_MEM && !s_bt_mem_released) {
+                /* Last resort: the reversible BLE teardown already reclaimed
+                 * its dynamic RAM, so WiFi can only fail here because the
+                 * controller's reserved region is genuinely in the way. Hand
+                 * that back too — this costs Bluetooth for the rest of the
+                 * boot, so it must never run speculatively. */
                 ESP_LOGW(TAG, "wifi_init NO_MEM — releasing BLE reserved RAM and retrying");
                 wlan_hal_release_bt_memory();
                 err = esp_wifi_init(&cfg);
@@ -344,12 +352,14 @@ static void wlan_worker_fn(void* arg) {
                 esp_wifi_deinit();
                 ok = false;
             } else {
-                /* TEMP DIAGNOSTIC: confirm init/start actually succeeded and with
-                 * what buffer config (empty-scan investigation). */
-                ESP_LOGW(TAG, "wifi init+start OK (static_rx=%d dyn_rx=%d dyn_tx=%d, internal %u/%u)",
-                         cfg.static_rx_buf_num, cfg.dynamic_rx_buf_num, cfg.dynamic_tx_buf_num,
-                         (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-                         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+                ESP_LOGW(
+                    TAG,
+                    "wifi init+start OK (static_rx=%d dyn_rx=%d dyn_tx=%d, internal %u/%u)",
+                    cfg.static_rx_buf_num,
+                    cfg.dynamic_rx_buf_num,
+                    cfg.dynamic_tx_buf_num,
+                    (unsigned)furi_hal_memory_sram_free(),
+                    (unsigned)furi_hal_memory_sram_largest());
             }
             break;
         }
@@ -544,38 +554,35 @@ static void wlan_worker_fn(void* arg) {
 static bool wlan_ensure_worker(void) {
     if(s_worker_task) return true;
 
+    /* Queue storage belongs to the WiFi core too; keep it in internal SRAM
+     * when we are the first allocator (scene pre-create path). */
+    furi_hal_memory_wifi_core_enter();
     s_cmd_queue = xQueueCreate(4, sizeof(WlanCmd));
+    furi_hal_memory_wifi_core_leave();
     if(!s_cmd_queue) return false;
 
-    /* PSRAM-first worker stack on the T-Embed; internal fallback for the
-     * no-PSRAM Cardputer or a full PSRAM pool. The TCB stays internal. */
-    FuriHalPsramStatus psram_status = FuriHalPsramNoPsram;
-    bool stack_psram = false;
-    size_t stack_actual = 0;
-    s_worker_stack = furi_hal_psram_alloc_gate(
-        WLAN_HAL_WORKER_STACK_BYTES,
-        WLAN_HAL_WORKER_STACK_BYTES,
-        &stack_psram,
-        &stack_actual,
-        &psram_status);
-    if(!s_worker_stack || !stack_actual) {
+    /* The worker executes the WiFi driver, lwIP and netif/event calls, so its
+     * stack belongs to the internal-SRAM WiFi core on every board (never
+     * PSRAM-first, even on the T-Embed). The TCB is internal too. */
+    s_worker_stack = furi_hal_memory_alloc_internal(WLAN_HAL_WORKER_STACK_BYTES);
+    if(!s_worker_stack) {
         vQueueDelete(s_cmd_queue);
         s_cmd_queue = NULL;
-        ESP_LOGE(TAG, "Cannot alloc worker stack");
+        ESP_LOGE(TAG, "Cannot alloc internal worker stack");
         return false;
     }
 
     s_worker_task = xTaskCreateStaticPinnedToCore(
         wlan_worker_fn,
         "WlanWorker",
-        (uint32_t)(stack_actual / sizeof(StackType_t)),
+        (uint32_t)(WLAN_HAL_WORKER_STACK_BYTES / sizeof(StackType_t)),
         NULL,
         5,
         s_worker_stack,
         &s_worker_buf,
         0);
     if(!s_worker_task) {
-        furi_hal_psram_free(s_worker_stack);
+        heap_caps_free(s_worker_stack);
         s_worker_stack = NULL;
         vQueueDelete(s_cmd_queue);
         s_cmd_queue = NULL;
@@ -601,7 +608,7 @@ void wlan_hal_worker_release(void) {
      * a tick to finish the deletion before handing its stack back. */
     vTaskDelay(pdMS_TO_TICKS(50));
 
-    furi_hal_psram_free(s_worker_stack);
+    heap_caps_free(s_worker_stack);
     s_worker_stack = NULL;
     vQueueDelete(s_cmd_queue);
     s_cmd_queue = NULL;
@@ -817,20 +824,16 @@ bool wlan_hal_start(void) {
 
     wlan_hal_release_bt();
 
-    size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
-    const size_t min_free =
-        furi_hal_internal_budget(WLAN_HAL_MIN_FREE_INTERNAL, WLAN_HAL_PSRAM_MIN_FREE_INTERNAL);
-    const size_t min_largest = furi_hal_internal_budget(
-        WLAN_HAL_MIN_LARGEST_INTERNAL, WLAN_HAL_PSRAM_MIN_LARGEST_INTERNAL);
-    if(free_internal < min_free || largest_internal < min_largest) {
+    size_t free_internal = furi_hal_memory_sram_free();
+    size_t largest_internal = furi_hal_memory_sram_largest();
+    if(!furi_hal_memory_wifi_core_fits_values(free_internal, largest_internal)) {
         ESP_LOGW(
             TAG,
             "WiFi start refused: %u B free, %u B largest (need %u / %u)",
             (unsigned)free_internal,
             (unsigned)largest_internal,
-            (unsigned)min_free,
-            (unsigned)min_largest);
+            (unsigned)FURI_HAL_MEMORY_WIFI_CORE_MIN_FREE_INTERNAL,
+            (unsigned)FURI_HAL_MEMORY_WIFI_CORE_MIN_LARGEST_INTERNAL);
         heap_caps_print_heap_info(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
         /* We already stopped BLE above to make room for WiFi. Put it back so
          * a refused startup does not silently kill Bluetooth for the boot. */
@@ -844,7 +847,16 @@ bool wlan_hal_start(void) {
         return false;
     }
 
+    /* Keep WiFi/lwIP default allocations in internal SRAM for the whole
+     * session; explicit PSRAM allocations (TLS/socket heaps) still use PSRAM.
+     * On PSRAM boards this stops ALWAYSINTERNAL=0 from pushing the controller
+     * and lwIP into external RAM. */
+    furi_hal_memory_wifi_core_enter();
+    s_wifi_core_heap = true;
+
     if(!wlan_ensure_worker()) {
+        furi_hal_memory_wifi_core_leave();
+        s_wifi_core_heap = false;
         if(s_bt_was_on && !s_bt_mem_released) {
             Bt* bt = furi_record_open(RECORD_BT);
             bt_start_stack_async(bt);
@@ -877,6 +889,9 @@ bool wlan_hal_start(void) {
             (unsigned long)s_t_bt_release_ms,
             (unsigned long)(s_t_netif_ms + s_t_wifi_init_ms + s_t_wifi_start_ms));
         wlan_timing_show(false);
+    } else {
+        furi_hal_memory_wifi_core_leave();
+        s_wifi_core_heap = false;
     }
     return result;
 }
@@ -888,6 +903,10 @@ void wlan_hal_stop(void) {
         wlan_send_cmd_sync(&cmd);
         s_started = false;
         ESP_LOGI(TAG, "WiFi stopped");
+    }
+    if(s_wifi_core_heap) {
+        furi_hal_memory_wifi_core_leave();
+        s_wifi_core_heap = false;
     }
     const uint32_t wifi_ms = (uint32_t)((esp_timer_get_time() - t_all) / 1000);
     const bool was_started = (wifi_ms > 0 || s_started);

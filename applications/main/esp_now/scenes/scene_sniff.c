@@ -6,11 +6,13 @@
 #include <esp_netif.h>
 #include <esp_event.h>
 #include <esp_log.h>
+#include <furi_hal_memory.h>
 
 #define TAG "EspNowSniff"
 
 static EspNowApp* g_app = NULL;
 static bool g_bt_was_on = false;
+static bool g_wifi_core_heap = false;
 
 static void esp_now_recv_cb(const esp_now_recv_info_t* info, const uint8_t* data, int len) {
     if(!g_app || !info || !data || len <= 0) return;
@@ -47,6 +49,22 @@ static void esp_now_sniff_start(EspNowApp* app) {
         if(g_bt_was_on) bt_wait_radio_idle(500);
     }
 
+    furi_hal_memory_wifi_core_enter();
+    g_wifi_core_heap = true;
+
+    if(!furi_hal_memory_wifi_core_fits()) {
+        ESP_LOGE(TAG, "WiFi core RAM low");
+        furi_hal_memory_wifi_core_leave();
+        g_wifi_core_heap = false;
+        if(g_bt_was_on) {
+            g_bt_was_on = false;
+            Bt* bt = furi_record_open(RECORD_BT);
+            bt_start_stack_async(bt);
+            furi_record_close(RECORD_BT);
+        }
+        return;
+    }
+
     esp_netif_init();
     /* The default event loop is process-global and may already exist (WiFi
      * service, wlan_app). Creating it twice is harmless; deleting it is not. */
@@ -65,6 +83,8 @@ static void esp_now_sniff_start(EspNowApp* app) {
         esp_now_deinit();
         esp_wifi_stop();
         esp_wifi_deinit();
+        furi_hal_memory_wifi_core_leave();
+        g_wifi_core_heap = false;
         if(g_bt_was_on) {
             g_bt_was_on = false;
             Bt* bt = furi_record_open(RECORD_BT);
@@ -92,6 +112,10 @@ static void esp_now_sniff_stop(EspNowApp* app) {
     esp_now_deinit();
     esp_wifi_stop();
     esp_wifi_deinit();
+    if(g_wifi_core_heap) {
+        furi_hal_memory_wifi_core_leave();
+        g_wifi_core_heap = false;
+    }
     /* Do not delete the default event loop: it is shared with every other WiFi
      * user in the firmware. */
     if(g_bt_was_on) {

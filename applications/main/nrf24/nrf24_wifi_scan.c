@@ -1,6 +1,7 @@
 #include "nrf24_wifi_scan.h"
 
 #include <furi_hal_rtc.h>
+#include <furi_hal_memory.h>
 #include <btshim.h>
 #include <esp_event.h>
 #include <esp_log.h>
@@ -68,6 +69,11 @@ static void wifi_scan_task(void* arg) {
         if(bt_was_on) bt_wait_radio_idle(500);
     }
 
+    if(!furi_hal_memory_wifi_core_fits()) {
+        ESP_LOGW(TAG, "WiFi core RAM low: skipping scan");
+        goto done;
+    }
+
     if(!wifi_init_once()) goto done;
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
@@ -128,6 +134,7 @@ static void wifi_scan_task(void* arg) {
     req->result = true;
 
 done:
+    furi_hal_memory_wifi_core_leave();
     if(bt_was_on) {
         Bt* bt = furi_record_open(RECORD_BT);
         bt_start_stack_async(bt);
@@ -165,9 +172,11 @@ bool nrf24_wifi_scan(wifi_ap_record_t** out_records, uint16_t* out_count, uint16
     req->done = done;
     portMUX_INITIALIZE(&req->mux);
 
+    furi_hal_memory_wifi_core_enter();
     BaseType_t ok = xTaskCreatePinnedToCore(
         wifi_scan_task, "Nrf24WifiScan", 6 * 1024, req, 5, NULL, 0);
     if(ok != pdPASS) {
+        furi_hal_memory_wifi_core_leave();
         vSemaphoreDelete(done);
         free(req);
         return false;

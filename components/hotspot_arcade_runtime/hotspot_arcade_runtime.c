@@ -1,6 +1,7 @@
 #include "hotspot_arcade_runtime.h"
 
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <btshim.h>
 #include <storage/storage.h>
 
@@ -36,6 +37,8 @@
 #define HOTSPOT_ARCADE_DNS_PORT           53
 #define HOTSPOT_ARCADE_OUT_FRAGMENT_SIZE  4096U
 #define HOTSPOT_ARCADE_SEND_TIMEOUT_RETRY 3U
+
+static bool s_wifi_core_heap = false;
 
 #if defined(CONFIG_HTTPD_WS_SUPPORT) && CONFIG_HTTPD_WS_SUPPORT
 #define HOTSPOT_ARCADE_HAS_WEBSOCKET 1
@@ -443,6 +446,12 @@ static void runtime_stop_dns(void) {
 static void runtime_stop_wifi(void);
 
 static HotspotArcadeRuntimeResult runtime_start_wifi(void) {
+    /* WiFi and lwIP core allocations must stay in internal SRAM even on the
+     * PSRAM-equipped T-Embed; TLS/socket buffers use explicit PSRAM gates. */
+    if(!furi_hal_memory_wifi_core_fits()) return HotspotArcadeRuntimeResultNoMemory;
+    furi_hal_memory_wifi_core_enter();
+    s_wifi_core_heap = true;
+
     esp_err_t error = esp_netif_init();
     if(error != ESP_OK && error != ESP_ERR_INVALID_STATE) {
         ESP_LOGE(TAG, "esp_netif_init: %s", esp_err_to_name(error));
@@ -468,7 +477,13 @@ static HotspotArcadeRuntimeResult runtime_start_wifi(void) {
     }
 
     runtime.ap_netif = esp_netif_create_default_wifi_ap();
-    if(!runtime.ap_netif) return HotspotArcadeRuntimeResultNoMemory;
+    if(!runtime.ap_netif) {
+        if(s_wifi_core_heap) {
+            furi_hal_memory_wifi_core_leave();
+            s_wifi_core_heap = false;
+        }
+        return HotspotArcadeRuntimeResultNoMemory;
+    }
 
     esp_netif_dhcps_stop(runtime.ap_netif);
     esp_netif_ip_info_t ip = {0};
@@ -625,6 +640,10 @@ static void runtime_stop_wifi(void) {
     if(runtime.ap_netif) {
         esp_netif_destroy_default_wifi(runtime.ap_netif);
         runtime.ap_netif = NULL;
+    }
+    if(s_wifi_core_heap) {
+        furi_hal_memory_wifi_core_leave();
+        s_wifi_core_heap = false;
     }
 }
 

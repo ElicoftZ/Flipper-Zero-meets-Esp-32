@@ -48,10 +48,8 @@
 #define WEBFS_IO_CHUNK_PSRAM       8192
 #define WEBFS_IO_CHUNK_INTERNAL    4096
 
-#define WEBFS_MIN_FREE_INTERNAL    (56 * 1024)
-#define WEBFS_MIN_LARGEST_INTERNAL (28 * 1024)
-#define WEBFS_PSRAM_MIN_FREE_INTERNAL (24 * 1024)
-#define WEBFS_PSRAM_MIN_LARGEST_INTERNAL (12 * 1024)
+#define WEBFS_MIN_FREE_INTERNAL FURI_HAL_MEMORY_WIFI_CORE_MIN_FREE_INTERNAL
+#define WEBFS_MIN_LARGEST_INTERNAL FURI_HAL_MEMORY_WIFI_CORE_MIN_LARGEST_INTERNAL
 
 /* STA mode runs beside an already-started WiFi stack: the HTTP task stack, its
  * TCB and the bounded IO chunk are all that is allocated here. Refuse below
@@ -79,6 +77,7 @@ static esp_netif_t* s_ap_netif = NULL;
 static volatile bool s_ap_started = false;
 static volatile bool s_evt_registered = false;
 static bool s_bt_was_on = false;
+static bool s_wifi_core_heap = false;
 
 /* ---- HTTP server task state ------------------------------- */
 
@@ -1571,34 +1570,35 @@ bool wlan_webfs_start_ap(const char* ssid, const char* password) {
     if(s_bt_was_on) bt_stop_stack(bt);
     furi_record_close(RECORD_BT);
 
-    size_t free_internal =
-        heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    size_t largest_internal =
-        heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    const size_t ap_min_free = furi_hal_internal_budget(
-        WEBFS_MIN_FREE_INTERNAL, WEBFS_PSRAM_MIN_FREE_INTERNAL);
-    const size_t ap_min_largest = furi_hal_internal_budget(
-        WEBFS_MIN_LARGEST_INTERNAL, WEBFS_PSRAM_MIN_LARGEST_INTERNAL);
-    if(free_internal < ap_min_free || largest_internal < ap_min_largest) {
+    size_t free_internal = furi_hal_memory_sram_free();
+    size_t largest_internal = furi_hal_memory_sram_largest();
+    if(!furi_hal_memory_wifi_core_fits_values(free_internal, largest_internal)) {
         ESP_LOGW(
             TAG,
             "start AP refused: %u B free, %u B largest (need %u / %u)",
             (unsigned)free_internal,
             (unsigned)largest_internal,
-            (unsigned)ap_min_free,
-            (unsigned)ap_min_largest);
+            (unsigned)WEBFS_MIN_FREE_INTERNAL,
+            (unsigned)WEBFS_MIN_LARGEST_INTERNAL);
         status_fail(WlanWebFsErrorHeap);
         webfs_restore_bt_if_needed();
         return false;
     }
 
+    furi_hal_memory_wifi_core_enter();
+    s_wifi_core_heap = true;
+
     WebFsApArgs sa = {.ssid = ssid, .pw = password, .result = false};
     if(!wlan_hal_run_in_worker(webfs_ap_start_worker, &sa)) {
         status_fail(WlanWebFsErrorDispatch);
+        furi_hal_memory_wifi_core_leave();
+        s_wifi_core_heap = false;
         webfs_restore_bt_if_needed();
         return false;
     }
     if(!sa.result) {
+        furi_hal_memory_wifi_core_leave();
+        s_wifi_core_heap = false;
         webfs_restore_bt_if_needed();
         return false;
     }
@@ -1666,6 +1666,10 @@ void wlan_webfs_stop(void) {
     bool ap = s_is_ap;
     if(ap) {
         wlan_hal_run_in_worker(webfs_ap_stop_worker, NULL);
+        if(s_wifi_core_heap) {
+            furi_hal_memory_wifi_core_leave();
+            s_wifi_core_heap = false;
+        }
         /* The AP worker has torn WiFi down, so hand the radio back to BLE if
          * it was advertising/connected before the AP started. */
         webfs_restore_bt_if_needed();

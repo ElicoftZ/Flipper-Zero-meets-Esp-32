@@ -16,42 +16,22 @@
 
 #define TAG "WardrivingWiFi"
 
-/* BLE and Wi-Fi cannot coexist on this board (~64-68 KB held by the BLE
- * stack). Same reversible handover the WLAN app uses: stop the serial
- * stack, tear the controller down, gate on internal heap BEFORE
- * esp_wifi_init (a missing gate aborts inside ESP-IDF on OOM). Never call
- * esp_bt_controller_mem_release(): that latches BLE off until reboot.
- *
- * bt_radio_teardown() only waits for the controller to reach IDLE; the
- * DMA-capable internal blocks it owned are freed by the BT driver task
- * afterwards. A single heap sample right after teardown still sees the
- * pre-free heap, which is why the gate below polls instead. 56 KB / 28 KB are
- * the measured floors of this board's proven bring-up (wlan_evil_portal.c,
- * ha_net.c): WIFI_INIT_CONFIG_DEFAULT with static_rx=2 / dynamic_rx=4 /
- * dynamic_tx=4 plus the scan-time AP list needs ~45 KB contiguous. */
-#define WD_WIFI_MIN_FREE_INTERNAL (56 * 1024)
-#define WD_WIFI_MIN_LARGEST_INTERNAL (28 * 1024)
-/* T-Embed (PSRAM): WiFi/lwIP prefer PSRAM, so internal RAM only covers the
- * driver task, DMA-capable buffers and the TCB. The app itself has already
- * taken its 8 KB stack when this gate runs, so use the PSRAM budget instead of
- * the Cardputer-measured 56/28 KB floor. */
-#define WD_WIFI_PSRAM_MIN_FREE_INTERNAL (16 * 1024)
-#define WD_WIFI_PSRAM_MIN_LARGEST_INTERNAL (8 * 1024)
+/* WiFi core (controller, DMA buffers, lwIP) stays in internal SRAM on every
+ * board, so the pre-init gate uses the shared WiFi-core floor (56 KB free /
+ * 28 KB largest). PSRAM only carries TLS/socket payload heaps where present. */
+#define WD_WIFI_MIN_FREE_INTERNAL FURI_HAL_MEMORY_WIFI_CORE_MIN_FREE_INTERNAL
+#define WD_WIFI_MIN_LARGEST_INTERNAL FURI_HAL_MEMORY_WIFI_CORE_MIN_LARGEST_INTERNAL
 #define WD_WIFI_HEAP_WAIT_MS 2000
 #define WD_WIFI_HEAP_POLL_MS 50
 /* Post-init floor: init() has already taken its share of the 56 KB gate
  * (~20-30 KB here: the RX/TX buffer pools plus the driver tasks), and start()
  * still needs its task stack (~4 KB) and every scan its AP list (WD_WIFI_MAX
- * records) plus scan IEs. 16/8 KB is what must be left for those with margin;
- * below it the next call aborts inside the driver instead of returning
- * ESP_ERR_NO_MEM. */
+ * records) plus scan IEs. 16/8 KB must remain for those with margin; below it
+ * the next call aborts inside the driver instead of returning ESP_ERR_NO_MEM. */
 #define WD_WIFI_POST_INIT_FREE_INTERNAL (16 * 1024)
 #define WD_WIFI_POST_INIT_LARGEST_INTERNAL (8 * 1024)
-#define WD_WIFI_PSRAM_POST_INIT_FREE_INTERNAL (8 * 1024)
-#define WD_WIFI_PSRAM_POST_INIT_LARGEST_INTERNAL (4 * 1024)
 /* Per-scan floor: the driver allocates the AP list on scan start. */
 #define WD_WIFI_SCAN_MIN_FREE_INTERNAL (10 * 1024)
-#define WD_WIFI_PSRAM_SCAN_MIN_FREE_INTERNAL (6 * 1024)
 #define WD_WIFI_INTERVAL_MS 3000
 #define WD_WIFI_TASK_STACK (6 * 1024)
 #define WD_WIFI_TASK_PRIO 5
@@ -153,8 +133,7 @@ static void wd_wifi_scan(WardrivingApp* app) {
     /* The driver allocates the scan result list before the radio sweeps.
      * Below this floor that allocation aborts inside ESP-IDF; skip the round
      * and let the next tick retry once the heap has recovered. */
-    if(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) <
-       furi_hal_internal_budget(WD_WIFI_SCAN_MIN_FREE_INTERNAL, WD_WIFI_PSRAM_SCAN_MIN_FREE_INTERNAL)) {
+    if(furi_hal_memory_sram_free() < WD_WIFI_SCAN_MIN_FREE_INTERNAL) {
         wd_set_error(app, "WiFi RAM low");
         return;
     }
@@ -332,20 +311,17 @@ static bool wd_wifi_hw_up(WardrivingApp* app) {
     /* init() can succeed and still leave too little for start() plus the scan
      * list, and an OOM inside the driver aborts instead of returning. Check
      * now, back out cleanly, and let the caller report it. */
-    size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
-    const size_t post_free = furi_hal_internal_budget(
-        WD_WIFI_POST_INIT_FREE_INTERNAL, WD_WIFI_PSRAM_POST_INIT_FREE_INTERNAL);
-    const size_t post_largest = furi_hal_internal_budget(
-        WD_WIFI_POST_INIT_LARGEST_INTERNAL, WD_WIFI_PSRAM_POST_INIT_LARGEST_INTERNAL);
-    if(free_internal < post_free || largest_internal < post_largest) {
+    size_t free_internal = furi_hal_memory_sram_free();
+    size_t largest_internal = furi_hal_memory_sram_largest();
+    if(free_internal < WD_WIFI_POST_INIT_FREE_INTERNAL ||
+       largest_internal < WD_WIFI_POST_INIT_LARGEST_INTERNAL) {
         ESP_LOGE(
             TAG,
             "wifi_init left %u/%u B (need %u/%u)",
             (unsigned)free_internal,
             (unsigned)largest_internal,
-            (unsigned)post_free,
-            (unsigned)post_largest);
+            (unsigned)WD_WIFI_POST_INIT_FREE_INTERNAL,
+            (unsigned)WD_WIFI_POST_INIT_LARGEST_INTERNAL);
         esp_wifi_deinit();
         wd_wifi_hw_down(app);
         s_fail_msg = "WiFi OOM";
@@ -405,6 +381,9 @@ out:
         if(err != ESP_OK) ESP_LOGW(TAG, "wifi_deinit: %s", esp_err_to_name(err));
     }
     wd_wifi_hw_down(app);
+    /* Hand the default-allocation policy back to the board default before the
+     * caller assesses memory or restores Bluetooth. */
+    furi_hal_memory_wifi_core_leave();
     s_hw_released = true;
     if(!announced && s_gen == gen) {
         s_start_ok = false;
@@ -491,13 +470,9 @@ bool wd_radio_wifi_start(WardrivingApp* app) {
      * satisfied instead of sampling once and racing the BT driver task. */
     size_t free_internal = 0;
     size_t largest_internal = 0;
-    const size_t min_free = furi_hal_internal_budget(
-        WD_WIFI_MIN_FREE_INTERNAL, WD_WIFI_PSRAM_MIN_FREE_INTERNAL);
-    const size_t min_largest = furi_hal_internal_budget(
-        WD_WIFI_MIN_LARGEST_INTERNAL, WD_WIFI_PSRAM_MIN_LARGEST_INTERNAL);
     if(!wd_wifi_heap_wait(
-           min_free,
-           min_largest,
+           WD_WIFI_MIN_FREE_INTERNAL,
+           WD_WIFI_MIN_LARGEST_INTERNAL,
            WD_WIFI_HEAP_WAIT_MS,
            &free_internal,
            &largest_internal)) {
@@ -533,9 +508,14 @@ bool wd_radio_wifi_start(WardrivingApp* app) {
     }
 
     s_hw_released = false;
+    /* WiFi/lwIP default allocations (including the WdWifi task stack and the
+     * netif/event loop) stay in internal SRAM on every board; explicit PSRAM
+     * TLS/socket buffers are untouched. */
+    furi_hal_memory_wifi_core_enter();
     if(xTaskCreatePinnedToCore(
            wd_wifi_task, "WdWifi", WD_WIFI_TASK_STACK, app, WD_WIFI_TASK_PRIO, &s_task, 0) !=
        pdPASS) {
+        furi_hal_memory_wifi_core_leave();
         s_task = NULL;
         s_hw_released = true;
         vSemaphoreDelete(s_started);

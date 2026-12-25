@@ -46,6 +46,15 @@ extern "C" {
 #define FURI_HAL_MEMORY_DMA_RESERVE_BYTES (8U * 1024U)
 #endif
 
+/* ---- WiFi/lwIP core internal-SRAM budget -------------------------------
+ * WiFi and lwIP cannot run from PSRAM: the controller, its DMA buffers and
+ * the lwIP core allocations must stay in internal SRAM on every board. These
+ * shared floors are the measured bring-up budget with the compact buffer
+ * profile (static_rx=2, dynamic_rx=4, dynamic_tx=4). Only TLS/socket payload
+ * heaps may use PSRAM where the board has it. */
+#define FURI_HAL_MEMORY_WIFI_CORE_MIN_FREE_INTERNAL (56U * 1024U)
+#define FURI_HAL_MEMORY_WIFI_CORE_MIN_LARGEST_INTERNAL (28U * 1024U)
+
 typedef struct {
     bool has_psram;
     bool psram_octal;
@@ -132,6 +141,26 @@ static inline bool furi_hal_memory_sram_has_room(size_t bytes) {
     return furi_hal_memory_sram_free_above_reserve() >= bytes &&
            furi_hal_memory_sram_largest() >= bytes;
 }
+
+static inline bool furi_hal_memory_wifi_core_fits_values(
+    size_t free_bytes,
+    size_t largest_bytes) {
+    return free_bytes >= FURI_HAL_MEMORY_WIFI_CORE_MIN_FREE_INTERNAL &&
+           largest_bytes >= FURI_HAL_MEMORY_WIFI_CORE_MIN_LARGEST_INTERNAL;
+}
+
+static inline bool furi_hal_memory_wifi_core_fits(void) {
+    return furi_hal_memory_wifi_core_fits_values(
+        furi_hal_memory_sram_free(), furi_hal_memory_sram_largest());
+}
+
+/* While a WiFi session owns the radio, route plain malloc() into internal
+ * SRAM using the board's shared SRAM budget. Explicit PSRAM allocations
+ * (mbedTLS TLS heaps, app socket buffers behind furi_hal_psram_* gates) are
+ * unaffected and stay in PSRAM on PSRAM boards. Enter/leave are balanced and
+ * may be nested across service and worker lifetimes. */
+void furi_hal_memory_wifi_core_enter(void);
+void furi_hal_memory_wifi_core_leave(void);
 
 /* ---- PSRAM availability gate -------------------------------------------
  *

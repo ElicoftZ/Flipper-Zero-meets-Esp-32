@@ -385,6 +385,16 @@ static bool wifi_init_once(void) {
 
 static void worker_task(void* arg) {
     (void)arg;
+    bool wifi_core_heap = false;
+
+    /* WiFi/lwIP core must fit in internal SRAM on every board; the gate uses
+     * the shared WiFi-core floor instead of assuming PSRAM is usable. */
+    if(!furi_hal_memory_wifi_core_fits()) {
+        FURI_LOG_E(TAG, "WiFi core RAM low");
+        goto fail;
+    }
+    furi_hal_memory_wifi_core_enter();
+    wifi_core_heap = true;
 
     if(!wifi_init_once()) goto fail;
 
@@ -472,6 +482,8 @@ static void worker_task(void* arg) {
     esp_now_deinit();
     esp_wifi_stop();
     esp_wifi_deinit();
+    furi_hal_memory_wifi_core_leave();
+    wifi_core_heap = false;
 
     xSemaphoreGive(s_svc.done_sem);
     s_svc.worker = NULL;
@@ -479,6 +491,7 @@ static void worker_task(void* arg) {
     return;
 
 fail:
+    if(wifi_core_heap) furi_hal_memory_wifi_core_leave();
     xSemaphoreGive(s_svc.ready_sem);  // unblockt start() — active bleibt false
     xSemaphoreGive(s_svc.done_sem);
     s_svc.worker = NULL;

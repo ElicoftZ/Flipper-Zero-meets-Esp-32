@@ -796,7 +796,13 @@ bool bt_radio_teardown(uint32_t timeout_ms) {
     furi_ble_stack_stop();
     bt_wait_until(bt_bluedroid_uninit, bt_remaining_ms(t0, timeout_ms));
     bt_wait_until(bt_controller_idle, bt_remaining_ms(t0, timeout_ms));
-    return bt_wait_radio_idle(5);
+    bool idle = bt_wait_radio_idle(5);
+    /* The NimBLE host task self-deletes; FreeRTOS returns its TCB/stack from
+     * the idle task and the furi scrubber releases any queued thread records.
+     * Yield a tick so a WiFi handover gate/esp_wifi_init sees the fully
+     * reclaimed internal heap instead of racing the teardown. */
+    furi_delay_ms(5);
+    return idle;
 }
 
 size_t bt_get_free_internal(void) {

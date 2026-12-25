@@ -46,7 +46,5 @@ CONFIG_MBEDTLS_DES_C=y
 # WiFi "Update SD": HTTPS-Download ohne Server-Zertifikatsprüfung erlauben
 CONFIG_ESP_TLS_INSECURE=y
 CONFIG_ESP_TLS_SKIP_SERVER_CERT_VERIFY=y
-# mbedTLS-Allokationen ins PSRAM (interner DRAM reicht mit WiFi nicht für den
-# TLS-Handshake → sonst -0x7F00/-0x2880). Langsamer als intern, aber stabil;
-# DYNAMIC_BUFFER + SPIRAM_TRY_ALLOCATE_WIFI_LWIP crashen den WiFi-Treiber.
-CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+# mbedTLS/TLS heaps use PSRAM only on PSRAM boards (see the board defaults:
+# CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y on T-Embed, internal on Cardputer).
