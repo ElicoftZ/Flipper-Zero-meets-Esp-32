@@ -23,6 +23,7 @@ loaded into the data segment
 #endif
 
 #include "wl_def.h"
+#include <furi_hal_memory.h>
 #include <esp_attr.h>
 #include <esp_attr.h>
 
@@ -192,7 +193,7 @@ boolean CA_LoadFile (const char *filename, memptr *ptr)
 
     size = lseek(handle, 0, SEEK_END);
     lseek(handle, 0, SEEK_SET);
-    *ptr=malloc(size);
+    *ptr=(memptr)furi_hal_psram_alloc_prefer((size_t)size, nullptr);
     CHECKMALLOCRESULT(*ptr);
     if (!read (handle,*ptr,size))
     {
@@ -527,18 +528,18 @@ void CAL_SetupGrFile (void)
 //
 // load the pic and sprite headers into the arrays in the data segment
 //
-    pictable=(pictabletype *) malloc(NUMPICS*sizeof(pictabletype));
+    pictable=(pictabletype *) furi_hal_psram_alloc_prefer(NUMPICS*sizeof(pictabletype), nullptr);
     CHECKMALLOCRESULT(pictable);
     CAL_GetGrChunkLength(STRUCTPIC);                // position file pointer
-    compseg=(byte *) malloc(chunkcomplen);
+    compseg=(byte *) furi_hal_psram_alloc_prefer((size_t)chunkcomplen, nullptr);
     CHECKMALLOCRESULT(compseg);
     if (read (grhandle,compseg,chunkcomplen) < 0)
     {
-        free(compseg);
+        furi_hal_psram_free(compseg);
         return;
     }
     CAL_HuffExpand(compseg, (byte*)pictable, NUMPICS * sizeof(pictabletype), grhuffman);
-    free(compseg);
+    furi_hal_psram_free(compseg);
 }
 
 //==========================================================================
@@ -570,12 +571,12 @@ void CAL_SetupMapFile (void)
         CA_CannotOpen(fname);
 
     length = NUMMAPS*4+2; // used to be "filelength(handle);"
-    mapfiletype *tinf=(mapfiletype *) malloc(sizeof(mapfiletype));
+    mapfiletype *tinf=(mapfiletype *) furi_hal_psram_alloc_prefer(sizeof(mapfiletype), nullptr);
     CHECKMALLOCRESULT(tinf);
     if (read(handle, tinf, length) < 0)
     {
         close(handle);
-        free(tinf);
+        furi_hal_psram_free(tinf);
         return;
     }
     close(handle);
@@ -610,24 +611,24 @@ void CAL_SetupMapFile (void)
         if (pos<0)                          // $FFFFFFFF start is a sparse map
             continue;
 
-        mapheaderseg[i]=(maptype *) malloc(sizeof(maptype));
+        mapheaderseg[i]=(maptype *) furi_hal_psram_alloc_prefer(sizeof(maptype), nullptr);
         CHECKMALLOCRESULT(mapheaderseg[i]);
         lseek(maphandle,pos,SEEK_SET);
         if (read (maphandle,(memptr)mapheaderseg[i],sizeof(maptype)) < 0)
         {
-            free(tinf);
+            furi_hal_psram_free(tinf);
             return;
         }
     }
 
-    free(tinf);
+    furi_hal_psram_free(tinf);
 
 //
 // allocate space for 3 64*64 planes
 //
     for (i=0;i<MAPPLANES;i++)
     {
-        mapsegs[i]=(word *) malloc(maparea*2);
+        mapsegs[i]=(word *) furi_hal_psram_alloc_prefer((size_t)maparea*2, nullptr);
         CHECKMALLOCRESULT(mapsegs[i]);
     }
 }
@@ -723,7 +724,7 @@ void CA_Shutdown (void)
 
     for(i=0; i<NUMCHUNKS; i++)
         UNCACHEGRCHUNK(i);
-    free(pictable);
+    furi_hal_psram_free(pictable);
 
     switch(oldsoundmode)
     {
@@ -759,13 +760,13 @@ int32_t CA_CacheAudioChunk (int chunk)
     if (audiosegs[chunk])
         return size;                        // already in memory
 
-    audiosegs[chunk]=(byte *) malloc(size);
+    audiosegs[chunk]=(byte *) furi_hal_psram_alloc_prefer((size_t)size, nullptr);
     CHECKMALLOCRESULT(audiosegs[chunk]);
 
     lseek(audiohandle,pos,SEEK_SET);
     if (read(audiohandle,audiosegs[chunk],size) < 0)
     {
-        free(audiosegs[chunk]);
+        furi_hal_psram_free(audiosegs[chunk]);
         audiosegs[chunk] = NULL;
         return 0;
     }
@@ -787,7 +788,7 @@ void CA_CacheAdlibSoundChunk (int chunk)
         return;
     }
 
-    audiosegs[chunk] = (byte *) malloc(size + sizeof(AdLibSound) - ORIG_ADLIBSOUND_SIZE);
+    audiosegs[chunk] = (byte *) furi_hal_psram_alloc_prefer((size_t)size + sizeof(AdLibSound) - ORIG_ADLIBSOUND_SIZE, nullptr);
     CHECKMALLOCRESULT(audiosegs[chunk]);
     void *p = audiosegs[chunk];
     AdLibSound *sound = (AdLibSound *) p;
@@ -815,7 +816,7 @@ void CA_CacheAdlibSoundChunk (int chunk)
 
     if (read(audiohandle, sound->data, size - ORIG_ADLIBSOUND_SIZE + 1) < 0) // + 1 because of byte data[1]
     {
-        free(audiosegs[chunk]);
+        furi_hal_psram_free(audiosegs[chunk]);
         audiosegs[chunk] = NULL;
         return;
     }
@@ -934,7 +935,7 @@ void CAL_ExpandGrChunk (int chunk, int32_t *source)
     // allocate final space, decompress it, and free bigbuffer
     // Sprites need to have shifts made and various other junk
     //
-    grsegs[chunk]=(byte *) malloc(expanded);
+    grsegs[chunk]=(byte *) furi_hal_psram_alloc_prefer((size_t)expanded, nullptr);
     CHECKMALLOCRESULT(grsegs[chunk]);
     CAL_HuffExpand((byte *) source, grsegs[chunk], expanded, grhuffman);
 }
@@ -985,11 +986,11 @@ void CA_CacheGrChunk (int chunk)
     }
     else
     {
-        source = (int32_t *) malloc(compressed);
+        source = (int32_t *) furi_hal_psram_alloc_prefer((size_t)compressed, nullptr);
         CHECKMALLOCRESULT(source);
         if (read(grhandle,source,compressed) < 0)
         {
-            free(source);
+            furi_hal_psram_free(source);
             return;
         }
     }
@@ -997,7 +998,7 @@ void CA_CacheGrChunk (int chunk)
     CAL_ExpandGrChunk (chunk,source);
 
     if (compressed>BUFFERSIZE)
-        free(source);
+        furi_hal_psram_free(source);
 }
 
 
@@ -1035,11 +1036,11 @@ void CA_CacheScreen (int chunk)
 
     lseek(grhandle,pos,SEEK_SET);
 
-    bigbufferseg=malloc(compressed);
+    bigbufferseg=furi_hal_psram_alloc_prefer((size_t)compressed, nullptr);
     CHECKMALLOCRESULT(bigbufferseg);
     if (read(grhandle,bigbufferseg,compressed) < 0)
     {
-        free(bigbufferseg);
+        furi_hal_psram_free(bigbufferseg);
         return;
     }
     source = (int32_t *) bigbufferseg;
@@ -1050,7 +1051,7 @@ void CA_CacheScreen (int chunk)
 // allocate final space, decompress it, and free bigbuffer
 // Sprites need to have shifts made and various other junk
 //
-    pic = (byte *) malloc(64000);
+    pic = (byte *) furi_hal_psram_alloc_prefer(64000, nullptr);
     CHECKMALLOCRESULT(pic);
     CAL_HuffExpand((byte *) source, pic, expanded, grhuffman);
 
@@ -1069,8 +1070,8 @@ void CA_CacheScreen (int chunk)
         }
         VL_UnlockSurface(curSurface);
     }
-    free(pic);
-    free(bigbufferseg);
+    furi_hal_psram_free(pic);
+    furi_hal_psram_free(bigbufferseg);
 }
 
 //==========================================================================
@@ -1117,7 +1118,7 @@ void CA_CacheMap (int mapnum)
             source = (word *) bufferseg;
         else
         {
-            bigbufferseg=malloc(compressed);
+            bigbufferseg=furi_hal_psram_alloc_prefer((size_t)compressed, nullptr);
             CHECKMALLOCRESULT(bigbufferseg);
             source = (word *) bigbufferseg;
         }
@@ -1126,7 +1127,7 @@ void CA_CacheMap (int mapnum)
         {
             if (bigbufferseg)
             {
-                free(bigbufferseg);
+                furi_hal_psram_free(bigbufferseg);
             }
             return;
         }
@@ -1139,11 +1140,11 @@ void CA_CacheMap (int mapnum)
         //
         expanded = *source;
         source++;
-        buffer2seg = (word *) malloc(expanded);
+        buffer2seg = (word *) furi_hal_psram_alloc_prefer((size_t)expanded, nullptr);
         CHECKMALLOCRESULT(buffer2seg);
         CAL_CarmackExpand((byte *) source, buffer2seg,expanded);
         CA_RLEWexpand(buffer2seg+1,dest,size,RLEWtag);
-        free(buffer2seg);
+        furi_hal_psram_free(buffer2seg);
 
 #else
         //
@@ -1153,7 +1154,7 @@ void CA_CacheMap (int mapnum)
 #endif
 
         if (compressed>BUFFERSIZE)
-            free(bigbufferseg);
+            furi_hal_psram_free(bigbufferseg);
     }
 }
 

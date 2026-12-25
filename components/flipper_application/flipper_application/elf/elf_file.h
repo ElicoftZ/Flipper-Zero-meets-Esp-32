@@ -36,6 +36,7 @@ typedef enum {
     ELFFileLoadStatusSuccess = 0,
     ELFFileLoadStatusUnspecifiedError,
     ELFFileLoadStatusMissingImports,
+    ELFFileLoadStatusNoMemory,
 } ELFFileLoadStatus;
 
 typedef enum {

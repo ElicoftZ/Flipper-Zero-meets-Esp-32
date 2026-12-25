@@ -215,6 +215,8 @@ FlipperApplicationLoadStatus flipper_application_map_to_memory(FlipperApplicatio
         return FlipperApplicationLoadStatusSuccess;
     case ELFFileLoadStatusMissingImports:
         return FlipperApplicationLoadStatusMissingImports;
+    case ELFFileLoadStatusNoMemory:
+        return FlipperApplicationLoadStatusNotEnoughMemory;
     default:
         return FlipperApplicationLoadStatusUnspecifiedError;
     }
@@ -333,6 +335,8 @@ const char* flipper_application_load_status_to_string(FlipperApplicationLoadStat
         return "Unknown error";
     case FlipperApplicationLoadStatusMissingImports:
         return "Update Firmware to use with this Application (MissingImports)";
+    case FlipperApplicationLoadStatusNotEnoughMemory:
+        return "Not enough RAM";
     default:
         return "Unknown error";
     }

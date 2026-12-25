@@ -500,6 +500,8 @@ static LoaderStatusError
     switch(status) {
     case FlipperApplicationLoadStatusMissingImports:
         return LoaderStatusErrorMissingImports;
+    case FlipperApplicationLoadStatusNotEnoughMemory:
+        return LoaderStatusErrorOutOfMemory;
     default:
         return LoaderStatusErrorUnknown;
     }

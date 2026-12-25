@@ -1,6 +1,8 @@
 #ifndef __ID_CA__
 #define __ID_CA__
 
+#include <furi_hal_memory.h>
+
 //===========================================================================
 
 #define NUMMAPS         60
@@ -10,8 +12,8 @@
     #define MAPPLANES       2
 #endif
 
-#define UNCACHEGRCHUNK(chunk) {if(grsegs[chunk]) {free(grsegs[chunk]); grsegs[chunk]=NULL;}}
-#define UNCACHEAUDIOCHUNK(chunk) {if(audiosegs[chunk]) {free(audiosegs[chunk]); audiosegs[chunk]=NULL;}}
+#define UNCACHEGRCHUNK(chunk) {if(grsegs[chunk]) {furi_hal_psram_free(grsegs[chunk]); grsegs[chunk]=NULL;}}
+#define UNCACHEAUDIOCHUNK(chunk) {if(audiosegs[chunk]) {furi_hal_psram_free(audiosegs[chunk]); audiosegs[chunk]=NULL;}}
 
 //===========================================================================
 

@@ -251,6 +251,18 @@ int32_t doom_app(void* p) {
         return 0;
     }
 
+    /* Allocate the 320x200 RGBA screen buffer through the shared memory gate:
+     * PSRAM when present, internal SRAM fallback otherwise. */
+    DG_ScreenBuffer = furi_hal_psram_alloc_prefer(
+        (size_t)DOOMGENERIC_RESX * DOOMGENERIC_RESY * 4U, NULL);
+    if(!DG_ScreenBuffer) {
+        doom_show_low_ram();
+        furi_pubsub_unsubscribe(app.input, app.input_sub);
+        furi_record_close(RECORD_INPUT_EVENTS);
+        furi_record_close(RECORD_GUI);
+        return 0;
+    }
+
     /* Take exclusive display access — GUI service suspends its own commits. */
     app.canvas = gui_direct_draw_acquire(app.gui);
 

@@ -185,7 +185,7 @@ void nfc_app_free(NfcApp* instance) {
     mf_classic_key_cache_free(instance->mfc_key_cache);
     nfc_supported_cards_free(instance->nfc_supported_cards);
     if(instance->protocol_support) {
-        nfc_protocol_support_furi_hal_psram_free(instance);
+        nfc_protocol_support_free(instance);
     }
 
     // Nfc device

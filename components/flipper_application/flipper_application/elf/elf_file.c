@@ -487,7 +487,7 @@ static bool
     return true;
 }
 
-static bool elf_relocate(ELFFile* elf, ELFSection* s) {
+static bool elf_relocate(ELFFile* elf, ELFSection* s, bool* out_of_memory) {
     if(s->data) {
         size_t relEntries = s->rel_count;
 
@@ -497,6 +497,7 @@ static bool elf_relocate(ELFFile* elf, ELFSection* s) {
         Elf32_Rela* rela_table = elf_alloc_cache(rela_size, "relocation table");
         if(!rela_table) {
             FURI_LOG_E(TAG, "Failed to alloc %u bytes for RELA table", (unsigned)rela_size);
+            if(out_of_memory) *out_of_memory = true;
             return false;
         }
 
@@ -579,37 +580,38 @@ typedef enum {
     SectionTypeDebugLink = 1 << 5,
 } SectionType;
 
-static bool elf_load_debug_link(ELFFile* elf, Elf32_Shdr* section_header) {
-    if(section_header->sh_size == 0) {
-        elf->debug_link_info.debug_link_size = 0;
-        elf->debug_link_info.debug_link = NULL;
-        return true;
-    }
-
-    uint8_t* link = elf_alloc_cache(section_header->sh_size, "debug link");
-    if(!link) return false;
-
-    if(!storage_file_seek(elf->fd, section_header->sh_offset, true) ||
-       storage_file_read(elf->fd, link, section_header->sh_size) != section_header->sh_size) {
-        furi_hal_psram_free(link);
-        return false;
-    }
-
-    elf->debug_link_info.debug_link_size = section_header->sh_size;
-    elf->debug_link_info.debug_link = link;
-    return true;
-}
-
-static bool str_prefix(const char* str, const char* prefix) {
-    return strncmp(prefix, str, strlen(prefix)) == 0;
-}
-
 typedef enum {
     ELFLoadSectionResultSuccess,
     ELFLoadSectionResultNoMemory,
     ELFLoadSectionResultUnsupportedCode,
     ELFLoadSectionResultError,
 } ELFLoadSectionResult;
+
+static ELFLoadSectionResult
+    elf_load_debug_link(ELFFile* elf, Elf32_Shdr* section_header) {
+    if(section_header->sh_size == 0) {
+        elf->debug_link_info.debug_link_size = 0;
+        elf->debug_link_info.debug_link = NULL;
+        return ELFLoadSectionResultSuccess;
+    }
+
+    uint8_t* link = elf_alloc_cache(section_header->sh_size, "debug link");
+    if(!link) return ELFLoadSectionResultNoMemory;
+
+    if(!storage_file_seek(elf->fd, section_header->sh_offset, true) ||
+       storage_file_read(elf->fd, link, section_header->sh_size) != section_header->sh_size) {
+        furi_hal_psram_free(link);
+        return ELFLoadSectionResultError;
+    }
+
+    elf->debug_link_info.debug_link_size = section_header->sh_size;
+    elf->debug_link_info.debug_link = link;
+    return ELFLoadSectionResultSuccess;
+}
+
+static bool str_prefix(const char* str, const char* prefix) {
+    return strncmp(prefix, str, strlen(prefix)) == 0;
+}
 
 typedef struct {
     SectionType type;
@@ -809,13 +811,8 @@ static SectionTypeInfo elf_preload_section(
         FURI_LOG_D(TAG, "Found .gnu_debuglink section");
         info.type = SectionTypeDebugLink;
 
-        if(elf_load_debug_link(elf, section_header)) {
-            info.result = ELFLoadSectionResultSuccess;
-            return info;
-        } else {
-            info.result = ELFLoadSectionResultError;
-            return info;
-        }
+        info.result = elf_load_debug_link(elf, section_header);
+        return info;
     }
 
     info.type = SectionTypeUnused;
@@ -823,7 +820,7 @@ static SectionTypeInfo elf_preload_section(
     return info;
 }
 
-static bool elf_relocate_section(ELFFile* elf, ELFSection* section) {
+static bool elf_relocate_section(ELFFile* elf, ELFSection* section, bool* out_of_memory) {
     if(section->rel_count) {
         if(section->data == NULL) {
             /* Section war nicht alloziert (kein SHF_ALLOC, z.B. .debug_*).
@@ -835,7 +832,7 @@ static bool elf_relocate_section(ELFFile* elf, ELFSection* section) {
             return true;
         }
         FURI_LOG_D(TAG, "Relocating section");
-        return elf_relocate(elf, section);
+        return elf_relocate(elf, section, out_of_memory);
     } else {
         FURI_LOG_D(TAG, "No relocation index"); /* Not an error */
     }
@@ -1121,9 +1118,14 @@ ELFFileLoadStatus elf_file_load_sections(ELFFile* elf) {
 
     for(ELFSectionDict_it(it, elf->sections); !ELFSectionDict_end_p(it); ELFSectionDict_next(it)) {
         ELFSectionDict_itref_t* itref = ELFSectionDict_ref(it);
+        bool out_of_memory = false;
         FURI_LOG_D(TAG, "Relocating section '%s'", itref->key);
-        if(!elf_relocate_section(elf, &itref->value)) {
+        if(!elf_relocate_section(elf, &itref->value, &out_of_memory)) {
             FURI_LOG_E(TAG, "Error relocating section '%s'", itref->key);
+            if(out_of_memory) {
+                status = ELFFileLoadStatusNoMemory;
+                break;
+            }
             status = ELFFileLoadStatusMissingImports;
         }
     }

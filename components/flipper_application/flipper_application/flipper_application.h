@@ -31,6 +31,7 @@ typedef enum {
     FlipperApplicationLoadStatusSuccess = 0,
     FlipperApplicationLoadStatusUnspecifiedError,
     FlipperApplicationLoadStatusMissingImports,
+    FlipperApplicationLoadStatusNotEnoughMemory,
 } FlipperApplicationLoadStatus;
 
 const char* flipper_application_preload_status_to_string(FlipperApplicationPreloadStatus status);
