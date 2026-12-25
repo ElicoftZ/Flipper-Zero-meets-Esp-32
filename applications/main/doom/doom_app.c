@@ -20,6 +20,7 @@
 #include "lib/doomgeneric/doomkeys.h"
 #include "lib/doomgeneric/doomtype.h"
 #include "lib/doomgeneric/doom_i2s.h"
+#include <stdio.h>
 
 /* Splash image (320x170 RGB565, byte-swapped for ST7789). */
 extern const uint16_t doom_splash_rgb565[320 * 170];
@@ -163,49 +164,35 @@ static bool doom_wad_present(void) {
     return err == FSE_OK && (info.flags & FSF_DIRECTORY) == 0;
 }
 
-static bool doom_have_ram(void) {
+static bool doom_have_ram(FuriHalMemoryFootprintResult* result) {
+    FuriHalMemoryFootprint footprint = {.name = "doom"};
     if(furi_hal_psram_available()) {
-        const bool ok = furi_hal_psram_free_size() >= (2U * 1024U * 1024U) &&
-                        furi_hal_psram_largest() >= (1024U * 1024U) &&
-                        furi_hal_memory_sram_free_above_reserve() >= (24U * 1024U) &&
-                        furi_hal_memory_sram_largest() >= (8U * 1024U);
-        FURI_LOG_I(
-            TAG,
-            "RAM gate: PSRAM free=%u largest=%u, SRAM free=%u largest=%u -> %s",
-            (unsigned)(furi_hal_psram_free_size() / 1024),
-            (unsigned)(furi_hal_psram_largest() / 1024),
-            (unsigned)(furi_hal_memory_sram_free_above_reserve() / 1024),
-            (unsigned)(furi_hal_memory_sram_largest() / 1024),
-            ok ? "ok" : "refuse");
-        return ok;
+        footprint.sram_bytes = 24U * 1024U;
+        footprint.sram_largest = 8U * 1024U;
+        footprint.psram_bytes = 2U * 1024U * 1024U;
+        footprint.psram_largest = 1024U * 1024U;
+    } else {
+        /* Doom's zone needs at least MIN_RAM (1 MiB) contiguous; require room
+         * for that plus the small tables so a no-PSRAM board is refused with
+         * the dialog instead of failing inside zone init. */
+        footprint.sram_bytes = 1280U * 1024U;
+        footprint.sram_largest = 1024U * 1024U;
     }
-    /* Doom's zone needs at least MIN_RAM (1 MiB) contiguous; require room for
-     * that plus the small tables so a no-PSRAM board is refused with the dialog
-     * instead of failing inside zone init. */
-    const bool ok =
-        furi_hal_memory_sram_free_above_reserve() >= (1280U * 1024U) &&
-        furi_hal_memory_sram_largest() >= (1024U * 1024U);
-    FURI_LOG_I(
-        TAG,
-        "RAM gate (no PSRAM): SRAM free=%u largest=%u -> %s",
-        (unsigned)(furi_hal_memory_sram_free_above_reserve() / 1024),
-        (unsigned)(furi_hal_memory_sram_largest() / 1024),
-        ok ? "ok" : "refuse");
-    return ok;
+    return furi_hal_memory_footprint_check(&footprint, result);
 }
 
-static void doom_show_low_ram(void) {
+static void doom_show_low_ram(const FuriHalMemoryFootprintResult* result) {
+    char text[128];
+    if(result) {
+        furi_hal_memory_footprint_format_refusal(result, text, sizeof(text));
+    } else {
+        snprintf(text, sizeof(text), "Not enough RAM to run.\nClose apps or reboot.");
+    }
     DialogsApp* dialogs = furi_record_open(RECORD_DIALOGS);
     DialogMessage* msg = dialog_message_alloc();
     if(msg) {
         dialog_message_set_header(msg, "Doom", 64, 2, AlignCenter, AlignTop);
-        dialog_message_set_text(
-            msg,
-            "Not enough RAM to run.\nClose apps or reboot.",
-            64,
-            32,
-            AlignCenter,
-            AlignCenter);
+        dialog_message_set_text(msg, text, 64, 32, AlignCenter, AlignCenter);
         dialog_message_set_buttons(msg, NULL, NULL, "OK");
         dialog_message_show(dialogs, msg);
         dialog_message_free(msg);
@@ -218,8 +205,9 @@ int32_t doom_app(void* p) {
 
     /* Big app gate: refuse cleanly instead of faulting inside a NULL PSRAM
      * allocation or an incomplete zone init on a tight/no-PSRAM board. */
-    if(!doom_have_ram()) {
-        doom_show_low_ram();
+    FuriHalMemoryFootprintResult ram_result;
+    if(!doom_have_ram(&ram_result)) {
+        doom_show_low_ram(&ram_result);
         return 0;
     }
 
@@ -256,7 +244,7 @@ int32_t doom_app(void* p) {
     DG_ScreenBuffer = furi_hal_psram_alloc_prefer(
         (size_t)DOOMGENERIC_RESX * DOOMGENERIC_RESY * 4U, NULL);
     if(!DG_ScreenBuffer) {
-        doom_show_low_ram();
+        doom_show_low_ram(&ram_result);
         furi_pubsub_unsubscribe(app.input, app.input_sub);
         furi_record_close(RECORD_INPUT_EVENTS);
         furi_record_close(RECORD_GUI);

@@ -42,14 +42,14 @@ static void wlan_app_tick_event_callback(void* context) {
     scene_manager_handle_tick_event(app->scene_manager);
 }
 
-static void wlan_app_show_unavailable(void) {
+static void wlan_app_show_unavailable(const char* text) {
     DialogsApp* dialogs = furi_record_open(RECORD_DIALOGS);
     DialogMessage* msg = dialog_message_alloc();
     if(msg) {
         dialog_message_set_header(msg, "WiFi Unavailable", 64, 8, AlignCenter, AlignTop);
         dialog_message_set_text(
             msg,
-            "Not enough free RAM.\nReboot, or close other\nradio apps first.",
+            text ? text : "Not enough free RAM.\nReboot, or close other\nradio apps first.",
             64,
             34,
             AlignCenter,
@@ -557,14 +557,23 @@ int32_t wlan_app(void* args) {
     /* Bail cleanly if the heap is too depleted to allocate the app safely
      * (e.g. right after a radio app like BLE Spam leaked memory) — otherwise a
      * view allocation returns NULL and we crash on first use. */
-    size_t freeh = furi_hal_memory_sram_free();
-    size_t largest = furi_hal_memory_sram_largest();
-    const size_t min_free = furi_hal_internal_budget(
-        WLAN_APP_MIN_FREE_INTERNAL, WLAN_APP_PSRAM_MIN_FREE_INTERNAL);
-    const size_t min_largest = furi_hal_internal_budget(
-        WLAN_APP_MIN_LARGEST_INTERNAL, WLAN_APP_PSRAM_MIN_LARGEST_INTERNAL);
-    if(freeh < min_free || largest < min_largest) {
-        wlan_app_show_unavailable();
+    const FuriHalMemoryFootprint footprint = {
+        .name = "wlan-app",
+        .sram_bytes = furi_hal_internal_budget(
+            WLAN_APP_MIN_FREE_INTERNAL, WLAN_APP_PSRAM_MIN_FREE_INTERNAL),
+        .sram_largest = furi_hal_internal_budget(
+            WLAN_APP_MIN_LARGEST_INTERNAL, WLAN_APP_PSRAM_MIN_LARGEST_INTERNAL),
+    };
+    FuriHalMemoryFootprintResult footprint_result;
+    char refusal[128];
+    if(!furi_hal_memory_footprint_check(&footprint, &footprint_result)) {
+        furi_hal_memory_footprint_format_refusal(
+            &footprint_result, refusal, sizeof(refusal));
+        FURI_LOG_W(
+            "WlanApp",
+            "launch refused by memory gate: %s",
+            furi_hal_memory_footprint_status_text(footprint_result.status));
+        wlan_app_show_unavailable(refusal);
         /* Nothing one-way has happened yet — hand the radio back to BT and
          * return instead of rebooting the device. */
         wlan_hal_stop();
@@ -573,7 +582,10 @@ int32_t wlan_app(void* args) {
 
     WlanApp* app = wlan_app_alloc();
     if(!app) {
-        wlan_app_show_unavailable();
+        furi_hal_memory_footprint_format_refusal(
+            &footprint_result, refusal, sizeof(refusal));
+        FURI_LOG_W("WlanApp", "app allocation failed after RAM gate passed");
+        wlan_app_show_unavailable(refusal);
         wlan_hal_stop();
         return 0;
     }

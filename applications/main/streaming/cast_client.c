@@ -658,21 +658,20 @@ bool cast_start(
     if(s_task) return false;
 
     wlan_hal_heap_trace(TAG, "Cast", "session open");
-    const size_t free_internal = furi_hal_memory_sram_free();
-    const size_t largest_internal = furi_hal_memory_sram_largest();
-    const size_t min_free =
-        furi_hal_internal_budget(SESSION_MIN_FREE_INTERNAL, SESSION_PSRAM_MIN_FREE_INTERNAL);
-    const size_t min_largest =
-        furi_hal_internal_budget(SESSION_MIN_LARGEST_INTERNAL, SESSION_PSRAM_MIN_LARGEST_INTERNAL);
-    if(free_internal < min_free || largest_internal < min_largest) {
+    const FuriHalMemoryFootprint footprint = {
+        .name = "streaming-cast-session",
+        .sram_bytes = furi_hal_internal_budget(
+            SESSION_MIN_FREE_INTERNAL, SESSION_PSRAM_MIN_FREE_INTERNAL),
+        .sram_largest = furi_hal_internal_budget(
+            SESSION_MIN_LARGEST_INTERNAL, SESSION_PSRAM_MIN_LARGEST_INTERNAL),
+    };
+    FuriHalMemoryFootprintResult footprint_result;
+    if(!furi_hal_memory_footprint_check(&footprint, &footprint_result)) {
         set_cast_err("Not enough RAM");
         ESP_LOGW(
             TAG,
-            "session refused: %u B free, %u B largest (need %u / %u)",
-            (unsigned)free_internal,
-            (unsigned)largest_internal,
-            (unsigned)min_free,
-            (unsigned)min_largest);
+            "session refused by memory gate: %s",
+            furi_hal_memory_footprint_status_text(footprint_result.status));
         return false;
     }
 

@@ -306,20 +306,24 @@ bool ble_walk_hal_start(void) {
      * nothing. Bounded poll for the state the memory gate below reads. */
     bt_wait_radio_idle(500);
 
-    size_t free_internal = furi_hal_memory_sram_free();
-    size_t largest_internal = furi_hal_memory_sram_largest();
     FuriHalMemoryBleBudget budget;
     furi_hal_memory_ble_budget_get(&budget);
-    if(!furi_hal_memory_ble_core_fits_values(free_internal, largest_internal)) {
+    const FuriHalMemoryFootprint footprint = {
+        .name = "ble-walk",
+        .sram_bytes = budget.min_free_internal,
+        .sram_largest = budget.min_largest_internal,
+    };
+    FuriHalMemoryFootprintResult footprint_result;
+    if(!furi_hal_memory_footprint_check(&footprint, &footprint_result)) {
         ESP_LOGE(
             TAG,
-            "Not enough RAM for BLE walk: %u free / %u largest, need >= %u / %u",
-            (unsigned)free_internal,
-            (unsigned)largest_internal,
-            (unsigned)budget.min_free_internal,
-            (unsigned)budget.min_largest_internal);
+            "BLE walk bring-up refused: %s",
+            furi_hal_memory_footprint_status_text(footprint_result.status));
+        char refusal[128];
+        furi_hal_memory_footprint_format_refusal(
+            &footprint_result, refusal, sizeof(refusal));
         ble_walk_hal_abort_bringup();
-        bt_show_not_enough_ram_dialog("Bluetooth");
+        bt_show_radio_dialog("Bluetooth", refusal);
         return false;
     }
 
@@ -328,9 +332,14 @@ bool ble_walk_hal_start(void) {
      * registration — each procedure carries its own callback). */
     if(!furi_ble_stack_start(&walk_stack_hooks, NULL)) {
         ESP_LOGE(TAG, "BLE stack start failed");
-        const bool no_ram = !furi_hal_memory_ble_core_fits();
+        const bool no_ram = !furi_hal_memory_footprint_check(&footprint, &footprint_result);
         ble_walk_hal_abort_bringup();
-        if(no_ram) bt_show_not_enough_ram_dialog("Bluetooth");
+        if(no_ram) {
+            char refusal[128];
+            furi_hal_memory_footprint_format_refusal(
+                &footprint_result, refusal, sizeof(refusal));
+            bt_show_radio_dialog("Bluetooth", refusal);
+        }
         return false;
     }
 
@@ -341,7 +350,7 @@ bool ble_walk_hal_start(void) {
     s_connected = false;
 
     s_hal_started = true;
-    ESP_LOGI(TAG, "BLE Walk HAL ready (free=%u)", (unsigned)free_internal);
+    ESP_LOGI(TAG, "BLE Walk HAL ready (free=%u)", (unsigned)furi_hal_memory_sram_free());
     return true;
 }
 

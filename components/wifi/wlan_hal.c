@@ -837,16 +837,17 @@ bool wlan_hal_start(void) {
 
     wlan_hal_release_bt();
 
-    size_t free_internal = furi_hal_memory_sram_free();
-    size_t largest_internal = furi_hal_memory_sram_largest();
-    if(!furi_hal_memory_wifi_core_fits_values(free_internal, largest_internal)) {
+    FuriHalMemoryFootprint footprint = {
+        .name = "wifi-core",
+        .sram_bytes = FURI_HAL_MEMORY_WIFI_CORE_MIN_FREE_INTERNAL,
+        .sram_largest = FURI_HAL_MEMORY_WIFI_CORE_MIN_LARGEST_INTERNAL,
+    };
+    FuriHalMemoryFootprintResult footprint_result;
+    if(!furi_hal_memory_footprint_check(&footprint, &footprint_result)) {
         ESP_LOGW(
             TAG,
-            "WiFi start refused: %u B free, %u B largest (need %u / %u)",
-            (unsigned)free_internal,
-            (unsigned)largest_internal,
-            (unsigned)FURI_HAL_MEMORY_WIFI_CORE_MIN_FREE_INTERNAL,
-            (unsigned)FURI_HAL_MEMORY_WIFI_CORE_MIN_LARGEST_INTERNAL);
+            "WiFi start refused by memory gate: %s",
+            furi_hal_memory_footprint_status_text(footprint_result.status));
         heap_caps_print_heap_info(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
         /* We already stopped BLE above to make room for WiFi. Put it back so
          * a refused startup does not silently kill Bluetooth for the boot.

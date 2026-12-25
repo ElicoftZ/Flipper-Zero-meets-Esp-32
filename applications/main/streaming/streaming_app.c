@@ -85,23 +85,23 @@ static void app_clip_text(
 }
 
 static bool app_have_playback_ram(StreamingApp* app) {
-    size_t free_internal = furi_hal_memory_sram_free();
-    size_t largest_internal = furi_hal_memory_sram_largest();
-    const size_t min_free = furi_hal_internal_budget(
-        STREAMING_PLAY_MIN_FREE_INTERNAL, STREAMING_PLAY_PSRAM_MIN_FREE_INTERNAL);
-    const size_t min_largest = furi_hal_internal_budget(
-        STREAMING_PLAY_MIN_LARGEST_INTERNAL, STREAMING_PLAY_PSRAM_MIN_LARGEST_INTERNAL);
-    const bool ok = free_internal >= min_free && largest_internal >= min_largest;
-    FURI_LOG_I(
-        TAG,
-        "play gate: %u/%u need %u/%u -> %s",
-        (unsigned)free_internal,
-        (unsigned)largest_internal,
-        (unsigned)min_free,
-        (unsigned)min_largest,
-        ok ? "ok" : "refuse");
+    const FuriHalMemoryFootprint footprint = {
+        .name = "streaming-play",
+        .sram_bytes = furi_hal_internal_budget(
+            STREAMING_PLAY_MIN_FREE_INTERNAL, STREAMING_PLAY_PSRAM_MIN_FREE_INTERNAL),
+        .sram_largest = furi_hal_internal_budget(
+            STREAMING_PLAY_MIN_LARGEST_INTERNAL, STREAMING_PLAY_PSRAM_MIN_LARGEST_INTERNAL),
+    };
+    FuriHalMemoryFootprintResult result;
+    const bool ok = furi_hal_memory_footprint_check(&footprint, &result);
     if(!ok) {
-        app_set_notice(app, "Not enough free RAM to play");
+        app_set_notice(
+            app,
+            "RAM %u/%u need %u/%u",
+            (unsigned)(result.sram_free / 1024),
+            (unsigned)(result.sram_largest / 1024),
+            (unsigned)(result.sram_required / 1024),
+            (unsigned)(result.sram_largest_required / 1024));
     }
     return ok;
 }
@@ -868,13 +868,14 @@ static bool app_handle_input(StreamingApp* app, const InputEvent* in) {
 /* Entry point                                                               */
 /* ------------------------------------------------------------------------- */
 
-static void app_show_low_ram(void) {
+static void app_show_low_ram(const char* text) {
     DialogsApp* dialogs = furi_record_open(RECORD_DIALOGS);
     DialogMessage* message = dialog_message_alloc();
     dialog_message_set_header(message, "Streaming Unavailable", 64, 8, AlignCenter, AlignTop);
     dialog_message_set_text(
         message,
-        "Not enough free RAM or\nPSRAM to start the player\non this board.",
+        text ? text :
+               "Not enough free RAM or\nPSRAM to start the player\non this board.",
         64,
         34,
         AlignCenter,
@@ -902,23 +903,23 @@ int32_t streaming_app(void* p) {
     FURI_LOG_I(TAG, "starting");
     wlan_hal_heap_trace(TAG, "Stream", "open");
 
-    size_t free_internal = furi_hal_memory_sram_free();
-    size_t largest_internal = furi_hal_memory_sram_largest();
-    size_t free_psram = furi_hal_psram_free_size();
-    const size_t min_free = furi_hal_internal_budget(
-        STREAMING_APP_MIN_FREE_INTERNAL, STREAMING_APP_PSRAM_MIN_FREE_INTERNAL);
-    const size_t min_largest = furi_hal_internal_budget(
-        STREAMING_APP_MIN_LARGEST_INTERNAL, STREAMING_APP_PSRAM_MIN_LARGEST_INTERNAL);
-    FURI_LOG_I(
-        TAG,
-        "gate: internal %u/%u need %u/%u, psram %u",
-        (unsigned)free_internal,
-        (unsigned)largest_internal,
-        (unsigned)min_free,
-        (unsigned)min_largest,
-        (unsigned)free_psram);
-    if(free_internal < min_free || largest_internal < min_largest) {
-        app_show_low_ram();
+    const FuriHalMemoryFootprint footprint = {
+        .name = "streaming-app",
+        .sram_bytes = furi_hal_internal_budget(
+            STREAMING_APP_MIN_FREE_INTERNAL, STREAMING_APP_PSRAM_MIN_FREE_INTERNAL),
+        .sram_largest = furi_hal_internal_budget(
+            STREAMING_APP_MIN_LARGEST_INTERNAL, STREAMING_APP_PSRAM_MIN_LARGEST_INTERNAL),
+    };
+    FuriHalMemoryFootprintResult footprint_result;
+    char refusal[128];
+    if(!furi_hal_memory_footprint_check(&footprint, &footprint_result)) {
+        furi_hal_memory_footprint_format_refusal(
+            &footprint_result, refusal, sizeof(refusal));
+        FURI_LOG_W(
+            TAG,
+            "launch refused by memory gate: %s",
+            furi_hal_memory_footprint_status_text(footprint_result.status));
+        app_show_low_ram(refusal);
         return 0;
     }
 
@@ -928,7 +929,10 @@ int32_t streaming_app(void* p) {
     StreamingApp* app = furi_hal_psram_calloc_gate(
         1, sizeof(StreamingApp), 1, &used_psram, &actual_bytes, &psram_status);
     if(!app) {
-        app_show_low_ram();
+        furi_hal_memory_footprint_format_refusal(
+            &footprint_result, refusal, sizeof(refusal));
+        FURI_LOG_W(TAG, "app allocation failed after RAM gate passed");
+        app_show_low_ram(refusal);
         return 0;
     }
     app->entries = furi_hal_psram_calloc_gate(
@@ -944,7 +948,10 @@ int32_t streaming_app(void* p) {
         if(app->entries) furi_hal_psram_free(app->entries);
         if(app->queue) furi_hal_psram_free(app->queue);
         furi_hal_psram_free(app);
-        app_show_low_ram();
+        furi_hal_memory_footprint_format_refusal(
+            &footprint_result, refusal, sizeof(refusal));
+        FURI_LOG_W(TAG, "browser/queue allocation failed after RAM gate passed");
+        app_show_low_ram(refusal);
         return 0;
     }
 

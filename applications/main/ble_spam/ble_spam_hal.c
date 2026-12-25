@@ -116,7 +116,8 @@ static void ble_spam_hal_radio_teardown(void) {
     furi_record_close(RECORD_BT);
 }
 
-bool ble_spam_hal_have_ram(void) {
+bool ble_spam_hal_have_ram(FuriHalMemoryFootprintResult* result) {
+    if(result) memset(result, 0, sizeof(*result));
     /* WiFi released the BLE controller's RAM this boot — it cannot be re-inited
      * until reboot. Report "no RAM" so the app gates off gracefully. */
     if(bt_is_mem_released()) return false;
@@ -131,7 +132,14 @@ bool ble_spam_hal_have_ram(void) {
     if(esp_bt_controller_get_status() != ESP_BT_CONTROLLER_STATUS_IDLE) {
         return true;
     }
-    return furi_hal_memory_ble_core_fits();
+    FuriHalMemoryBleBudget budget;
+    furi_hal_memory_ble_budget_get(&budget);
+    const FuriHalMemoryFootprint footprint = {
+        .name = "ble-spam-launch",
+        .sram_bytes = budget.min_free_internal,
+        .sram_largest = budget.min_largest_internal,
+    };
+    return furi_hal_memory_footprint_check(&footprint, result);
 }
 
 /* Random static address (top two bits of the MSB set), written while
@@ -200,20 +208,24 @@ static bool ble_spam_hal_bringup(void) {
     // fails mid-init ESP-IDF aborts instead of returning an error, taking the
     // whole device down. Check now (after freeing the serial stack), bail
     // cleanly and show the reason on screen.
-    size_t free_internal = furi_hal_memory_sram_free();
-    size_t largest_internal = furi_hal_memory_sram_largest();
     FuriHalMemoryBleBudget budget;
     furi_hal_memory_ble_budget_get(&budget);
-    if(!furi_hal_memory_ble_core_fits_values(free_internal, largest_internal)) {
+    const FuriHalMemoryFootprint footprint = {
+        .name = "ble-spam",
+        .sram_bytes = budget.min_free_internal,
+        .sram_largest = budget.min_largest_internal,
+    };
+    FuriHalMemoryFootprintResult footprint_result;
+    if(!furi_hal_memory_footprint_check(&footprint, &footprint_result)) {
         ESP_LOGE(
             TAG,
-            "Not enough RAM for BLE spam: %u free / %u largest, need >= %u / %u",
-            (unsigned)free_internal,
-            (unsigned)largest_internal,
-            (unsigned)budget.min_free_internal,
-            (unsigned)budget.min_largest_internal);
+            "BLE spam bring-up refused: %s",
+            furi_hal_memory_footprint_status_text(footprint_result.status));
+        char refusal[128];
+        furi_hal_memory_footprint_format_refusal(
+            &footprint_result, refusal, sizeof(refusal));
         ble_spam_hal_radio_teardown();
-        bt_show_not_enough_ram_dialog("BLE Spam");
+        bt_show_radio_dialog("BLE Spam", refusal);
         return false;
     }
 
@@ -222,9 +234,14 @@ static bool ble_spam_hal_bringup(void) {
     // advertises.
     if(!furi_ble_stack_start(&spam_stack_hooks, NULL)) {
         ESP_LOGE(TAG, "BLE stack start failed");
-        const bool no_ram = !furi_hal_memory_ble_core_fits();
+        const bool no_ram = !furi_hal_memory_footprint_check(&footprint, &footprint_result);
         ble_spam_hal_radio_teardown();
-        if(no_ram) bt_show_not_enough_ram_dialog("BLE Spam");
+        if(no_ram) {
+            char refusal[128];
+            furi_hal_memory_footprint_format_refusal(
+                &footprint_result, refusal, sizeof(refusal));
+            bt_show_radio_dialog("BLE Spam", refusal);
+        }
         return false;
     }
 

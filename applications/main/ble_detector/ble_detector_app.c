@@ -333,36 +333,26 @@ static bool radio_start(DetectorApp* app) {
         radio_fail(app, "BLE radio busy.\nExit other BLE apps\nand retry.");
         return false;
     }
-    size_t free_internal = furi_hal_memory_sram_free();
-    size_t largest_internal = furi_hal_memory_sram_largest();
     FuriHalMemoryBleBudget budget;
     furi_hal_memory_ble_budget_get(&budget);
-    if(!furi_hal_memory_ble_core_fits_values(free_internal, largest_internal)) {
-        snprintf(
-            app->error_reason,
-            sizeof(app->error_reason),
-            "Not enough RAM:\n%u KB free, %u KB largest\n(need %u/%u KB)",
-            (unsigned)(free_internal / 1024),
-            (unsigned)(largest_internal / 1024),
-            (unsigned)(budget.min_free_internal / 1024),
-            (unsigned)(budget.min_largest_internal / 1024));
+    FuriHalMemoryFootprint footprint = {
+        .name = "ble-detector",
+        .sram_bytes = budget.min_free_internal,
+        .sram_largest = budget.min_largest_internal,
+    };
+    FuriHalMemoryFootprintResult footprint_result;
+    if(!furi_hal_memory_footprint_check(&footprint, &footprint_result)) {
+        furi_hal_memory_footprint_format_refusal(
+            &footprint_result, app->error_reason, sizeof(app->error_reason));
         radio_release(app);
         return false;
     }
     /* Bring up controller + NimBLE host (replaces the old controller init /
      * bluedroid init chain). The detector registers no GATT services. */
     if(!furi_ble_stack_start(&detector_stack_hooks, NULL)) {
-        free_internal = furi_hal_memory_sram_free();
-        largest_internal = furi_hal_memory_sram_largest();
-        if(!furi_hal_memory_ble_core_fits_values(free_internal, largest_internal)) {
-            snprintf(
-                app->error_reason,
-                sizeof(app->error_reason),
-                "Not enough RAM:\n%u KB free, %u KB largest\n(need %u/%u KB)",
-                (unsigned)(free_internal / 1024),
-                (unsigned)(largest_internal / 1024),
-                (unsigned)(budget.min_free_internal / 1024),
-                (unsigned)(budget.min_largest_internal / 1024));
+        if(!furi_hal_memory_footprint_check(&footprint, &footprint_result)) {
+            furi_hal_memory_footprint_format_refusal(
+                &footprint_result, app->error_reason, sizeof(app->error_reason));
         } else {
             radio_fail(app, "BLE stack\nstart failed.");
         }

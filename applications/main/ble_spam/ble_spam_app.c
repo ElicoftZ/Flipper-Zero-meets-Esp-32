@@ -4,6 +4,7 @@
 #include "ble_walk_hal.h"
 #include <btshim.h>
 #include <dialogs/dialogs.h>
+#include <furi_hal_memory.h>
 #include "views/ble_spam_view.h"
 #include "views/ble_walk_scan_view.h"
 #include "views/ble_walk_detail_view.h"
@@ -12,6 +13,7 @@
 #include "views/tracker_geiger_view.h"
 #include "views/race_detector_view.h"
 #include <gui/modules/text_input.h>
+#include <stdio.h>
 
 static bool ble_spam_custom_event_callback(void* context, uint32_t event) {
     furi_assert(context);
@@ -168,27 +170,37 @@ int32_t ble_spam_app(void* args) {
      * re-enters + re-fires the HAL start ~4x/s and starves the GUI into a
      * ViewPort lockup (the "crash"). Refuse up front with a clear message
      * instead — consistent with the BT/SubGHz/NFC "not available" gating. */
-    if(!ble_spam_hal_have_ram()) {
-        FURI_LOG_W("BleSpam", "Not enough RAM for BLE radio; refusing launch");
+    FuriHalMemoryFootprintResult ram_result = {0};
+    if(!ble_spam_hal_have_ram(&ram_result)) {
         const bool mem_released = bt_is_mem_released();
+        char refusal[128];
+        if(mem_released) {
+            snprintf(
+                refusal,
+                sizeof(refusal),
+                "BLE radio RAM was\nreleased for WiFi.\nReboot to use BLE.");
+            FURI_LOG_W(
+                "BleSpam", "launch refused: BLE radio RAM was released for WiFi");
+        } else {
+            furi_hal_memory_footprint_format_refusal(
+                &ram_result, refusal, sizeof(refusal));
+            FURI_LOG_W(
+                "BleSpam",
+                "launch refused by memory gate: %s",
+                furi_hal_memory_footprint_status_text(ram_result.status));
+        }
         DialogsApp* dialogs = furi_record_open(RECORD_DIALOGS);
         DialogMessage* message = dialog_message_alloc();
         if(message) {
             dialog_message_set_header(
                 message,
-                mem_released ? "BLE Spam Unavailable" : "Not enough RAM",
+                mem_released ? "BLE Spam Unavailable" : "BLE Spam",
                 64,
                 8,
                 AlignCenter,
                 AlignTop);
             dialog_message_set_text(
-                message,
-                mem_released ? "BLE radio RAM was\nreleased for WiFi.\nReboot to use BLE." :
-                               "Not enough free RAM to\nstart the BLE radio.\nClose apps or reboot.",
-                64,
-                34,
-                AlignCenter,
-                AlignCenter);
+                message, refusal, 64, 34, AlignCenter, AlignCenter);
             dialog_message_set_buttons(message, NULL, NULL, "OK");
             dialog_message_show(dialogs, message);
             dialog_message_free(message);

@@ -70,46 +70,21 @@ static size_t video_picture_bytes(uint16_t width, uint16_t height) {
 bool streaming_video_have_ram(uint16_t width, uint16_t height) {
     if(width == 0 || height == 0) return false;
     const size_t pic = video_picture_bytes(width, height);
-    const size_t internal_need = 40 * 1024;
     const bool has_psram = furi_hal_psram_available();
-    size_t free_internal = furi_hal_memory_sram_free();
-    size_t largest_internal = furi_hal_memory_sram_largest();
-
+    FuriHalMemoryFootprint footprint = {.name = "streaming-video"};
     if(has_psram) {
         /* StreamH264 (including its 16 KB NAL scratch) and the picture planes
          * live in PSRAM on PSRAM boards; internal RAM only holds
          * StreamingVideo, the MP4 reader and small UI/DMA blocks. */
-        const size_t psram_internal_need = 14 * 1024;
-        const size_t psram_internal_largest = 6 * 1024;
-        size_t free_psram = furi_hal_psram_free_size();
-        size_t largest_psram = furi_hal_psram_largest();
-        const size_t largest_plane = (size_t)video_round_dim(width) * video_round_dim(height);
-        const bool ok = free_psram >= pic && largest_psram >= largest_plane &&
-                        free_internal >= psram_internal_need &&
-                        largest_internal >= psram_internal_largest;
-        FURI_LOG_I(
-            TAG,
-            "video gate: psram %u/%u need %u, internal %u/%u need %u -> %s",
-            (unsigned)free_psram,
-            (unsigned)largest_psram,
-            (unsigned)pic,
-            (unsigned)free_internal,
-            (unsigned)largest_internal,
-            (unsigned)psram_internal_need,
-            ok ? "ok" : "refuse");
-        return ok;
+        footprint.sram_bytes = 14 * 1024;
+        footprint.sram_largest = 6 * 1024;
+        footprint.psram_bytes = pic;
+        footprint.psram_largest = (size_t)video_round_dim(width) * video_round_dim(height);
+    } else {
+        footprint.sram_bytes = pic + 40 * 1024;
+        footprint.sram_largest = 16 * 1024;
     }
-
-    const bool ok =
-        free_internal >= pic + internal_need && largest_internal >= 16 * 1024;
-    FURI_LOG_I(
-        TAG,
-        "video gate (no PSRAM): %u/%u need %u -> %s",
-        (unsigned)free_internal,
-        (unsigned)largest_internal,
-        (unsigned)(pic + internal_need),
-        ok ? "ok" : "refuse");
-    return ok;
+    return furi_hal_memory_footprint_check(&footprint, NULL);
 }
 
 /* ------------------------------------------------------------------------- */

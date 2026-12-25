@@ -4,6 +4,7 @@
 #include <dialogs/dialogs.h>
 
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 
 static const NotificationSequence hotspot_arcade_sound_sequence = {
@@ -147,19 +148,19 @@ static void hotspot_arcade_tick_event_callback(void* context) {
     scene_manager_handle_tick_event(app->scene_manager);
 }
 
-static void hotspot_arcade_show_low_ram(void) {
+static void hotspot_arcade_show_low_ram(const FuriHalMemoryFootprintResult* result) {
+    char text[128];
+    if(result) {
+        furi_hal_memory_footprint_format_refusal(result, text, sizeof(text));
+    } else {
+        snprintf(text, sizeof(text), "Not enough RAM to start.\nClose apps or reboot.");
+    }
     DialogsApp* dialogs = furi_record_open(RECORD_DIALOGS);
     DialogMessage* message = dialog_message_alloc();
     if(message) {
         dialog_message_set_header(
             message, "Hotspot Arcade", 64, 8, AlignCenter, AlignTop);
-        dialog_message_set_text(
-            message,
-            "Not enough RAM to start.\nClose apps or reboot.",
-            64,
-            34,
-            AlignCenter,
-            AlignCenter);
+        dialog_message_set_text(message, text, 64, 34, AlignCenter, AlignCenter);
         dialog_message_set_buttons(message, NULL, NULL, "OK");
         dialog_message_show(dialogs, message);
         dialog_message_free(message);
@@ -167,12 +168,13 @@ static void hotspot_arcade_show_low_ram(void) {
     furi_record_close(RECORD_DIALOGS);
 }
 
-static bool hotspot_arcade_have_ram(void) {
-    const size_t free_internal = furi_hal_memory_sram_free();
-    const size_t largest_internal = furi_hal_memory_sram_largest();
-    const size_t min_free = furi_hal_internal_budget(24 * 1024, 12 * 1024);
-    const size_t min_largest = furi_hal_internal_budget(8 * 1024, 4 * 1024);
-    return free_internal >= min_free && largest_internal >= min_largest;
+static bool hotspot_arcade_have_ram(FuriHalMemoryFootprintResult* result) {
+    const FuriHalMemoryFootprint footprint = {
+        .name = "hotspot-arcade",
+        .sram_bytes = furi_hal_internal_budget(24 * 1024, 12 * 1024),
+        .sram_largest = furi_hal_internal_budget(8 * 1024, 4 * 1024),
+    };
+    return furi_hal_memory_footprint_check(&footprint, result);
 }
 
 static HotspotArcadeApp* hotspot_arcade_alloc(void) {
@@ -265,13 +267,19 @@ static void hotspot_arcade_free(HotspotArcadeApp* app) {
 
 int32_t hotspot_arcade_app(void* argument) {
     UNUSED(argument);
-    if(!hotspot_arcade_have_ram()) {
-        hotspot_arcade_show_low_ram();
+    FuriHalMemoryFootprintResult ram_result;
+    if(!hotspot_arcade_have_ram(&ram_result)) {
+        FURI_LOG_W(
+            "HotspotArcade",
+            "launch refused by memory gate: %s",
+            furi_hal_memory_footprint_status_text(ram_result.status));
+        hotspot_arcade_show_low_ram(&ram_result);
         return 0;
     }
     HotspotArcadeApp* app = hotspot_arcade_alloc();
     if(!app) {
-        hotspot_arcade_show_low_ram();
+        FURI_LOG_W("HotspotArcade", "app allocation failed after RAM gate passed");
+        hotspot_arcade_show_low_ram(&ram_result);
         return 0;
     }
     view_dispatcher_run(app->view_dispatcher);

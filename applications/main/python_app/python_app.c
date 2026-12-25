@@ -58,36 +58,31 @@ static void python_app_suspend_radios(void) {
     bt_suspend_for_heavy_app();
 }
 
-static bool python_app_have_ram(void) {
-    const size_t free_internal = furi_hal_memory_sram_free();
-    const size_t largest_internal = furi_hal_memory_sram_largest();
-    const size_t min_free =
-        furi_hal_internal_budget(PYTHON_APP_MIN_FREE_INTERNAL, PYTHON_APP_PSRAM_MIN_FREE_INTERNAL);
-    const size_t min_largest = furi_hal_internal_budget(
-        PYTHON_APP_MIN_LARGEST_INTERNAL, PYTHON_APP_PSRAM_MIN_LARGEST_INTERNAL);
-    const bool ok = free_internal >= min_free && largest_internal >= min_largest;
-    FURI_LOG_I(
-        TAG,
-        "app gate: %u B free, %u B largest; need %u B free, %u B largest (%s)",
-        (unsigned)free_internal,
-        (unsigned)largest_internal,
-        (unsigned)min_free,
-        (unsigned)min_largest,
-        ok ? "ok" : "refuse");
-    return ok;
+static bool python_app_have_ram(FuriHalMemoryFootprintResult* result) {
+    const FuriHalMemoryFootprint footprint = {
+        .name = "python-app",
+        .sram_bytes = furi_hal_internal_budget(
+            PYTHON_APP_MIN_FREE_INTERNAL, PYTHON_APP_PSRAM_MIN_FREE_INTERNAL),
+        .sram_largest = furi_hal_internal_budget(
+            PYTHON_APP_MIN_LARGEST_INTERNAL, PYTHON_APP_PSRAM_MIN_LARGEST_INTERNAL),
+    };
+    return furi_hal_memory_footprint_check(&footprint, result);
 }
 
-static void python_app_show_low_ram(void) {
+static void python_app_show_low_ram(const FuriHalMemoryFootprintResult* result) {
+    char text[128];
+    if(result) {
+        furi_hal_memory_footprint_format_refusal(result, text, sizeof(text));
+    } else {
+        snprintf(
+            text,
+            sizeof(text),
+            "Not enough free RAM to\nstart MicroPython.\nClose apps and retry.");
+    }
     DialogsApp* dialogs = furi_record_open(RECORD_DIALOGS);
     DialogMessage* message = dialog_message_alloc();
     dialog_message_set_header(message, "Python Unavailable", 64, 8, AlignCenter, AlignTop);
-    dialog_message_set_text(
-        message,
-        "Not enough free RAM to\nstart MicroPython.\nClose apps and retry.",
-        64,
-        34,
-        AlignCenter,
-        AlignCenter);
+    dialog_message_set_text(message, text, 64, 34, AlignCenter, AlignCenter);
     dialog_message_set_buttons(message, NULL, NULL, "OK");
     dialog_message_show(dialogs, message);
     dialog_message_free(message);
@@ -242,8 +237,13 @@ int32_t python_app(void* p) {
      * and nothing of either stack runs while the script worker is up. */
     python_app_suspend_radios();
 
-    if(!python_app_have_ram()) {
-        python_app_show_low_ram();
+    FuriHalMemoryFootprintResult ram_result;
+    if(!python_app_have_ram(&ram_result)) {
+        FURI_LOG_W(
+            TAG,
+            "launch refused by memory gate: %s",
+            furi_hal_memory_footprint_status_text(ram_result.status));
+        python_app_show_low_ram(&ram_result);
         bt_resume_after_heavy_app();
         return 0;
     }
@@ -253,7 +253,7 @@ int32_t python_app(void* p) {
         furi_hal_psram_calloc_gate(1, sizeof(PythonApp), 1, &app_psram, NULL, NULL);
     if(!app) {
         FURI_LOG_W(TAG, "PythonApp alloc (%u B) failed", (unsigned)sizeof(PythonApp));
-        python_app_show_low_ram();
+        python_app_show_low_ram(&ram_result);
         bt_resume_after_heavy_app();
         return 0;
     }
@@ -286,7 +286,7 @@ int32_t python_app(void* p) {
         if(app->input) furi_record_close(RECORD_INPUT_EVENTS);
         if(app->gui) furi_record_close(RECORD_GUI);
         furi_hal_psram_free(app);
-        python_app_show_low_ram();
+        python_app_show_low_ram(&ram_result);
         bt_resume_after_heavy_app();
         return 0;
     }

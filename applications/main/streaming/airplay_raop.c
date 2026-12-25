@@ -720,21 +720,20 @@ bool airplay_raop_start(uint32_t receiver_ip, uint16_t rtsp_port, uint32_t local
     s_last_error[0] = '\0';
     wlan_hal_heap_trace(TAG, "Cast", "airplay open");
 
-    const size_t free_internal = furi_hal_memory_sram_free();
-    const size_t largest_internal = furi_hal_memory_sram_largest();
-    const size_t min_free =
-        furi_hal_internal_budget(RAOP_MIN_FREE_INTERNAL, RAOP_PSRAM_MIN_FREE_INTERNAL);
-    const size_t min_largest =
-        furi_hal_internal_budget(RAOP_MIN_LARGEST_INTERNAL, RAOP_PSRAM_MIN_LARGEST_INTERNAL);
-    if(free_internal < min_free || largest_internal < min_largest) {
+    const FuriHalMemoryFootprint footprint = {
+        .name = "streaming-airplay",
+        .sram_bytes = furi_hal_internal_budget(
+            RAOP_MIN_FREE_INTERNAL, RAOP_PSRAM_MIN_FREE_INTERNAL),
+        .sram_largest = furi_hal_internal_budget(
+            RAOP_MIN_LARGEST_INTERNAL, RAOP_PSRAM_MIN_LARGEST_INTERNAL),
+    };
+    FuriHalMemoryFootprintResult footprint_result;
+    if(!furi_hal_memory_footprint_check(&footprint, &footprint_result)) {
         snprintf(s_last_error, sizeof(s_last_error), "Not enough RAM");
         ESP_LOGW(
             TAG,
-            "airplay refused: %u B free, %u B largest (need %u / %u)",
-            (unsigned)free_internal,
-            (unsigned)largest_internal,
-            (unsigned)min_free,
-            (unsigned)min_largest);
+            "airplay refused by memory gate: %s",
+            furi_hal_memory_footprint_status_text(footprint_result.status));
         return false;
     }
 

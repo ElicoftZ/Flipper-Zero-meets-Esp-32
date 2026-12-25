@@ -155,6 +155,169 @@ void furi_hal_memory_report_log(const char* context) {
         report.reserve_ok ? "ok" : "low");
 }
 
+const char* furi_hal_memory_footprint_status_text(FuriHalMemoryFootprintStatus status) {
+    switch(status) {
+    case FuriHalMemoryFootprintOk:
+        return "ok";
+    case FuriHalMemoryFootprintSramFree:
+        return "SRAM free low";
+    case FuriHalMemoryFootprintSramFragmented:
+        return "SRAM largest block too small";
+    case FuriHalMemoryFootprintPsramFree:
+        return "PSRAM free low";
+    case FuriHalMemoryFootprintPsramFragmented:
+        return "PSRAM largest block too small";
+    default:
+        return "unknown";
+    }
+}
+
+bool furi_hal_memory_footprint_check(
+    const FuriHalMemoryFootprint* footprint,
+    FuriHalMemoryFootprintResult* result) {
+    FuriHalMemoryFootprintResult local;
+    if(!result) result = &local;
+    memset(result, 0, sizeof(*result));
+
+    if(!footprint) {
+        result->status = FuriHalMemoryFootprintOk;
+        result->ok = true;
+        return true;
+    }
+
+    const char* name = footprint->name ? footprint->name : "app";
+    const size_t sram_raw = furi_hal_memory_sram_free();
+    const size_t dma_reserve = furi_hal_memory_dma_reserve();
+    result->sram_free = sram_raw > dma_reserve ? sram_raw - dma_reserve : 0;
+    result->sram_largest = furi_hal_memory_sram_largest();
+    result->sram_required = footprint->sram_bytes;
+    result->sram_largest_required = footprint->sram_largest;
+
+    result->psram_present = furi_hal_psram_available();
+    if(result->psram_present) {
+        result->psram_free = furi_hal_psram_free_size();
+        result->psram_largest = furi_hal_psram_largest();
+        result->psram_required = footprint->psram_bytes;
+        result->psram_largest_required = footprint->psram_largest;
+    }
+
+    if(result->sram_required > result->sram_free) {
+        result->status = FuriHalMemoryFootprintSramFree;
+    } else if(result->sram_largest_required > result->sram_largest) {
+        result->status = FuriHalMemoryFootprintSramFragmented;
+    } else if(result->psram_present && result->psram_required > result->psram_free) {
+        result->status = FuriHalMemoryFootprintPsramFree;
+    } else if(result->psram_present && result->psram_largest_required > result->psram_largest) {
+        result->status = FuriHalMemoryFootprintPsramFragmented;
+    } else {
+        result->status = FuriHalMemoryFootprintOk;
+    }
+    result->ok = result->status == FuriHalMemoryFootprintOk;
+
+    if(result->ok) {
+        if(result->psram_present) {
+            FURI_LOG_I(
+                TAG,
+                "%s: RAM gate ok: SRAM %u B free above %u B reserve, largest %u B "
+                "(need >= %u / %u B); PSRAM %u B free, largest %u B (need >= %u / %u B)",
+                name,
+                (unsigned)result->sram_free,
+                (unsigned)dma_reserve,
+                (unsigned)result->sram_largest,
+                (unsigned)result->sram_required,
+                (unsigned)result->sram_largest_required,
+                (unsigned)result->psram_free,
+                (unsigned)result->psram_largest,
+                (unsigned)result->psram_required,
+                (unsigned)result->psram_largest_required);
+        } else {
+            FURI_LOG_I(
+                TAG,
+                "%s: RAM gate ok: SRAM %u B free above %u B reserve, largest %u B "
+                "(need >= %u / %u B); PSRAM none",
+                name,
+                (unsigned)result->sram_free,
+                (unsigned)dma_reserve,
+                (unsigned)result->sram_largest,
+                (unsigned)result->sram_required,
+                (unsigned)result->sram_largest_required);
+        }
+    } else {
+        const char* reason = furi_hal_memory_footprint_status_text(result->status);
+        if(result->psram_present) {
+            FURI_LOG_W(
+                TAG,
+                "%s: RAM gate refused (%s): SRAM %u B free above %u B reserve, "
+                "largest %u B (need >= %u / %u B); PSRAM %u B free, largest %u B "
+                "(need >= %u / %u B)",
+                name,
+                reason,
+                (unsigned)result->sram_free,
+                (unsigned)dma_reserve,
+                (unsigned)result->sram_largest,
+                (unsigned)result->sram_required,
+                (unsigned)result->sram_largest_required,
+                (unsigned)result->psram_free,
+                (unsigned)result->psram_largest,
+                (unsigned)result->psram_required,
+                (unsigned)result->psram_largest_required);
+        } else {
+            FURI_LOG_W(
+                TAG,
+                "%s: RAM gate refused (%s): SRAM %u B free above %u B reserve, "
+                "largest %u B (need >= %u / %u B); PSRAM none",
+                name,
+                reason,
+                (unsigned)result->sram_free,
+                (unsigned)dma_reserve,
+                (unsigned)result->sram_largest,
+                (unsigned)result->sram_required,
+                (unsigned)result->sram_largest_required);
+        }
+    }
+    return result->ok;
+}
+
+size_t furi_hal_memory_footprint_format_refusal(
+    const FuriHalMemoryFootprintResult* result,
+    char* out,
+    size_t out_size) {
+    if(!result || !out || out_size == 0) return 0;
+
+    const bool show_psram = result->psram_present &&
+                            (result->psram_required > 0 ||
+                             result->psram_largest_required > 0);
+    int written;
+    if(show_psram) {
+        written = snprintf(
+            out,
+            out_size,
+            "Not enough RAM (KB)\nSRAM %u/%u need %u/%u\nPSRAM %u/%u need %u/%u",
+            (unsigned)(result->sram_free / 1024),
+            (unsigned)(result->sram_largest / 1024),
+            (unsigned)(result->sram_required / 1024),
+            (unsigned)(result->sram_largest_required / 1024),
+            (unsigned)(result->psram_free / 1024),
+            (unsigned)(result->psram_largest / 1024),
+            (unsigned)(result->psram_required / 1024),
+            (unsigned)(result->psram_largest_required / 1024));
+    } else {
+        written = snprintf(
+            out,
+            out_size,
+            "Not enough RAM\nSRAM %u/%u KB free/max\nneed %u/%u KB",
+            (unsigned)(result->sram_free / 1024),
+            (unsigned)(result->sram_largest / 1024),
+            (unsigned)(result->sram_required / 1024),
+            (unsigned)(result->sram_largest_required / 1024));
+    }
+    if(written < 0) {
+        out[0] = '\0';
+        return 0;
+    }
+    return (size_t)written < out_size ? (size_t)written : out_size - 1;
+}
+
 static size_t memory_report_append(
     char* out,
     size_t out_size,

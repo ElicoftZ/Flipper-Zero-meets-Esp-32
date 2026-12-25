@@ -3,6 +3,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include <furi_hal_memory.h>
+
 /** Legacy advertising data limit on this build (extended advertising is off), so
  *  a payload includes its AD flags, its header bytes and its data in 31 bytes.
  *  Everything that hands a payload to the radio is bounded by this. */
@@ -31,8 +33,9 @@ typedef enum {
  *  NimBLE host for spam/walk. On a no-PSRAM board the app's own UI + UUID DB
  *  can leave less than this, in which case ble_spam_hal_start() would fail;
  *  callers should check this at launch and refuse gracefully instead of
- *  retry-looping. */
-bool ble_spam_hal_have_ram(void);
+ *  retry-looping. On a memory refusal, `result` receives the actual/required
+ *  footprint snapshot for the "Not enough RAM" dialog. */
+bool ble_spam_hal_have_ram(FuriHalMemoryFootprintResult* result);
 
 /** Stop btshim, init the BLE controller + NimBLE host for raw advertising.
  *  Idempotent: cheap no-op while the radio is already up from a previous

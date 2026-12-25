@@ -371,20 +371,19 @@ bool dlna_render_httpd_start(uint32_t local_ip) {
     if(!local_ip) return false;
     if(s_httpd_task) return true;
     wlan_hal_heap_trace(TAG, "Cast", "httpd open");
-    const size_t free_internal = furi_hal_memory_sram_free();
-    const size_t largest_internal = furi_hal_memory_sram_largest();
-    const size_t min_free =
-        furi_hal_internal_budget(HTTPD_MIN_FREE_INTERNAL, HTTPD_PSRAM_MIN_FREE_INTERNAL);
-    const size_t min_largest =
-        furi_hal_internal_budget(HTTPD_MIN_LARGEST_INTERNAL, HTTPD_PSRAM_MIN_LARGEST_INTERNAL);
-    if(free_internal < min_free || largest_internal < min_largest) {
+    const FuriHalMemoryFootprint footprint = {
+        .name = "streaming-dlna",
+        .sram_bytes = furi_hal_internal_budget(
+            HTTPD_MIN_FREE_INTERNAL, HTTPD_PSRAM_MIN_FREE_INTERNAL),
+        .sram_largest = furi_hal_internal_budget(
+            HTTPD_MIN_LARGEST_INTERNAL, HTTPD_PSRAM_MIN_LARGEST_INTERNAL),
+    };
+    FuriHalMemoryFootprintResult footprint_result;
+    if(!furi_hal_memory_footprint_check(&footprint, &footprint_result)) {
         ESP_LOGW(
             TAG,
-            "httpd refused: %u B free, %u B largest (need %u / %u)",
-            (unsigned)free_internal,
-            (unsigned)largest_internal,
-            (unsigned)min_free,
-            (unsigned)min_largest);
+            "httpd refused by memory gate: %s",
+            furi_hal_memory_footprint_status_text(footprint_result.status));
         return false;
     }
     if(!s_file_mtx) s_file_mtx = furi_mutex_alloc(FuriMutexTypeNormal);

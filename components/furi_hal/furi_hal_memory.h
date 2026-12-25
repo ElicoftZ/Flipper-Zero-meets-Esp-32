@@ -579,6 +579,54 @@ static inline void furi_hal_psram_free(void* ptr) {
 #endif
 }
 
+/* ---- Launch footprint gate ---------------------------------------------
+ *
+ * Apps and services with a known runtime footprint (WiFi/BLE core, streaming
+ * decoders, Doom/Wolf3D zones, MicroPython, Hotspot Arcade) check it here
+ * before allocating big buffers. The gate compares internal SRAM free above
+ * the fixed DMA reserve and, on PSRAM boards, the PSRAM pool when the
+ * footprint asks for it. Refusals are logged with the actual and required
+ * values so thresholds can be re-tuned from the log, and the same snapshot
+ * formats the on-screen "Not enough RAM" dialog. */
+typedef struct {
+    const char* name; /* short consumer name for the log */
+    size_t sram_bytes; /* internal SRAM required above the DMA reserve */
+    size_t sram_largest; /* largest internal SRAM block required */
+    size_t psram_bytes; /* PSRAM free required (PSRAM boards only, 0 = none) */
+    size_t psram_largest; /* largest PSRAM block required (PSRAM boards only) */
+} FuriHalMemoryFootprint;
+
+typedef enum {
+    FuriHalMemoryFootprintOk = 0,
+    FuriHalMemoryFootprintSramFree,
+    FuriHalMemoryFootprintSramFragmented,
+    FuriHalMemoryFootprintPsramFree,
+    FuriHalMemoryFootprintPsramFragmented,
+} FuriHalMemoryFootprintStatus;
+
+typedef struct {
+    bool ok;
+    FuriHalMemoryFootprintStatus status;
+    bool psram_present;
+    size_t sram_free; /* actual internal SRAM free above the DMA reserve */
+    size_t sram_largest; /* actual largest internal SRAM block */
+    size_t sram_required;
+    size_t sram_largest_required;
+    size_t psram_free;
+    size_t psram_largest;
+    size_t psram_required;
+    size_t psram_largest_required;
+} FuriHalMemoryFootprintResult;
+
+bool furi_hal_memory_footprint_check(
+    const FuriHalMemoryFootprint* footprint,
+    FuriHalMemoryFootprintResult* result);
+const char* furi_hal_memory_footprint_status_text(FuriHalMemoryFootprintStatus status);
+size_t furi_hal_memory_footprint_format_refusal(
+    const FuriHalMemoryFootprintResult* result,
+    char* out,
+    size_t out_size);
+
 /* ---- Memory report ------------------------------------------------------
  *
  * Boot + on-demand snapshot: free SRAM, largest SRAM block and free PSRAM.

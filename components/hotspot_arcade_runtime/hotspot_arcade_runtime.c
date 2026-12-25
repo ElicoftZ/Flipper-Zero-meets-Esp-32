@@ -457,7 +457,14 @@ static void runtime_stop_wifi(void);
 static HotspotArcadeRuntimeResult runtime_start_wifi(void) {
     /* WiFi and lwIP core allocations must stay in internal SRAM even on the
      * PSRAM-equipped T-Embed; TLS/socket buffers use explicit PSRAM gates. */
-    if(!furi_hal_memory_wifi_core_fits()) return HotspotArcadeRuntimeResultNoMemory;
+    const FuriHalMemoryFootprint footprint = {
+        .name = "arcade-wifi",
+        .sram_bytes = FURI_HAL_MEMORY_WIFI_CORE_MIN_FREE_INTERNAL,
+        .sram_largest = FURI_HAL_MEMORY_WIFI_CORE_MIN_LARGEST_INTERNAL,
+    };
+    if(!furi_hal_memory_footprint_check(&footprint, NULL)) {
+        return HotspotArcadeRuntimeResultNoMemory;
+    }
     furi_hal_memory_wifi_core_enter();
     s_wifi_core_heap = true;
 
