@@ -188,6 +188,18 @@ void furi_hal_memory_wifi_core_leave(void);
 void furi_hal_memory_ble_core_enter(void);
 void furi_hal_memory_ble_core_leave(void);
 
+/* Live snapshot of the shared radio-core heap mode for the memory monitor.
+ * `pins_internal_sram` is true when the mode is actually active (PSRAM board
+ * with a held WiFi/BLE session); the two session flags name the holder even on
+ * boards without PSRAM. */
+typedef struct {
+    bool wifi_core_active;
+    bool ble_core_active;
+    bool pins_internal_sram;
+} FuriHalMemoryRadioCoreReport;
+
+void furi_hal_memory_radio_core_get(FuriHalMemoryRadioCoreReport* report);
+
 /* ---- PSRAM availability gate -------------------------------------------
  *
  * The T-Embed has 8 MB octal PSRAM; the Cardputer has none. Every helper

@@ -13,6 +13,8 @@
  * A plain refcount is enough to keep the default-allocation policy balanced. */
 #ifdef ESP_PLATFORM
 static int s_radio_core_refs = 0;
+static int s_radio_core_wifi_refs = 0;
+static int s_radio_core_ble_refs = 0;
 
 static void memory_radio_core_heap_enter(void) {
     if(!furi_hal_psram_available()) return;
@@ -40,25 +42,39 @@ static void memory_radio_core_heap_leave(void) {
 
 void furi_hal_memory_wifi_core_enter(void) {
 #ifdef ESP_PLATFORM
+    s_radio_core_wifi_refs++;
     memory_radio_core_heap_enter();
 #endif
 }
 
 void furi_hal_memory_wifi_core_leave(void) {
 #ifdef ESP_PLATFORM
+    if(s_radio_core_wifi_refs > 0) s_radio_core_wifi_refs--;
     memory_radio_core_heap_leave();
 #endif
 }
 
 void furi_hal_memory_ble_core_enter(void) {
 #ifdef ESP_PLATFORM
+    s_radio_core_ble_refs++;
     memory_radio_core_heap_enter();
 #endif
 }
 
 void furi_hal_memory_ble_core_leave(void) {
 #ifdef ESP_PLATFORM
+    if(s_radio_core_ble_refs > 0) s_radio_core_ble_refs--;
     memory_radio_core_heap_leave();
+#endif
+}
+
+void furi_hal_memory_radio_core_get(FuriHalMemoryRadioCoreReport* report) {
+    if(!report) return;
+    memset(report, 0, sizeof(*report));
+#ifdef ESP_PLATFORM
+    report->wifi_core_active = s_radio_core_wifi_refs > 0;
+    report->ble_core_active = s_radio_core_ble_refs > 0;
+    report->pins_internal_sram = furi_hal_psram_available() && s_radio_core_refs > 0;
 #endif
 }
 

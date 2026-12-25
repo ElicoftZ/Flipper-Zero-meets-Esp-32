@@ -10,6 +10,7 @@
 #include <assets_icons.h>
 
 #include "views/battery_info.h"
+#include "views/memory_monitor.h"
 #include <gui/modules/submenu.h>
 #include <gui/modules/variable_item_list.h>
 #include <gui/modules/dialog_ex.h>
@@ -23,6 +24,7 @@ typedef struct {
     SceneManager* scene_manager;
     ViewDispatcher* view_dispatcher;
     BatteryInfo* battery_info;
+    MemoryMonitor* memory_monitor;
     Submenu* submenu;
     DialogEx* dialog;
     PowerInfo info;
@@ -33,7 +35,8 @@ typedef enum {
     PowerSettingsAppViewBatteryInfo,
     PowerSettingsAppViewSubmenu,
     PowerSettingsAppViewDialog,
-    PowerSettingsAppViewVariableItemList
+    PowerSettingsAppViewVariableItemList,
+    PowerSettingsAppViewMemoryMonitor
 } PowerSettingsAppView;
 
 typedef enum {

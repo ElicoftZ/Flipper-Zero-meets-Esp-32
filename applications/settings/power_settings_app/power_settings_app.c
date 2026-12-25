@@ -54,6 +54,11 @@ PowerSettingsApp* power_settings_app_alloc(uint32_t first_scene) {
     app->dialog = dialog_ex_alloc();
     view_dispatcher_add_view(
         app->view_dispatcher, PowerSettingsAppViewDialog, dialog_ex_get_view(app->dialog));
+    app->memory_monitor = memory_monitor_alloc();
+    view_dispatcher_add_view(
+        app->view_dispatcher,
+        PowerSettingsAppViewMemoryMonitor,
+        memory_monitor_get_view(app->memory_monitor));
 
     // get settings from service to app
     power_api_get_settings(app->power, &app->settings);
@@ -77,6 +82,8 @@ void power_settings_app_free(PowerSettingsApp* app) {
     variable_item_list_free(app->variable_item_list);
     view_dispatcher_remove_view(app->view_dispatcher, PowerSettingsAppViewDialog);
     dialog_ex_free(app->dialog);
+    view_dispatcher_remove_view(app->view_dispatcher, PowerSettingsAppViewMemoryMonitor);
+    memory_monitor_free(app->memory_monitor);
 
     // View dispatcher
     view_dispatcher_free(app->view_dispatcher);
