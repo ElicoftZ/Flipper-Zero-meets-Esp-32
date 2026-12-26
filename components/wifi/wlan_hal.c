@@ -70,6 +70,12 @@ static volatile uint32_t s_t_wifi_init_ms = 0; /* esp_wifi_init */
 static volatile uint32_t s_t_wifi_start_ms = 0; /* esp_wifi_start */
 static volatile uint32_t s_t_wifi_stop_ms = 0; /* disconnect+stop+deinit */
 static volatile uint32_t s_t_netif_stop_ms = 0; /* netif + event loop teardown */
+/* Last full start/stop durations and BLE handover outcome, read by the Power
+ * > WiFi Status screen. */
+static volatile uint32_t s_hal_last_start_ms = 0;
+static volatile uint32_t s_hal_last_stop_ms = 0;
+static volatile bool s_ble_handed_over = false;
+static volatile bool s_ble_released = false;
 
 typedef enum {
     WCMD_INIT_START,
@@ -748,6 +754,18 @@ bool wlan_hal_bt_mem_released(void) {
     return s_bt_mem_released;
 }
 
+uint32_t wlan_hal_get_last_start_ms(void) {
+    return s_hal_last_start_ms;
+}
+
+uint32_t wlan_hal_get_last_stop_ms(void) {
+    return s_hal_last_stop_ms;
+}
+
+bool wlan_hal_ble_handed_over(void) {
+    return s_ble_handed_over;
+}
+
 /* One-way: hand the BLE controller's reserved RAM back to the heap. Only valid
  * while the controller is not initialized. After this BLE cannot be re-inited
  * until the device restarts (ESP-IDF has no re-reserve API). */
@@ -769,6 +787,7 @@ void wlan_hal_release_bt_memory(void) {
         return;
     }
     s_bt_mem_released = true;
+    s_ble_handed_over = true;
     // Latch it: esp_bt_controller_init() now faults, so BLE apps must refuse to
     // start (not crash) until the next reboot.
     bt_mark_mem_released();
@@ -806,6 +825,9 @@ void wlan_hal_release_bt(void) {
     if(!s_bt_was_on && !s_bt_mem_released) {
         s_bt_was_on = wlan_bt_should_restore();
     }
+    if(s_bt_was_on || !bt_wait_radio_idle(0)) {
+        s_ble_released = true;
+    }
     Bt* bt = furi_record_open(RECORD_BT);
     bt_stop_stack(bt); // idempotent: no-op if the serial stack was never up
     furi_record_close(RECORD_BT);
@@ -835,8 +857,11 @@ bool wlan_hal_start(void) {
     if(!s_bt_was_on && !s_bt_mem_released) {
         s_bt_was_on = wlan_bt_should_restore();
     }
-
+    const bool ble_was_released = s_ble_released;
+    s_ble_released = false;
     wlan_hal_release_bt();
+    s_ble_handed_over = ble_was_released || s_ble_released || s_bt_mem_released;
+    s_ble_released = false;
 
     FuriHalMemoryFootprint footprint = {
         .name = "wifi-core",
@@ -861,6 +886,7 @@ bool wlan_hal_start(void) {
             ESP_LOGI(TAG, "BLE restore requested after refused WiFi start");
         }
         s_bt_was_on = false;
+        s_hal_last_start_ms = (uint32_t)((esp_timer_get_time() - t_all) / 1000);
         return false;
     }
 
@@ -879,6 +905,7 @@ bool wlan_hal_start(void) {
             furi_record_close(RECORD_BT);
         }
         s_bt_was_on = false;
+        s_hal_last_start_ms = (uint32_t)((esp_timer_get_time() - t_all) / 1000);
         return false;
     }
 
@@ -909,6 +936,7 @@ bool wlan_hal_start(void) {
         furi_hal_memory_wifi_core_leave(s_wifi_core_session);
         s_wifi_core_session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
     }
+    s_hal_last_start_ms = (uint32_t)((esp_timer_get_time() - t_all) / 1000);
     return result;
 }
 
@@ -959,6 +987,8 @@ void wlan_hal_stop(void) {
             restoring ? "restoring..." : "(off)");
         wlan_timing_show(restoring);
     }
+    s_ble_released = false;
+    s_hal_last_stop_ms = (uint32_t)((esp_timer_get_time() - t_all) / 1000);
 }
 
 bool wlan_hal_is_started(void) {

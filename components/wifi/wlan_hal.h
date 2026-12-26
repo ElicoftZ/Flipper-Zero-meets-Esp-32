@@ -56,6 +56,16 @@ void wlan_hal_release_bt_memory(void);
  *  cannot be restarted and only a reboot brings it back. */
 bool wlan_hal_bt_mem_released(void);
 
+/** Wall time in ms of the most recent wlan_hal_start() handover attempt. */
+uint32_t wlan_hal_get_last_start_ms(void);
+
+/** Wall time in ms of the most recent wlan_hal_stop() shutdown. */
+uint32_t wlan_hal_get_last_stop_ms(void);
+
+/** True if the most recent WiFi bring-up tore down BLE (stack/controller or
+ *  its reserved RAM) for the shared radio. */
+bool wlan_hal_ble_handed_over(void);
+
 /** Stellt nur den WLAN-Worker-Task + Command-Queue sicher, ohne den WiFi-
  *  Stack zu initialisieren. Nötig, bevor wlan_hal_run_in_worker()/Evil-
  *  Portal aufgerufen werden, falls vorher kein wlan_hal_start() lief.

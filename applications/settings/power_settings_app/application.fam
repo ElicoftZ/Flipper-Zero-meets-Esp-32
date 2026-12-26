@@ -9,6 +9,7 @@ App(
         "locale",
         "storage",
         "bt",
+        "wifi",
     ],
     flags=["InsomniaSafe"],
     stack_size=2 * 1024,
