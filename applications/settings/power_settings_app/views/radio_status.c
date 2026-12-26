@@ -169,7 +169,7 @@ static bool radio_status_save_report(void) {
     const uint32_t start_ms = bt_get_last_start_ms();
     const bool reclaimed = bt_is_mem_released();
 
-    char owner_line[32];
+    char owner_line[48];
     radio_status_owner_line(&radio, owner_line, sizeof(owner_line));
 
     Storage* storage = furi_record_open(RECORD_STORAGE);
@@ -494,7 +494,7 @@ void radio_status_update(RadioStatus* radio_status) {
     const FuriHalMemoryFootprintStatus gate = furi_hal_memory_footprint_last_status();
     const uint32_t now_tick = furi_get_tick();
 
-    char owner_line[32];
+    char owner_line[48];
     radio_status_owner_line(&radio, owner_line, sizeof(owner_line));
 
     with_view_model(

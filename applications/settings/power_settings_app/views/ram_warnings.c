@@ -11,7 +11,7 @@
 #define TAG "RamWarnings"
 
 #define RAM_WARNINGS_MAX_ROWS       16U
-#define RAM_WARNINGS_ROW_LEN        32U
+#define RAM_WARNINGS_ROW_LEN        48U
 #define RAM_WARNINGS_LINE_CHARS     24U
 #define RAM_WARNINGS_VISIBLE_ROWS   5U
 #define RAM_WARNINGS_FIRST_ROW_Y    17

@@ -166,6 +166,14 @@ DialogMessageButton dialog_message_show(DialogsApp* context, const DialogMessage
  */
 void dialog_message_show_storage_error(DialogsApp* context, const char* error_text);
 
+/**
+ * Show the shared "Not enough RAM" dialog with the live memory numbers
+ * (SRAM free/largest and PSRAM free/largest, or "PSRAM: none").
+ * No-op when the dialogs service is not up yet.
+ * @param title dialog header (e.g. "<App> Unavailable"); defaults when NULL/empty
+ */
+void dialog_message_show_not_enough_ram(const char* title);
+
 #ifdef __cplusplus
 }
 #endif
