@@ -25,18 +25,49 @@
 
 #define TAG "BleWalkHal"
 
+/* Walk tables live in PSRAM on PSRAM boards so they do not hold internal SRAM
+ * away from the WiFi/BLE radio gates; no-PSRAM boards keep the static arrays. */
+#if BOARD_HAS_PSRAM
+static BleWalkDevice* s_devices = NULL;
+static BleWalkService* s_services = NULL;
+static BleWalkChar* s_chars = NULL;
+#else
 static EXT_RAM_BSS_ATTR BleWalkDevice s_devices[BLE_WALK_MAX_DEVICES];
+static EXT_RAM_BSS_ATTR BleWalkService s_services[BLE_WALK_MAX_SERVICES];
+static EXT_RAM_BSS_ATTR BleWalkChar s_chars[BLE_WALK_MAX_CHARS];
+#endif
 static uint16_t s_device_count = 0;
 static volatile bool s_scanning = false;
 static volatile bool s_disc_active = false;
 
-static EXT_RAM_BSS_ATTR BleWalkService s_services[BLE_WALK_MAX_SERVICES];
 static uint16_t s_service_count = 0;
 static volatile bool s_services_ready = false;
 
-static EXT_RAM_BSS_ATTR BleWalkChar s_chars[BLE_WALK_MAX_CHARS];
 static uint16_t s_char_count = 0;
 static volatile bool s_chars_ready = false;
+
+static bool walk_tables_ensure(void) {
+#if BOARD_HAS_PSRAM
+    if(!s_devices) {
+        s_devices = furi_hal_psram_alloc_prefer(
+            sizeof(*s_devices) * BLE_WALK_MAX_DEVICES, NULL);
+        if(s_devices) memset(s_devices, 0, sizeof(*s_devices) * BLE_WALK_MAX_DEVICES);
+    }
+    if(!s_services) {
+        s_services = furi_hal_psram_alloc_prefer(
+            sizeof(*s_services) * BLE_WALK_MAX_SERVICES, NULL);
+        if(s_services) memset(s_services, 0, sizeof(*s_services) * BLE_WALK_MAX_SERVICES);
+    }
+    if(!s_chars) {
+        s_chars = furi_hal_psram_alloc_prefer(
+            sizeof(*s_chars) * BLE_WALK_MAX_CHARS, NULL);
+        if(s_chars) memset(s_chars, 0, sizeof(*s_chars) * BLE_WALK_MAX_CHARS);
+    }
+    return s_devices && s_services && s_chars;
+#else
+    return true;
+#endif
+}
 
 static uint8_t s_read_buf[BLE_WALK_MAX_VALUE_LEN];
 static uint16_t s_read_len = 0;
@@ -280,6 +311,11 @@ static void ble_walk_hal_abort_bringup(void) {
 }
 
 bool ble_walk_hal_start(void) {
+    if(!walk_tables_ensure()) {
+        ESP_LOGE(TAG, "BLE walk tables alloc failed");
+        bt_show_not_enough_ram_dialog("Bluetooth");
+        return false;
+    }
     if(s_hal_started) {
         if(furi_ble_stack_is_up()) {
             ESP_LOGI(TAG, "BLE Walk HAL already started");
@@ -453,6 +489,10 @@ bool ble_walk_hal_is_scanning(void) {
 }
 
 BleWalkDevice* ble_walk_hal_get_devices(uint16_t* count) {
+    if(!walk_tables_ensure()) {
+        *count = 0;
+        return NULL;
+    }
     *count = s_device_count;
     return s_devices;
 }
@@ -565,6 +605,10 @@ bool ble_walk_hal_services_ready(void) {
 }
 
 BleWalkService* ble_walk_hal_get_services(uint16_t* count) {
+    if(!walk_tables_ensure()) {
+        *count = 0;
+        return NULL;
+    }
     *count = s_service_count;
     return s_services;
 }
@@ -591,6 +635,10 @@ bool ble_walk_hal_chars_ready(void) {
 }
 
 BleWalkChar* ble_walk_hal_get_chars(uint16_t* count) {
+    if(!walk_tables_ensure()) {
+        *count = 0;
+        return NULL;
+    }
     *count = s_char_count;
     return s_chars;
 }

@@ -7,6 +7,7 @@
 #include <stddef.h>
 #include <string.h>
 #include <esp_attr.h>
+#include <furi_hal_memory.h>
 
 #define TAG "WlanHtmlInject"
 
@@ -62,8 +63,25 @@ typedef struct {
     char host[FLOW_URL_MAX];
     char path[FLOW_URL_MAX];
 } FlowEntry;
+#if BOARD_HAS_PSRAM
+static FlowEntry* s_flow_cache = NULL;
+#else
 static EXT_RAM_BSS_ATTR FlowEntry s_flow_cache[FLOW_CACHE_SIZE];
+#endif
 static uint32_t s_flow_lru_counter = 0;
+
+static bool flow_cache_ensure(void) {
+#if BOARD_HAS_PSRAM
+    if(!s_flow_cache) {
+        s_flow_cache = furi_hal_psram_alloc_prefer(
+            sizeof(*s_flow_cache) * FLOW_CACHE_SIZE, NULL);
+        if(s_flow_cache) memset(s_flow_cache, 0, sizeof(*s_flow_cache) * FLOW_CACHE_SIZE);
+    }
+    return s_flow_cache != NULL;
+#else
+    return true;
+#endif
+}
 
 // Inject-Payload (Loader-Template, konstant). Pro Response per render_template
 // in s_rendered ausgelöst, dabei %%MY_IP%% etc. ersetzt.
@@ -84,6 +102,11 @@ static EXT_RAM_BSS_ATTR char s_rendered[INJECT_RENDERED_MAX];
 static struct WlanCredSniff* s_cred_sniff = NULL;
 
 void wlan_html_inject_set_armed(bool armed) {
+    if(armed && !flow_cache_ensure()) {
+        ESP_LOGW(TAG, "flow cache alloc failed; not arming inject");
+        __atomic_store_n(&s_armed, false, __ATOMIC_RELEASE);
+        return;
+    }
     __atomic_store_n(&s_armed, armed, __ATOMIC_RELEASE);
     if(armed) {
         __atomic_store_n(&s_injected, 0u, __ATOMIC_RELAXED);
@@ -91,7 +114,7 @@ void wlan_html_inject_set_armed(bool armed) {
         // Stale Per-Flow-Einträge aus voriger Session wegwerfen — sonst
         // bringt ein wiederverwendeter (sip,sport,dip,dport)-Tuple alte
         // is_html/URL-Werte zurück und vergiftet neue Connections.
-        memset(s_flow_cache, 0, sizeof(s_flow_cache));
+        memset(s_flow_cache, 0, sizeof(FlowEntry) * FLOW_CACHE_SIZE);
         s_flow_lru_counter = 0;
     }
 }
@@ -682,6 +705,7 @@ static int inject_after_anchor(
 
 bool wlan_html_inject_process_eth(uint8_t* eth, uint16_t* len_ptr, uint16_t buf_size) {
     if(!wlan_html_inject_armed()) return false;
+    if(!flow_cache_ensure()) return false;
     if(!eth || !len_ptr) return false;
     uint16_t len = *len_ptr;
     if(len < ETH_HDR_LEN + 20 + 20) return false;

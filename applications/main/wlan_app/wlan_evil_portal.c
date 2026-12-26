@@ -44,9 +44,9 @@ static const char* s_last_error = NULL;
 // Caching cuts upstream traffic because iOS repeats queries (often 2-3x per
 // domain across A/AAAA/HTTPS). Cap TTL to keep fresh-enough answers.
 //
-// Sized for a no-PSRAM board (Cardputer-ADV): EXT_RAM_BSS_ATTR falls back to
-// internal .bss with no PSRAM, so this array is permanently resident SRAM that
-// the BLE stack and lwIP buffers compete for. 8 entries × ~344 B = ~2.7 KB
+// Sized for a no-PSRAM board (Cardputer-ADV): there it stays in internal .bss
+// and the BLE stack and lwIP buffers compete for it; PSRAM boards allocate the
+// table in PSRAM through the memory core instead. 8 entries × ~344 B = ~2.7 KB
 // (was 32 × 632 B = ~20 KB). Field sizes cover real captive-portal traffic:
 //   - domain[64]: every CNA check host (captive.apple.com, connectivitycheck.
 //     gstatic.com, ...) is < 40 chars; longer names just miss the cache.
@@ -63,10 +63,30 @@ typedef struct {
     int resp_len;
     uint8_t resp[256];
 } DnsCacheEntry;
+#if BOARD_HAS_PSRAM
+static DnsCacheEntry* s_dns_cache = NULL;
+#else
 static EXT_RAM_BSS_ATTR DnsCacheEntry s_dns_cache[DNS_CACHE_SIZE];
+#endif
 static int s_dns_cache_next = 0;
 
+static bool dns_cache_ensure(void) {
+#if BOARD_HAS_PSRAM
+    if(!s_dns_cache) {
+        s_dns_cache = furi_hal_psram_alloc_prefer(
+            sizeof(*s_dns_cache) * DNS_CACHE_SIZE, NULL);
+        if(s_dns_cache) memset(s_dns_cache, 0, sizeof(*s_dns_cache) * DNS_CACHE_SIZE);
+    }
+    return s_dns_cache != NULL;
+#else
+    return true;
+#endif
+}
+
 static int dns_cache_lookup(const char* domain, uint16_t qtype, uint8_t* out, int out_max) {
+#if BOARD_HAS_PSRAM
+    if(!s_dns_cache) return 0;
+#endif
     uint64_t now = esp_timer_get_time() / 1000;
     for(int i = 0; i < DNS_CACHE_SIZE; i++) {
         DnsCacheEntry* e = &s_dns_cache[i];
@@ -82,6 +102,9 @@ static int dns_cache_lookup(const char* domain, uint16_t qtype, uint8_t* out, in
 }
 
 static void dns_cache_insert(const char* domain, uint16_t qtype, const uint8_t* resp, int resp_len) {
+#if BOARD_HAS_PSRAM
+    if(!s_dns_cache) return;
+#endif
     if(resp_len < 12 || resp_len > (int)sizeof(((DnsCacheEntry*)0)->resp)) return;
     if(!domain || !domain[0]) return;
     DnsCacheEntry* e = &s_dns_cache[s_dns_cache_next];
@@ -95,7 +118,13 @@ static void dns_cache_insert(const char* domain, uint16_t qtype, const uint8_t* 
 }
 
 static void dns_cache_clear(void) {
-    memset(s_dns_cache, 0, sizeof(s_dns_cache));
+#if BOARD_HAS_PSRAM
+    if(!s_dns_cache) {
+        s_dns_cache_next = 0;
+        return;
+    }
+#endif
+    memset(s_dns_cache, 0, sizeof(DnsCacheEntry) * DNS_CACHE_SIZE);
     s_dns_cache_next = 0;
 }
 
@@ -996,7 +1025,23 @@ typedef struct {
 } KarmaEntry;
 
 static portMUX_TYPE s_karma_mux = portMUX_INITIALIZER_UNLOCKED;
+#if BOARD_HAS_PSRAM
+static KarmaEntry* s_karma_tbl = NULL;
+#else
 static EXT_RAM_BSS_ATTR KarmaEntry s_karma_tbl[KARMA_MAX_SSIDS];
+#endif
+static bool karma_table_ensure(void) {
+#if BOARD_HAS_PSRAM
+    if(!s_karma_tbl) {
+        s_karma_tbl = furi_hal_psram_alloc_prefer(
+            sizeof(*s_karma_tbl) * KARMA_MAX_SSIDS, NULL);
+        if(s_karma_tbl) memset(s_karma_tbl, 0, sizeof(*s_karma_tbl) * KARMA_MAX_SSIDS);
+    }
+    return s_karma_tbl != NULL;
+#else
+    return true;
+#endif
+}
 static volatile uint16_t s_karma_count = 0;
 static volatile bool s_karma_enabled = false;
 static volatile bool s_karma_run = false;
@@ -1008,6 +1053,9 @@ static char s_karma_current[33] = {0};   // aktuell gespoofte SSID
 // gesuchte SSID in die Harvest-Tabelle aufnehmen.
 static void karma_promisc_cb(void* buf, wifi_promiscuous_pkt_type_t type) {
     if(type != WIFI_PKT_MGMT || !s_karma_enabled) return;
+#if BOARD_HAS_PSRAM
+    if(!s_karma_tbl) return;
+#endif
     const wifi_promiscuous_pkt_t* p = (const wifi_promiscuous_pkt_t*)buf;
     const uint8_t* fr = p->payload;
     int len = p->rx_ctrl.sig_len;
@@ -1197,6 +1245,12 @@ static void evil_portal_start_worker(void* arg) {
     const char* fail_stage = "unknown";
     esp_err_t err = ESP_OK;
     s_last_error = NULL;
+
+    if(!dns_cache_ensure() || !karma_table_ensure()) {
+        ESP_LOGE(TAG, "[worker] DNS cache/karma table alloc failed");
+        s_last_error = "Not enough RAM";
+        return;
+    }
 
     ESP_LOGI(TAG, "[worker] start: ssid='%s' ch=%u html_len=%u",
              cfg->ssid, cfg->channel, (unsigned)cfg->html_len);

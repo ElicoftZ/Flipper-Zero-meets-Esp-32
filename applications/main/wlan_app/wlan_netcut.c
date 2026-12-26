@@ -83,7 +83,23 @@ struct WlanNetcut {
 static WlanNetcut* s_hook_engine = NULL;
 static struct netif* s_hooked_netif = NULL;
 static netif_input_fn s_original_input = NULL;
+/* Forward scratch: PSRAM on PSRAM boards, static .bss on no-PSRAM boards. */
+#if BOARD_HAS_PSRAM
+static uint8_t* s_fwd_buf = NULL;
+#else
 static EXT_RAM_BSS_ATTR uint8_t s_fwd_buf[NETCUT_FWD_BUF_SIZE];
+#endif
+static bool netcut_fwd_buf_ensure(void) {
+#if BOARD_HAS_PSRAM
+    if(!s_fwd_buf) {
+        s_fwd_buf = furi_hal_psram_alloc_prefer(NETCUT_FWD_BUF_SIZE, NULL);
+        if(s_fwd_buf) memset(s_fwd_buf, 0, NETCUT_FWD_BUF_SIZE);
+    }
+    return s_fwd_buf != NULL;
+#else
+    return true;
+#endif
+}
 // Optionaler Live-Credential-Dissektor (siehe wlan_netcut_set_cred_sniff).
 static WlanCredSniff* s_hook_cred = NULL;
 
@@ -626,6 +642,10 @@ static int32_t netcut_worker_fn(void* ctx) {
 // Public API
 // ---------------------------------------------------------------------------
 WlanNetcut* wlan_netcut_alloc(void) {
+    if(!netcut_fwd_buf_ensure()) {
+        ESP_LOGE(TAG, "forward buffer alloc failed");
+        return NULL;
+    }
     /* The L2 hook uses Xtensa atomics on hook_seq: keep this struct in
      * internal SRAM (PSRAM atomics are not safe on the S3). */
     WlanNetcut* nc = furi_hal_memory_alloc_internal(sizeof(WlanNetcut));

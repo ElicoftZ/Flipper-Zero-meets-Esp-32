@@ -67,10 +67,42 @@ static volatile CastState s_state = CastStateIdle;
 
 static uint32_t s_ip = 0;
 static uint16_t s_port = CAST_PORT;
+#if BOARD_HAS_PSRAM
+/* Session string/scratch buffers: PSRAM on PSRAM boards through the shared
+ * memory gate, keeping internal SRAM free for the WiFi/BLE radio core. */
+typedef struct {
+    char url[384];
+    char mime[32];
+    char title[96];
+    char transport[64]; /* app session transportId */
+    uint8_t tx_msg[TX_BUF];
+    char load_pl[PAYLOAD_BUF];
+} CastBuffers;
+static CastBuffers* s_cast_bufs = NULL;
+static bool cast_buffers_ensure(void) {
+    if(!s_cast_bufs) {
+        s_cast_bufs = furi_hal_psram_alloc_prefer(sizeof(CastBuffers), NULL);
+        if(s_cast_bufs) memset(s_cast_bufs, 0, sizeof(CastBuffers));
+    }
+    return s_cast_bufs != NULL;
+}
+#define s_url       (s_cast_bufs->url)
+#define s_mime      (s_cast_bufs->mime)
+#define s_title     (s_cast_bufs->title)
+#define s_transport (s_cast_bufs->transport)
+#define s_tx_msg    (s_cast_bufs->tx_msg)
+#define s_load_pl   (s_cast_bufs->load_pl)
+#else
+/* No PSRAM: keep the original static internal-SRAM buffers. */
 static EXT_RAM_BSS_ATTR char s_url[384];
 static EXT_RAM_BSS_ATTR char s_mime[32];
 static EXT_RAM_BSS_ATTR char s_title[96];
 static EXT_RAM_BSS_ATTR char s_transport[64]; /* app session transportId */
+static bool cast_buffers_ensure(void) {
+    return true;
+}
+#endif
+
 static int s_media_session = 0;
 static int s_req_id = 0;
 static char s_err[48]; /* last failure reason shown by the UI ("" when none) */
@@ -88,8 +120,10 @@ static volatile uint32_t s_duration_ms = 0;
 
 /* Tx protobuf scratch + JSON payload scratch (small) and the RX message
  * buffer (heap, allocated per session). */
+#if !BOARD_HAS_PSRAM
 static EXT_RAM_BSS_ATTR uint8_t s_tx_msg[TX_BUF];
 static EXT_RAM_BSS_ATTR char s_load_pl[PAYLOAD_BUF];
+#endif
 static uint8_t* s_rxbuf = NULL;
 static size_t s_rxbuf_cap = 0;
 static char* s_pl = NULL;
@@ -674,6 +708,11 @@ bool cast_start(
             furi_hal_memory_footprint_status_text(footprint_result.status));
         return false;
     }
+    if(!cast_buffers_ensure()) {
+        set_cast_err("Not enough RAM");
+        ESP_LOGW(TAG, "session buffers alloc failed");
+        return false;
+    }
 
     if(!s_rxbuf) {
         FuriHalPsramStatus psram_status = FuriHalPsramNoPsram;
@@ -777,6 +816,7 @@ bool cast_start(
 
 bool cast_load(const char* media_url, const char* mime, const char* title) {
     if(!s_task) return false;
+    if(!cast_buffers_ensure()) return false;
     strncpy(s_url, media_url ? media_url : "", sizeof(s_url) - 1);
     s_url[sizeof(s_url) - 1] = '\0';
     strncpy(s_mime, mime ? mime : "video/mp4", sizeof(s_mime) - 1);

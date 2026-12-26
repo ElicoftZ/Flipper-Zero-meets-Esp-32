@@ -27,7 +27,26 @@
 
 static Storage* s_lc_storage = NULL;
 static File* s_lc_file = NULL;
-static EXT_RAM_BSS_ATTR WlanCredEntry s_lc_scratch[LC_SCRATCH]; // Drain-Puffer (GUI-Stack ist knapp → static)
+/* Drain buffer (GUI stack is tight -> not on stack). PSRAM on PSRAM boards,
+ * static .bss on no-PSRAM boards. */
+#if BOARD_HAS_PSRAM
+static WlanCredEntry* s_lc_scratch = NULL;
+#else
+static EXT_RAM_BSS_ATTR WlanCredEntry s_lc_scratch[LC_SCRATCH];
+#endif
+
+static bool lc_scratch_ensure(void) {
+#if BOARD_HAS_PSRAM
+    if(!s_lc_scratch) {
+        s_lc_scratch = furi_hal_psram_alloc_prefer(
+            sizeof(*s_lc_scratch) * LC_SCRATCH, NULL);
+        if(s_lc_scratch) memset(s_lc_scratch, 0, sizeof(*s_lc_scratch) * LC_SCRATCH);
+    }
+    return s_lc_scratch != NULL;
+#else
+    return true;
+#endif
+}
 /* The snapshot array is ~6 KB (WLAN_CRED_RING_SIZE * sizeof(WlanCredEntry)).
  * As a file-scope static it stayed resident in internal .bss for the entire
  * firmware lifetime, even with the MiTM scene never opened. Only this scene
@@ -237,6 +256,11 @@ void wlan_app_scene_live_creds_on_enter(void* context) {
     }
 
     /* Reclaim any leftover from a previous visit before re-allocating. */
+    if(!lc_scratch_ensure()) {
+        lc_disarm_monitor(app);
+        lc_show_error(app, "Not enough RAM");
+        return;
+    }
     furi_hal_psram_free(s_lc_snap);
     s_lc_snap = furi_hal_psram_calloc_gate(
         WLAN_CRED_RING_SIZE, sizeof(WlanCredEntry), WLAN_CRED_RING_SIZE, NULL, NULL, NULL);

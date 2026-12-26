@@ -483,8 +483,28 @@ static bool detector_device_kind(const DetectorDevice* d, DetectorKind filter, D
 }
 
 /* Sorted view order, rebuilt by update_model on the GUI thread only. The table
- * itself stays in append order; this holds indices into it, nearest first. */
+ * itself stays in append order; this holds indices into it, nearest first.
+ * On PSRAM boards it lives in PSRAM (allocated once through the memory core)
+ * so the indicator array no longer occupies internal SRAM forever; no-PSRAM
+ * boards keep the static array. */
+#if BOARD_HAS_PSRAM
+static unsigned* view_order = NULL;
+#else
 static EXT_RAM_BSS_ATTR unsigned view_order[DETECTOR_MAX_DEVICES];
+#endif
+
+static bool detector_view_order_ensure(void) {
+#if BOARD_HAS_PSRAM
+    if(!view_order) {
+        view_order = furi_hal_psram_alloc_prefer(
+            sizeof(*view_order) * DETECTOR_MAX_DEVICES, NULL);
+        if(view_order) memset(view_order, 0, sizeof(*view_order) * DETECTOR_MAX_DEVICES);
+    }
+    return view_order != NULL;
+#else
+    return true;
+#endif
+}
 
 static void update_model(DetectorApp* app) {
     DetectorModel snapshot = {
@@ -710,6 +730,10 @@ static void tick(void* context) {
 
 int32_t ble_detector_app(void* args) {
     UNUSED(args);
+    if(!detector_view_order_ensure()) {
+        FURI_LOG_E("BleDetector", "view order PSRAM alloc failed");
+        return -1;
+    }
     DetectorApp* app = calloc(1, sizeof(*app));
     if(!app) return -1;
     if(!table_mutex) {

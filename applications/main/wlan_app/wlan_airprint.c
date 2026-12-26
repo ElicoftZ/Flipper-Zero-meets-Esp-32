@@ -77,9 +77,29 @@ static char s_uuid[48] = {0};
 static char s_name[WLAN_AIRPRINT_NAME_MAX + 1] = AIRPRINT_NAME;
 static bool s_name_loaded = false;
 
-/* Spam-Mode: viele Namen aus spam.txt, alle auf dieses Gerät zeigend. */
+/* Spam-Mode: viele Namen aus spam.txt, alle auf dieses Gerät zeigend.
+ * PSRAM on PSRAM boards, static .bss on no-PSRAM boards. */
 static bool s_spam = false;
+#if BOARD_HAS_PSRAM
+typedef char AirprintSpamName[WLAN_AIRPRINT_NAME_MAX + 1];
+static AirprintSpamName* s_spam_names = NULL;
+#else
 static EXT_RAM_BSS_ATTR char s_spam_names[WLAN_AIRPRINT_SPAM_MAX][WLAN_AIRPRINT_NAME_MAX + 1];
+#endif
+static bool airprint_spam_names_ensure(void) {
+#if BOARD_HAS_PSRAM
+    if(!s_spam_names) {
+        s_spam_names = furi_hal_psram_alloc_prefer(
+            sizeof(*s_spam_names) * WLAN_AIRPRINT_SPAM_MAX, NULL);
+        if(s_spam_names) {
+            memset(s_spam_names, 0, sizeof(*s_spam_names) * WLAN_AIRPRINT_SPAM_MAX);
+        }
+    }
+    return s_spam_names != NULL;
+#else
+    return true;
+#endif
+}
 static uint16_t s_spam_count = 0;
 
 /* Transienter Anzeigename-Override (Printer-Hijack „Clone"): der beworbene
@@ -1412,6 +1432,10 @@ void wlan_airprint_set_name(const char* name) {
 
 static void airprint_load_spam_names(void) {
     s_spam_count = 0;
+    if(!airprint_spam_names_ensure()) {
+        FURI_LOG_E(TAG, "spam names alloc failed");
+        return;
+    }
 
     Storage* storage = furi_record_open(RECORD_STORAGE);
     storage_common_mkdir(storage, "/ext/wifi");

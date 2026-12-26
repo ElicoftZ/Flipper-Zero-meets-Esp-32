@@ -48,8 +48,25 @@
 #define RAOP_PSRAM_MIN_LARGEST_INTERNAL (4 * 1024)
 
 /* Small request scratch kept off the task stack (single sender task, no
- * reentry). */
+ * reentry). PSRAM on PSRAM boards, static .bss on no-PSRAM boards. */
+#if BOARD_HAS_PSRAM
+static char* s_rtsp_req = NULL;
+#else
 static EXT_RAM_BSS_ATTR char s_rtsp_req[RTSP_BUF];
+#endif
+
+static bool raop_rtsp_buf_ensure(void) {
+#if BOARD_HAS_PSRAM
+    if(!s_rtsp_req) {
+        s_rtsp_req = furi_hal_psram_alloc_prefer(RTSP_BUF, NULL);
+        if(s_rtsp_req) memset(s_rtsp_req, 0, RTSP_BUF);
+    }
+    return s_rtsp_req != NULL;
+#else
+    return true;
+#endif
+}
+
 static volatile bool s_volume_dirty = false;
 
 /* metadata / progress (sent to the receiver via SET_PARAMETER) */
@@ -719,6 +736,12 @@ bool airplay_raop_start(uint32_t receiver_ip, uint16_t rtsp_port, uint32_t local
     s_was_airplay2 = false;
     s_last_error[0] = '\0';
     wlan_hal_heap_trace(TAG, "Cast", "airplay open");
+
+    if(!raop_rtsp_buf_ensure()) {
+        snprintf(s_last_error, sizeof(s_last_error), "Not enough RAM");
+        ESP_LOGW(TAG, "airplay RTSP buffer alloc failed");
+        return false;
+    }
 
     const FuriHalMemoryFootprint footprint = {
         .name = "streaming-airplay",

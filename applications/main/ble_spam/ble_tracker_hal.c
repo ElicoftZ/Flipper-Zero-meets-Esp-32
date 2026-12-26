@@ -2,6 +2,7 @@
 
 #include <esp_log.h>
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <esp_attr.h>
 #include <string.h>
 #include <dolphin/dolphin.h>
@@ -23,15 +24,40 @@ static volatile bool s_disc_active = false;
  * events; NimBLE starts/stops synchronously, so it is set directly. */
 static volatile bool s_scanning = false;
 
+/* Tracker tables live in PSRAM on PSRAM boards; no-PSRAM boards keep the
+ * static arrays. */
+#if BOARD_HAS_PSRAM
+static TrackerDevice* s_devices = NULL;
+static TrackerDevice* s_snapshot = NULL;
+#else
 static EXT_RAM_BSS_ATTR TrackerDevice s_devices[TRACKER_MAX_DEVICES];
+static EXT_RAM_BSS_ATTR TrackerDevice s_snapshot[TRACKER_MAX_DEVICES];
+#endif
 static uint16_t s_device_count = 0;
 /* The table is written on the NimBLE host task (discovery callback) and read on
  * the GUI thread. get_devices() hands out a copy so a reader can never see a
  * half-written name or a row being replaced in place; only the writer touches
  * s_devices. */
-static EXT_RAM_BSS_ATTR TrackerDevice s_snapshot[TRACKER_MAX_DEVICES];
 static StaticSemaphore_t s_table_mutex_storage;
 static SemaphoreHandle_t s_table_mutex;
+
+static bool tracker_tables_ensure(void) {
+#if BOARD_HAS_PSRAM
+    if(!s_devices) {
+        s_devices = furi_hal_psram_alloc_prefer(
+            sizeof(*s_devices) * TRACKER_MAX_DEVICES, NULL);
+        if(s_devices) memset(s_devices, 0, sizeof(*s_devices) * TRACKER_MAX_DEVICES);
+    }
+    if(!s_snapshot) {
+        s_snapshot = furi_hal_psram_alloc_prefer(
+            sizeof(*s_snapshot) * TRACKER_MAX_DEVICES, NULL);
+        if(s_snapshot) memset(s_snapshot, 0, sizeof(*s_snapshot) * TRACKER_MAX_DEVICES);
+    }
+    return s_devices && s_snapshot;
+#else
+    return true;
+#endif
+}
 
 static SemaphoreHandle_t tracker_table_lock(void) {
     if(!s_table_mutex) {
@@ -161,6 +187,7 @@ static bool classify_buffer(
 
 static int tracker_disc_event(struct ble_gap_event* event, void* arg) {
     (void)arg;
+    if(!tracker_tables_ensure()) return 0;
     if(event->type == BLE_GAP_EVENT_DISC) {
         const struct ble_gap_disc_desc* d = &event->disc;
         TrackerKind kind = TrackerKindUnknown;
@@ -232,10 +259,14 @@ static int tracker_disc_event(struct ble_gap_event* event, void* arg) {
 // ---------------------------------------------------------------------------
 
 bool ble_tracker_hal_start_scan(void) {
+    if(!tracker_tables_ensure()) {
+        ESP_LOGE(TAG, "tracker tables alloc failed");
+        return false;
+    }
     SemaphoreHandle_t lock = tracker_table_lock();
     if(lock) xSemaphoreTake(lock, portMAX_DELAY);
     s_device_count = 0;
-    memset(s_devices, 0, sizeof(s_devices));
+    memset(s_devices, 0, sizeof(TrackerDevice) * TRACKER_MAX_DEVICES);
     if(lock) xSemaphoreGive(lock);
 
     /* The tracker owns no stack lifecycle of its own: the scenes bring the
@@ -295,6 +326,10 @@ void ble_tracker_hal_stop_scan(void) {
 }
 
 TrackerDevice* ble_tracker_hal_get_devices(uint16_t* count) {
+    if(!tracker_tables_ensure()) {
+        *count = 0;
+        return NULL;
+    }
     SemaphoreHandle_t lock = tracker_table_lock();
     if(!lock) {
         *count = 0;
