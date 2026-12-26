@@ -190,12 +190,15 @@ bool bt_is_mem_released(void);
 size_t bt_get_free_internal(void);
 
 /** Show the standard on-screen "Not enough RAM" dialog on the dialogs service.
- * Coalesces calls from concurrent/back-to-back refusal paths and is a no-op
- * when the dialogs service or GUI is not up yet. */
+ * Coalesces calls from concurrent/back-to-back refusal paths, is a no-op when
+ * the dialogs service or GUI is not up yet, and never blocks the BT service
+ * thread in the modal dialog (service-thread refusals are shown from a worker
+ * thread; app/caller-context refusals remain synchronous). */
 void bt_show_not_enough_ram_dialog(const char* header);
 
 /** Show an arbitrary on-screen dialog for a BLE refusal reason. Same
- * coalescing/no-op rules as bt_show_not_enough_ram_dialog(). */
+ * coalescing/no-op/non-blocking-for-BT-service rules as
+ * bt_show_not_enough_ram_dialog(). */
 void bt_show_radio_dialog(const char* header, const char* text);
 
 /** Hand the radio to a caller that drives NimBLE itself (BLE Spam, BLE Jam,

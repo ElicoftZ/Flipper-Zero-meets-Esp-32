@@ -24,7 +24,7 @@
 #include <esp_heap_caps.h>
 #include <ble_stack.h>
 #include <ble_serial.h>
-#include <dialogs/dialogs.h>
+#include "bt_dialog.h"
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
@@ -71,40 +71,11 @@ bool bt_is_mem_released(void) {
  *
  * Serial logs are not readable on these boards, so a refused BLE bring-up
  * must explain itself on screen. Two refusal paths can fire back-to-back (the
- * radio borrower and the BT service restore); coalesce them so the user sees
- * one modal dialog instead of a stack of them. */
-static portMUX_TYPE s_dialog_lock = portMUX_INITIALIZER_UNLOCKED;
-static volatile bool s_dialog_active = false;
-static volatile int64_t s_dialog_last_us = 0;
-
+ * radio borrower and the BT service restore); bt_dialog_show() coalesces them
+ * so the user sees one modal dialog instead of a stack of them, and defers
+ * dialogs raised on the BT service thread so its message loop keeps draining. */
 void bt_show_radio_dialog(const char* header, const char* text) {
-    if(!header || !text) return;
-    if(!furi_record_exists(RECORD_DIALOGS)) return;
-
-    taskENTER_CRITICAL(&s_dialog_lock);
-    const int64_t now = esp_timer_get_time();
-    if(s_dialog_active || (s_dialog_last_us != 0 && now - s_dialog_last_us < 2000000)) {
-        taskEXIT_CRITICAL(&s_dialog_lock);
-        return;
-    }
-    s_dialog_active = true;
-    taskEXIT_CRITICAL(&s_dialog_lock);
-
-    DialogsApp* dialogs = furi_record_open(RECORD_DIALOGS);
-    DialogMessage* message = dialog_message_alloc();
-    if(message) {
-        dialog_message_set_header(message, header, 64, 8, AlignCenter, AlignTop);
-        dialog_message_set_text(message, text, 64, 34, AlignCenter, AlignCenter);
-        dialog_message_set_buttons(message, NULL, NULL, "OK");
-        dialog_message_show(dialogs, message);
-        dialog_message_free(message);
-    }
-    furi_record_close(RECORD_DIALOGS);
-
-    taskENTER_CRITICAL(&s_dialog_lock);
-    s_dialog_last_us = esp_timer_get_time();
-    s_dialog_active = false;
-    taskEXIT_CRITICAL(&s_dialog_lock);
+    bt_dialog_show(header, text);
 }
 
 void bt_show_not_enough_ram_dialog(const char* header) {
@@ -1274,6 +1245,7 @@ void bt_resume_after_heavy_app(void) {
 
 int32_t bt_srv(void* p) {
     UNUSED(p);
+    bt_dialog_bind_service_thread();
     Bt* bt = bt_alloc();
 
     /* Load settings FIRST to know if BLE should be started */

@@ -1,6 +1,7 @@
 idf_component_register(
     SRCS
         "btshim.c"
+        "bt_dialog.c"
         "ble_jam.c"
         "bt_settings.c"
         "bt_keys_storage.c"
