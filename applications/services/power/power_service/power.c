@@ -381,6 +381,12 @@ static void power_check_sram_warning(Power* power) {
 
         FuriHalMemoryReport report;
         furi_hal_memory_get_report(&report);
+        power_sram_warning_history_push(
+            &power->sram_warning_history,
+            furi_hal_power_get_uptime_sec(),
+            report.sram_free,
+            report.sram_largest,
+            false);
         FURI_LOG_W(
             TAG,
             "low SRAM warning: free=%u B (%u KB) largest=%u B reserve=%u B floor=%u B",
@@ -399,6 +405,12 @@ static void power_check_sram_warning(Power* power) {
 
         FuriHalMemoryReport report;
         furi_hal_memory_get_report(&report);
+        power_sram_warning_history_push(
+            &power->sram_warning_history,
+            furi_hal_power_get_uptime_sec(),
+            report.sram_free,
+            report.sram_largest,
+            true);
         FURI_LOG_I(
             TAG,
             "low SRAM warning cleared: free=%u B (%u KB) largest=%u B reserve=%u B floor=%u B",
@@ -473,6 +485,21 @@ void power_api_set_settings(Power* power, const PowerSettings* settings) {
     PowerMessage msg = {
         .type = PowerMessageTypeSetSettings,
         .csettings = settings,
+        .lock = api_lock_alloc_locked(),
+    };
+
+    furi_check(
+        furi_message_queue_put(power->message_queue, &msg, FuriWaitForever) == FuriStatusOk);
+    api_lock_wait_unlock_and_free(msg.lock);
+}
+
+void power_get_sram_warning_history(Power* power, PowerSramWarningHistory* history) {
+    furi_assert(power);
+    furi_assert(history);
+
+    PowerMessage msg = {
+        .type = PowerMessageTypeGetSramWarningHistory,
+        .sram_history = history,
         .lock = api_lock_alloc_locked(),
     };
 
@@ -628,6 +655,10 @@ static void power_message_callback(FuriEventLoopObject* object, void* context) {
         power_settings_load(&power->settings);
         power_settings_apply(power);
         break;
+    case PowerMessageTypeGetSramWarningHistory:
+        furi_assert(msg.lock);
+        *msg.sram_history = power->sram_warning_history;
+        break;
     case PowerMessageTypeSwitchOTG:
         power->is_otg_requested = *msg.bool_param;
         if(power->is_otg_requested) {
@@ -759,6 +790,7 @@ static Power* power_alloc(void) {
     power->power_off_timeout = POWER_OFF_TIMEOUT_S;
     power->show_battery_low_warning = true;
     power_sram_monitor_reset(&power->sram_monitor);
+    power_sram_warning_history_reset(&power->sram_warning_history);
 
     // Load UI settings
     DesktopSettings* settings = malloc(sizeof(DesktopSettings));

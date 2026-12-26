@@ -46,6 +46,7 @@ struct Power {
     FuriPubSubSubscription* input_events_subscription;
     bool charge_is_supressed;
     PowerSramMonitor sram_monitor;
+    PowerSramWarningHistory sram_warning_history;
 };
 
 typedef enum {
@@ -63,6 +64,7 @@ typedef enum {
     PowerMessageTypeSetSettings,
     PowerMessageTypeReloadSettings,
     PowerMessageTypeSwitchOTG,
+    PowerMessageTypeGetSramWarningHistory,
 } PowerMessageType;
 
 typedef struct {
@@ -73,6 +75,7 @@ typedef struct {
         bool* bool_param;
         PowerSettings* settings;
         const PowerSettings* csettings;
+        PowerSramWarningHistory* sram_history;
     };
     FuriApiLock lock;
 } PowerMessage;

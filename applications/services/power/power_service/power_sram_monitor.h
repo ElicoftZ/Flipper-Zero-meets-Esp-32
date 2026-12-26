@@ -22,6 +22,59 @@ typedef struct {
     size_t free_sram;
 } PowerSramMonitorResult;
 
+#define POWER_SRAM_WARNING_HISTORY_MAX 16U
+
+/* One recorded low-SRAM warning transition (activation or clearing). Kept in
+ * RAM only and cleared on reboot. */
+typedef struct {
+    uint32_t uptime_s;
+    uint32_t free_sram;
+    uint32_t largest_sram;
+    bool cleared;
+} PowerSramWarningEvent;
+
+typedef struct {
+    PowerSramWarningEvent events[POWER_SRAM_WARNING_HISTORY_MAX];
+    uint8_t head;
+    uint8_t count;
+} PowerSramWarningHistory;
+
+static inline void power_sram_warning_history_reset(PowerSramWarningHistory* history) {
+    *history = (PowerSramWarningHistory){0};
+}
+
+static inline void power_sram_warning_history_push(
+    PowerSramWarningHistory* history,
+    uint32_t uptime_s,
+    size_t free_sram,
+    size_t largest_sram,
+    bool cleared) {
+    history->events[history->head] = (PowerSramWarningEvent){
+        .uptime_s = uptime_s,
+        .free_sram = (uint32_t)free_sram,
+        .largest_sram = (uint32_t)largest_sram,
+        .cleared = cleared,
+    };
+    history->head = (uint8_t)((history->head + 1U) % POWER_SRAM_WARNING_HISTORY_MAX);
+    if(history->count < POWER_SRAM_WARNING_HISTORY_MAX) history->count++;
+}
+
+static inline size_t power_sram_warning_history_count(
+    const PowerSramWarningHistory* history) {
+    return history ? history->count : 0U;
+}
+
+/* Fetch an event by newest-first index (0 = most recent transition). */
+static inline const PowerSramWarningEvent* power_sram_warning_history_get(
+    const PowerSramWarningHistory* history,
+    size_t index) {
+    if(!history || index >= history->count) return NULL;
+    const size_t slot =
+        ((size_t)history->head + POWER_SRAM_WARNING_HISTORY_MAX - 1U - index) %
+        POWER_SRAM_WARNING_HISTORY_MAX;
+    return &history->events[slot];
+}
+
 static inline void power_sram_monitor_reset(PowerSramMonitor* monitor) {
     *monitor = (PowerSramMonitor){0};
 }

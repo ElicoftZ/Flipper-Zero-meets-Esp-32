@@ -6,6 +6,7 @@ enum PowerSettingsSubmenuIndex {
     PowerSettingsSubmenuIndexMemoryInfo,
     PowerSettingsSubmenuIndexRadioStatus,
     PowerSettingsSubmenuIndexWifiStatus,
+    PowerSettingsSubmenuIndexRamWarnings,
     PowerSettingsSubmenuIndexReboot,
     PowerSettingsSubmenuIndexOff,
     PowerSettingsSubmenuIndexAutoPowerOff,
@@ -57,6 +58,7 @@ void power_settings_scene_start_on_enter(void* context) {
     variable_item_list_add(variable_item_list, "Memory Info", 1, NULL, NULL);
     variable_item_list_add(variable_item_list, "Radio Status", 1, NULL, NULL);
     variable_item_list_add(variable_item_list, "WiFi Status", 1, NULL, NULL);
+    variable_item_list_add(variable_item_list, "RAM Warnings", 1, NULL, NULL);
     variable_item_list_add(variable_item_list, "Reboot", 1, NULL, NULL);
     variable_item_list_add(variable_item_list, "Power OFF", 1, NULL, NULL);
 
@@ -112,6 +114,8 @@ bool power_settings_scene_start_on_event(void* context, SceneManagerEvent event)
             scene_manager_next_scene(app->scene_manager, PowerSettingsAppSceneRadioStatus);
         } else if(event.event == PowerSettingsSubmenuIndexWifiStatus) {
             scene_manager_next_scene(app->scene_manager, PowerSettingsAppSceneWifiStatus);
+        } else if(event.event == PowerSettingsSubmenuIndexRamWarnings) {
+            scene_manager_next_scene(app->scene_manager, PowerSettingsAppSceneRamWarnings);
         } else if(event.event == PowerSettingsSubmenuIndexReboot) {
             scene_manager_next_scene(app->scene_manager, PowerSettingsAppSceneReboot);
         } else if(event.event == PowerSettingsSubmenuIndexOff) {

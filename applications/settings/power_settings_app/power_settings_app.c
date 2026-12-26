@@ -69,6 +69,11 @@ PowerSettingsApp* power_settings_app_alloc(uint32_t first_scene) {
         app->view_dispatcher,
         PowerSettingsAppViewWifiStatus,
         wifi_status_get_view(app->wifi_status));
+    app->ram_warnings = ram_warnings_alloc();
+    view_dispatcher_add_view(
+        app->view_dispatcher,
+        PowerSettingsAppViewRamWarnings,
+        ram_warnings_get_view(app->ram_warnings));
 
     // get settings from service to app
     power_api_get_settings(app->power, &app->settings);
@@ -98,6 +103,8 @@ void power_settings_app_free(PowerSettingsApp* app) {
     radio_status_free(app->radio_status);
     view_dispatcher_remove_view(app->view_dispatcher, PowerSettingsAppViewWifiStatus);
     wifi_status_free(app->wifi_status);
+    view_dispatcher_remove_view(app->view_dispatcher, PowerSettingsAppViewRamWarnings);
+    ram_warnings_free(app->ram_warnings);
 
     // View dispatcher
     view_dispatcher_free(app->view_dispatcher);

@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <power/power_service/power_settings.h>
+#include "power_sram_monitor.h"
 #include <core/pubsub.h>
 
 #ifdef __cplusplus
@@ -108,6 +109,9 @@ void power_api_get_settings(Power* instance, PowerSettings* settings);
 
 // set settings from app to service
 void power_api_set_settings(Power* instance, const PowerSettings* settings);
+
+/** Copy the last low-SRAM warning transitions (newest first, RAM only). */
+void power_get_sram_warning_history(Power* power, PowerSramWarningHistory* history);
 
 /** Enable or disable OTG
  *

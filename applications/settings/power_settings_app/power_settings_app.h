@@ -13,6 +13,7 @@
 #include "views/memory_monitor.h"
 #include "views/radio_status.h"
 #include "views/wifi_status.h"
+#include "views/ram_warnings.h"
 #include <gui/modules/submenu.h>
 #include <gui/modules/variable_item_list.h>
 #include <gui/modules/dialog_ex.h>
@@ -29,6 +30,7 @@ typedef struct {
     MemoryMonitor* memory_monitor;
     RadioStatus* radio_status;
     WifiStatus* wifi_status;
+    RamWarnings* ram_warnings;
     Submenu* submenu;
     DialogEx* dialog;
     PowerInfo info;
@@ -42,7 +44,8 @@ typedef enum {
     PowerSettingsAppViewVariableItemList,
     PowerSettingsAppViewMemoryMonitor,
     PowerSettingsAppViewRadioStatus,
-    PowerSettingsAppViewWifiStatus
+    PowerSettingsAppViewWifiStatus,
+    PowerSettingsAppViewRamWarnings
 } PowerSettingsAppView;
 
 typedef enum {
