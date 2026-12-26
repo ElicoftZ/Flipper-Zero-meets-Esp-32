@@ -1,11 +1,11 @@
 #include "subghz_frequency_analyzer.h"
 
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <input/input.h>
 #include <notification/notification_messages.h>
 #include <gui/elements.h>
 #include <furi_hal_diag.h>
-#include <esp_heap_caps.h>
 #include "../helpers/subghz_frequency_analyzer_worker.h"
 
 #include <assets_icons.h>
@@ -29,9 +29,9 @@
 #define FA_MIN_LARGEST_INTERNAL (4096 + 2048)
 
 static void fa_heap_trace(const char* stage) {
-    const unsigned free_internal = (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    const unsigned free_internal = (unsigned)furi_hal_memory_sram_free();
     const unsigned largest_internal =
-        (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+        (unsigned)furi_hal_memory_sram_largest();
     FURI_LOG_I(TAG, "Spectrum %s: free=%u largest=%u", stage, free_internal, largest_internal);
     fw_diag_log("Spectrum %s free=%u big=%u", stage, free_internal, largest_internal);
 }
@@ -478,8 +478,8 @@ void subghz_frequency_analyzer_enter(void* context) {
     instance->show_frame = false;
 
     fa_heap_trace("open");
-    const size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    const size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    const size_t free_internal = furi_hal_memory_sram_free();
+    const size_t largest_internal = furi_hal_memory_sram_largest();
     const bool have_ram = free_internal >= FA_MIN_FREE_INTERNAL &&
                           largest_internal >= FA_MIN_LARGEST_INTERNAL;
     if(!have_ram) {

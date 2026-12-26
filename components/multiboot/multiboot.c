@@ -1,6 +1,7 @@
 #include "multiboot.h"
 #include "launcher_bridge.h"
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <sdkconfig.h>
 #include <storage/storage.h>
 #include <esp_flash.h>
@@ -239,8 +240,8 @@ static esp_err_t run_job(MbJob* job, uint32_t stack) {
             TAG,
             "No %u B internal stack for flash job (%u free, largest block %u)",
             (unsigned)stack,
-            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
-            (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+            (unsigned)furi_hal_memory_sram_free(),
+            (unsigned)furi_hal_memory_sram_largest());
         return ESP_ERR_NO_MEM;
     }
     while(!job->done) furi_delay_ms(10);

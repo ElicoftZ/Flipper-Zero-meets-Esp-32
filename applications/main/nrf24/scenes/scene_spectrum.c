@@ -2,8 +2,8 @@
 #include "../nrf24_hw.h"
 
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <furi_hal_diag.h>
-#include <esp_heap_caps.h>
 #include <stdlib.h>
 
 #define TAG "Nrf24Spectrum"
@@ -15,9 +15,9 @@
 #define NRF24_SPECTRUM_MIN_LARGEST_INTERNAL (4096 + 2048)
 
 static void nrf24_spectrum_trace(const char* stage) {
-    const unsigned free_internal = (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    const unsigned free_internal = (unsigned)furi_hal_memory_sram_free();
     const unsigned largest_internal =
-        (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+        (unsigned)furi_hal_memory_sram_largest();
     FURI_LOG_I(TAG, "Spectrum %s: free=%u largest=%u", stage, free_internal, largest_internal);
     fw_diag_log("Spectrum %s free=%u big=%u", stage, free_internal, largest_internal);
 }
@@ -93,8 +93,8 @@ void nrf24_app_scene_spectrum_on_enter(void* context) {
     Nrf24App* app = context;
 
     nrf24_spectrum_trace("open");
-    const size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    const size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    const size_t free_internal = furi_hal_memory_sram_free();
+    const size_t largest_internal = furi_hal_memory_sram_largest();
     const bool no_ram = free_internal < NRF24_SPECTRUM_MIN_FREE_INTERNAL ||
                         largest_internal < NRF24_SPECTRUM_MIN_LARGEST_INTERNAL;
 

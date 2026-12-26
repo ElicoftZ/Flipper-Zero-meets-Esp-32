@@ -12,6 +12,7 @@
  */
 
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <furi_hal.h>
 
 #include <assets_icons.h>
@@ -1993,8 +1994,8 @@ int32_t dualboot_app(void* argument) {
         TAG,
         "Opened: choices=%u internal_free=%u largest=%u",
         (unsigned)dualboot_boot_choice_count(app),
-        (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
-        (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+        (unsigned)furi_hal_memory_sram_free(),
+        (unsigned)furi_hal_memory_sram_largest());
     DualBootEvent event;
     while(app->running) {
         if(furi_message_queue_get(app->queue, &event, FuriWaitForever) != FuriStatusOk) continue;

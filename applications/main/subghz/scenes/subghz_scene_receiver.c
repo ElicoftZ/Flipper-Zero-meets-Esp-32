@@ -1,7 +1,7 @@
 #include "../subghz_i.h"
+#include <furi_hal_memory.h>
 #include <dolphin/dolphin.h>
 #include <lib/subghz/protocols/bin_raw.h>
-#include <esp_heap_caps.h>
 #include <furi_hal_diag.h>
 
 #define TAG "SubGhzSceneReceiver"
@@ -219,8 +219,8 @@ void subghz_scene_receiver_on_enter(void* context) {
     /* TEMP diag: heap at the moment RX starts. */
     fw_diag_log(
         "SG rx free=%u big=%u",
-        (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-        (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+        (unsigned)furi_hal_memory_sram_free(),
+        (unsigned)furi_hal_memory_sram_largest());
 
     subghz_txrx_rx_start(subghz->txrx);
     subghz_view_receiver_set_idx_menu(subghz->subghz_receiver, subghz->idx_menu_chosen);

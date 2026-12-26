@@ -429,8 +429,8 @@ static void wlan_worker_fn(void* arg) {
                 ESP_LOGI(
                     TAG,
                     "WiFi torn down: free=%u largest=%u",
-                    (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-                    (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+                    (unsigned)furi_hal_memory_sram_free(),
+                    (unsigned)furi_hal_memory_sram_largest());
             }
             s_t_netif_stop_ms = (uint32_t)((esp_timer_get_time() - t_netstop0) / 1000);
             break;
@@ -776,9 +776,9 @@ void wlan_hal_release_bt_memory(void) {
 }
 
 void wlan_hal_heap_trace(const char* tag, const char* tool, const char* stage) {
-    const unsigned free_internal = (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    const unsigned free_internal = (unsigned)furi_hal_memory_sram_free();
     const unsigned largest_internal =
-        (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+        (unsigned)furi_hal_memory_sram_largest();
     FURI_LOG_I(
         tag ? tag : TAG,
         "%s %s: free=%u largest=%u",

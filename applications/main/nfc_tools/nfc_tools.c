@@ -13,7 +13,6 @@
 #include <gui/modules/submenu.h>
 #include <loader/loader.h>
 #include <rpc/rpc_app.h>
-#include <esp_heap_caps.h>
 #include <furi_hal_diag.h>
 
 enum {
@@ -123,7 +122,7 @@ int32_t nfc_tools_app(void* p) {
     if(args && sscanf(args, "RPC %p", &app->rpc_ctx) == 1) {
         fw_diag_log(
             "NT start rpc free=%u",
-            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+            (unsigned)furi_hal_memory_sram_free());
         rpc_system_app_set_callback(app->rpc_ctx, nfc_tools_rpc_command_callback, app);
         rpc_system_app_send_started(app->rpc_ctx);
     }

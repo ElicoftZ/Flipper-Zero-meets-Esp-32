@@ -6,6 +6,7 @@
  * @see nfc_protocol_support_common.h
  */
 #include "nfc_protocol_support.h"
+#include <furi_hal_memory.h>
 
 #include "nfc/nfc_app_i.h"
 #include "nfc/chameleon/chameleon.h"
@@ -15,7 +16,6 @@
 #include "nfc_protocol_support_gui_common.h"
 
 #include <furi_hal_diag.h>
-#include <esp_heap_caps.h>
 
 #include <protocols/iso14443_3a/iso14443_3a.h>
 #include <protocols/iso14443_4a/iso14443_4a.h>
@@ -478,7 +478,7 @@ static void nfc_protocol_support_scene_read_on_enter(NfcApp* instance) {
         "RD enter proto=%d back=%s free=%u",
         (int)nfc_detected_protocols_get_selected(instance->detected_protocols),
         furi_hal_nfc_get_backend_name(),
-        (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+        (unsigned)furi_hal_memory_sram_free());
 
     if(s_chrd.allow_chameleon) {
         nfc_protocol_support_read_build_view(instance);
@@ -627,7 +627,7 @@ static bool nfc_protocol_support_scene_read_on_event(NfcApp* instance, SceneMana
         } else if(event.event == NfcCustomEventReadTick) {
             s_read_elapsed_ms += NFC_READ_TICK_MS;
         if(s_read_elapsed_ms == NFC_READ_TICK_MS || (s_read_elapsed_ms % 10000u) == 0) {
-            fw_diag_log("RD tick t=%lu free=%u", (unsigned long)s_read_elapsed_ms, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+            fw_diag_log("RD tick t=%lu free=%u", (unsigned long)s_read_elapsed_ms, (unsigned)furi_hal_memory_sram_free());
         }
             if(s_read_failed) {
                 /* Failure already reported above; wait out the display window

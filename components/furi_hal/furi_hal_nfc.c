@@ -18,6 +18,7 @@
 
 #include "furi_hal_nfc.h"
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <board.h>
 
 #define TAG "FuriHalNfc"
@@ -1444,7 +1445,7 @@ static FuriHalNfcError st25r_field_on(void) {
                 aux,
                 tmr,
                 pt,
-                (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+                (unsigned)furi_hal_memory_sram_free());
         }
     }
 

@@ -8,6 +8,7 @@
  */
 
 #include "bt_i.h"
+#include <furi_hal_memory.h>
 
 #include <furi_hal_bt.h>
 #include <furi_hal_diag.h>
@@ -21,7 +22,6 @@
 #include <esp_log.h>
 #include <esp_timer.h>
 #include <esp_bt.h>
-#include <esp_heap_caps.h>
 #include <ble_stack.h>
 #include <ble_serial.h>
 #include "bt_dialog.h"
@@ -335,7 +335,7 @@ static void bt_rpc_send_bytes_callback(void* context, uint8_t* bytes, size_t byt
                 "TX chunk failed at offset %zu/%zu (free internal=%zu)",
                 bytes_sent,
                 bytes_len,
-                heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+                furi_hal_memory_sram_free());
             break;
         }
         bytes_sent += chunk;
@@ -353,7 +353,7 @@ static void bt_rpc_send_bytes_callback(void* context, uint8_t* bytes, size_t byt
         } else if(event_flag == (uint32_t)FuriStatusErrorTimeout) {
             BT_LOG_E(
                 "TX confirm timeout, dropping frame (free internal=%zu)",
-                heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+                furi_hal_memory_sram_free());
             break;
         } else {
             furi_event_flag_clear(bt->rpc_event, BT_RPC_EVENT_ALL & (~BT_RPC_EVENT_DISCONNECTED));
@@ -398,8 +398,8 @@ static void bt_open_rpc_connection(Bt* bt) {
              * reboot the device. Guard: if the heap is too low, leave the link
              * connected but skip RPC setup instead of crashing. The phone shows
              * connected-but-idle rather than taking the whole device down. */
-            size_t freeh = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-            size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+            size_t freeh = furi_hal_memory_sram_free();
+            size_t largest = furi_hal_memory_sram_largest();
             if(freeh < BT_RPC_MIN_FREE_INTERNAL || largest < BT_RPC_MIN_LARGEST_INTERNAL) {
                 BT_LOG_E(
                     "Low RAM (%u free, %u largest): skipping RPC-over-BLE",
@@ -416,8 +416,8 @@ static void bt_open_rpc_connection(Bt* bt) {
                  * separate RPC thread). Allocated here at connect time when the
                  * heap is tightest, so keep it small. */
                 furi_stream_buffer_reset(bt->rx_stream);
-                freeh = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-                largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+                freeh = furi_hal_memory_sram_free();
+                largest = furi_hal_memory_sram_largest();
                 if(freeh < BT_RX_THREAD_MIN_FREE_INTERNAL ||
                    largest < BT_RX_THREAD_MIN_LARGEST_INTERNAL) {
                     BT_LOG_E(
@@ -844,7 +844,7 @@ bool bt_radio_teardown(uint32_t timeout_ms) {
 }
 
 size_t bt_get_free_internal(void) {
-    return heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    return furi_hal_memory_sram_free();
 }
 
 bool bt_app_radio_acquire(size_t min_free_internal) {

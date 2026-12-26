@@ -11,7 +11,6 @@
 #include <btshim/btshim.h>
 #include "wlan_app/wlan_hal.h"
 
-#include <esp_heap_caps.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -843,8 +842,8 @@ bool lora_app_start_radio(LoraApp* app) {
      * driver state, TX queue and 6 KB worker stack if the heap has drained
      * (e.g. another app leaked or fragmented it while Meshtasic was open). */
     app->radio_low_ram = false;
-    const size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    const size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    const size_t free_internal = furi_hal_memory_sram_free();
+    const size_t largest_internal = furi_hal_memory_sram_largest();
     const size_t radio_min_free = furi_hal_internal_budget(
         LORA_RADIO_MIN_FREE_INTERNAL, LORA_RADIO_PSRAM_MIN_FREE_INTERNAL);
     const size_t radio_min_largest = furi_hal_internal_budget(
@@ -1128,8 +1127,8 @@ static void lora_app_suspend_radios(void) {
 }
 
 static bool lora_app_have_ram(void) {
-    const size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    const size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    const size_t free_internal = furi_hal_memory_sram_free();
+    const size_t largest_internal = furi_hal_memory_sram_largest();
     const size_t app_min_free =
         furi_hal_internal_budget(LORA_APP_MIN_FREE_INTERNAL, LORA_APP_PSRAM_MIN_FREE_INTERNAL);
     const size_t app_min_largest = furi_hal_internal_budget(

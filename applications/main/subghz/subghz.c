@@ -5,7 +5,6 @@
 #include <subghz/types.h>
 #include <lib/toolbox/path.h>
 #include <float_tools.h>
-#include <esp_heap_caps.h>
 #include <btshim.h>
 #include <furi_hal_diag.h>
 #include "subghz_i.h"
@@ -41,7 +40,7 @@ static void subghz_rpc_command_callback(const RpcAppSystemEvent* event, void* co
     fw_diag_log(
         "SG rpc t=%d free=%u",
         (int)event->type,
-        (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+        (unsigned)furi_hal_memory_sram_free());
 
     if(event->type == RpcAppEventTypeSessionClose) {
         view_dispatcher_send_custom_event(
@@ -486,7 +485,7 @@ int32_t subghz_app(void* p) {
             reason,
             sizeof(reason),
             "No CC1101 radio detected.\nConnect a SubGHz module.\n%u KB free",
-            (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
+            (unsigned)(furi_hal_memory_sram_free() / 1024));
         DialogsApp* dialogs = furi_record_open(RECORD_DIALOGS);
         DialogMessage* message = dialog_message_alloc();
         dialog_message_set_header(message, "Sub-GHz Not Available", 64, 8, AlignCenter, AlignTop);
@@ -518,12 +517,12 @@ int32_t subghz_app(void* p) {
      * up whenever the heap can carry both. Only reclaim the radio for a local
      * launch, where nothing depends on the link. */
     const bool bt_released = bt_up && !launched_over_rpc &&
-                             heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < (56 * 1024);
+                             furi_hal_memory_sram_free() < (56 * 1024);
     if(bt_up && !bt_released) {
         FURI_LOG_I(
             TAG,
             "BLE stays up, free=%u",
-            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+            (unsigned)furi_hal_memory_sram_free());
     }
     if(bt_released) {
         FURI_LOG_I(TAG, "Releasing BLE stack to free RAM for Sub-GHz");
@@ -531,7 +530,7 @@ int32_t subghz_app(void* p) {
         FURI_LOG_I(
             TAG,
             "heap after BLE release: internal=%u",
-            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+            (unsigned)furi_hal_memory_sram_free());
     }
 
     bool alloc_for_tx;
@@ -544,8 +543,8 @@ int32_t subghz_app(void* p) {
     FURI_LOG_I(
         TAG,
         "heap before alloc: internal=%zu spiram=%zu",
-        heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-        heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+        furi_hal_memory_sram_free(),
+        furi_hal_psram_free_size());
 
     SubGhz* subghz = subghz_alloc(alloc_for_tx);
     if(!subghz) return 0;
@@ -553,14 +552,14 @@ int32_t subghz_app(void* p) {
     /* TEMP diag: how much the Sub-GHz app itself consumes. */
     fw_diag_log(
         "SG alloc free=%u big=%u",
-        (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-        (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+        (unsigned)furi_hal_memory_sram_free(),
+        (unsigned)furi_hal_memory_sram_largest());
 
     FURI_LOG_I(
         TAG,
         "heap after alloc:  internal=%zu spiram=%zu",
-        heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-        heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+        furi_hal_memory_sram_free(),
+        furi_hal_psram_free_size());
 
     if(alloc_for_tx) {
         subghz->raw_send_only = true;

@@ -238,8 +238,8 @@ static StackType_t* furi_thread_alloc_stack(const char* name, uint32_t stack_siz
                 "largest block %u B). This thread will crash if it writes to flash/NVS.",
                 name ? name : "?",
                 (unsigned long)stack_size,
-                (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
-                (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+                (unsigned)furi_hal_memory_sram_free(),
+                (unsigned)furi_hal_memory_sram_largest());
         }
     }
     return buffer;

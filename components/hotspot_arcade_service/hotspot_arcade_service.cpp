@@ -1410,7 +1410,7 @@ HotspotArcadeServiceResult hotspot_arcade_service_start(
     ServiceState* state = allocate_state();
     if(!state) {
         ESP_LOGE(kTag, "state alloc failed: internal DRAM free=%u",
-                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+                 (unsigned)furi_hal_memory_sram_free());
         return HotspotArcadeServiceResultNoMemory;
     }
     if(!copy_checked(state->ssid, sizeof(state->ssid), config->ssid) ||
@@ -1465,8 +1465,8 @@ HotspotArcadeServiceResult hotspot_arcade_service_start(
         ESP_LOGI(
             kTag,
             "start: internal DRAM free=%u largest=%u, total free=%u",
-            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-            (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+            (unsigned)furi_hal_memory_sram_free(),
+            (unsigned)furi_hal_memory_sram_largest(),
             (unsigned)esp_get_free_heap_size());
     }
 
@@ -1486,10 +1486,10 @@ HotspotArcadeServiceResult hotspot_arcade_service_start(
     ESP_LOGI(
         kTag,
         "starting Hotspot Arcade alongside BLE: internal free=%u largest=%u | DMA free=%u largest=%u",
-        (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-        (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
-        (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA),
-        (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA));
+        (unsigned)furi_hal_memory_sram_free(),
+        (unsigned)furi_hal_memory_sram_largest(),
+        (unsigned)furi_hal_memory_sram_free(),
+        (unsigned)furi_hal_memory_sram_largest());
 
     /* Free the BLE controller before softAP comes up. Both radios share the
      * chip and both want INTERNAL DRAM; the controller holds ~60 KB of it and
@@ -1508,10 +1508,10 @@ HotspotArcadeServiceResult hotspot_arcade_service_start(
             ESP_LOGI(
                 kTag,
                 "after BT off: internal free=%u largest=%u | DMA free=%u largest=%u",
-                (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-                (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
-                (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA),
-                (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA));
+                (unsigned)furi_hal_memory_sram_free(),
+                (unsigned)furi_hal_memory_sram_largest(),
+                (unsigned)furi_hal_memory_sram_free(),
+                (unsigned)furi_hal_memory_sram_largest());
         }
         if(bt) furi_record_close(RECORD_BT);
     }
@@ -1523,8 +1523,8 @@ HotspotArcadeServiceResult hotspot_arcade_service_start(
             kTag,
             "runtime_start failed: rc=%d, internal DRAM free=%u largest=%u",
             (int)runtime_result,
-            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-            (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+            (unsigned)furi_hal_memory_sram_free(),
+            (unsigned)furi_hal_memory_sram_largest());
         state->accepting.store(false, std::memory_order_release);
         g_state.store(nullptr, std::memory_order_release);
         destroy_state(state);
@@ -1555,8 +1555,8 @@ HotspotArcadeServiceResult hotspot_arcade_service_start(
             kTag,
             "ha_engine task create failed (%u byte stack): internal DRAM free=%u largest=%u",
             (unsigned)kTickTaskStackSize,
-            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-            (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+            (unsigned)furi_hal_memory_sram_free(),
+            (unsigned)furi_hal_memory_sram_largest());
         state->accepting.store(false, std::memory_order_release);
         state->runtime_started.store(false, std::memory_order_release);
         hotspot_arcade_runtime_stop();

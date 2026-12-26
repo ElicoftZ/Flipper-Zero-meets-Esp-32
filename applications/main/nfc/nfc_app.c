@@ -7,7 +7,6 @@
 #include <dolphin/dolphin.h>
 #include <loader/firmware_api/firmware_api.h>
 #include <btshim.h>
-#include <esp_heap_caps.h>
 #include <furi_hal_diag.h>
 
 bool nfc_custom_event_callback(void* context, uint32_t event) {
@@ -586,7 +585,7 @@ int32_t nfc_app(void* p) {
     fw_diag_log(
         "NFC start bt=%d free=%u",
         bt_up ? 1 : 0,
-        (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+        (unsigned)furi_hal_memory_sram_free());
 
     /* Refuse politely instead of faulting: with the BLE stack resident this
      * app allocates ~14 KB in small pieces, and the GUI strings it grows on
@@ -613,8 +612,8 @@ int32_t nfc_app(void* p) {
     /* TEMP diag: what the app itself costs while the BLE stack is resident. */
     fw_diag_log(
         "NFC alloc free=%u big=%u",
-        (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-        (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+        (unsigned)furi_hal_memory_sram_free(),
+        (unsigned)furi_hal_memory_sram_largest());
 
     if(args && strlen(args)) {
         if(sscanf(args, "RPC %p", &nfc->rpc_ctx) == 1) {
@@ -653,7 +652,7 @@ int32_t nfc_app(void* p) {
 
     fw_diag_log(
         "NFC free free=%u",
-        (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+        (unsigned)furi_hal_memory_sram_free());
 
     if(bt_released) {
         bt_start_stack_async(bt);

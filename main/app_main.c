@@ -1,4 +1,5 @@
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <furi_hal.h>
 #include <flipper.h>
 #include <applications.h>
@@ -529,8 +530,8 @@ void app_main(void) {
     ESP_LOGI(
         TAG,
         "Pre-services: internal free=%u largest=%u",
-        (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
-        (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+        (unsigned)furi_hal_memory_sram_free(),
+        (unsigned)furi_hal_memory_sram_largest());
     heap_caps_print_heap_info(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
 
     for(size_t i = 0; i < FLIPPER_SERVICES_COUNT; i++) {
@@ -580,8 +581,8 @@ void app_main(void) {
             TAG,
             "After service %s: internal free=%u largest=%u",
             FLIPPER_SERVICES[i].name ? FLIPPER_SERVICES[i].name : "?",
-            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
-            (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+            (unsigned)furi_hal_memory_sram_free(),
+            (unsigned)furi_hal_memory_sram_largest());
     }
 
     for(size_t i = 0; i < FLIPPER_ON_SYSTEM_START_COUNT; i++) {
@@ -591,8 +592,8 @@ void app_main(void) {
     ESP_LOGI(
         TAG,
         "All services started: internal free=%u largest=%u; entering background",
-        (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
-        (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+        (unsigned)furi_hal_memory_sram_free(),
+        (unsigned)furi_hal_memory_sram_largest());
     heap_caps_print_heap_info(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
 
     if(momentum_settings.wifi_auto_sync) {

@@ -9,7 +9,6 @@
 
 #include <esp_system.h>
 #include <esp_bt.h>
-#include <esp_heap_caps.h>
 #include <furi_hal_memory.h>
 
 #include <esp_lcd_panel_ops.h>
@@ -256,12 +255,12 @@ int32_t doom_app(void* p) {
 
     /* Doom needs all the internal DRAM it can get. Since we reboot on exit,
      * we can tear down BT and release its controller memory (~80 KB). */
-    FURI_LOG_I(TAG, "Free DRAM before BT stop: %zu", heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    FURI_LOG_I(TAG, "Free DRAM before BT stop: %zu", furi_hal_memory_sram_free());
     Bt* bt = furi_record_open(RECORD_BT);
     bt_stop_stack(bt);
     furi_record_close(RECORD_BT);
     esp_bt_controller_mem_release(ESP_BT_MODE_BLE);
-    FURI_LOG_I(TAG, "Free DRAM after BT release: %zu", heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    FURI_LOG_I(TAG, "Free DRAM after BT release: %zu", furi_hal_memory_sram_free());
 
     /* Release the default speaker HAL so we can own I2S_NUM_0 outright for
      * Doom's SFX + music mixer. */

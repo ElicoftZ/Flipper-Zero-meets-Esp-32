@@ -9,8 +9,8 @@
 #include <core/record.h>
 #include "rpc_i.h"
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <loader.h>
-#include <esp_heap_caps.h>
 #include <furi_hal_diag.h>
 #include "rpc_app.h"
 
@@ -100,21 +100,21 @@ static void rpc_system_app_start_process(const PB_Main* request, void* context) 
     PB_CommandStatus result;
 
     const size_t start_min_free =
-        heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > 0 ?
+        furi_hal_psram_total() > 0 ?
             RPC_APP_START_PSRAM_MIN_FREE_INTERNAL :
             RPC_APP_START_MIN_FREE_INTERNAL;
-    if(app_name && heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < start_min_free) {
+    if(app_name && furi_hal_memory_sram_free() < start_min_free) {
         /* Not enough RAM to start anything: report it instead of letting the app
          * die in its own unchecked allocations (see the constant above). */
         FURI_LOG_E(
             TAG,
             "Refusing %s: only %u bytes of internal RAM free",
             app_name,
-            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+            (unsigned)furi_hal_memory_sram_free());
         fw_diag_log(
             "APPSTART nogo %s free=%u",
             app_name,
-            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+            (unsigned)furi_hal_memory_sram_free());
         result = PB_CommandStatus_ERROR_APP_CANT_START;
     } else if(app_name) {
         rpc_system_app_error_reset(rpc_app);
@@ -547,7 +547,7 @@ void rpc_system_app_free(void* context) {
      * daemon is not. */
     fw_diag_log(
         "APPFREE wait free=%u",
-        (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+        (unsigned)furi_hal_memory_sram_free());
     uint32_t wait_started = furi_get_tick();
     while(rpc_app->callback) {
         if(furi_get_tick() - wait_started > RPC_APP_SESSION_CLOSE_TIMEOUT_MS) {

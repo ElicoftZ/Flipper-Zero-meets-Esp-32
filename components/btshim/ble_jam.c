@@ -4,7 +4,6 @@
 
 #include <esp_bt.h>
 #include <esp_err.h>
-#include <esp_heap_caps.h>
 #include <esp_log.h>
 
 #include <host/ble_gap.h>
@@ -12,6 +11,7 @@
 #include <host/ble_hs_id.h>
 
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <furi_hal_random.h>
 
 #include "ble_stack.h"
@@ -268,7 +268,7 @@ static int32_t jam_thread(void* context) {
      * non-connectable start with BLE_OWN_ADDR_RANDOM needs a valid local
      * address, and the controller has none until one is set. */
     jam_random_address();
-    s_rt.free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    s_rt.free_internal = furi_hal_memory_sram_free();
     ESP_LOGI(TAG, "stack up, %u B free internal", (unsigned)s_rt.free_internal);
 
     uint32_t applied_generation = s_rt.generation - 1; /* force the first apply */

@@ -1,9 +1,9 @@
 #include "furi_hal_info.h"
 
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <version.h>
 #include <protobuf_version.h>
-#include <esp_heap_caps.h>
 
 #include "furi_hal_version.h"
 #include "furi_hal_bt.h"
@@ -44,7 +44,7 @@ void furi_hal_info_get(PropertyValueCallback out, char sep, void* context) {
         "hardware",
         "psram",
         "size",
-        (unsigned int)(heap_caps_get_total_size(MALLOC_CAP_SPIRAM) / 1024));
+        (unsigned int)(furi_hal_psram_total() / 1024));
 
     /* UID from ESP32 MAC */
     const uint8_t* uid = furi_hal_version_uid();

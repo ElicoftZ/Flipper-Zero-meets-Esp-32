@@ -18,7 +18,6 @@
 #include <bt/bt_service/bt.h>
 #include <esp_system.h>
 #include <esp_bt.h>
-#include <esp_heap_caps.h>
 #include <furi_hal_memory.h>
 #include <esp_lcd_panel_ops.h>
 #include <furi_hal_spi_bus.h>
@@ -116,7 +115,7 @@ int32_t wolf3d_app(void* p) {
 
     /* BT-Teardown — gibt ~80 KB DRAM frei. Irreversibel; weil wir am Ende
      * via esp_restart() reboot, ist das OK. (Pattern aus Doom-Port.) */
-    FURI_LOG_I(TAG, "Free DRAM pre-BT: %zu", heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    FURI_LOG_I(TAG, "Free DRAM pre-BT: %zu", furi_hal_memory_sram_free());
     Bt* bt = furi_record_open(RECORD_BT);
     bt_stop_stack(bt);
     furi_record_close(RECORD_BT);
@@ -124,8 +123,8 @@ int32_t wolf3d_app(void* p) {
 
     FURI_LOG_I(TAG,
                "Free DRAM before main: %zu PSRAM: %zu",
-               heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-               heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+               furi_hal_memory_sram_free(),
+               furi_hal_psram_free_size());
 
     /* Wolf4SDL-Entry. CheckParameters / CheckForEpisodes / InitGame / DemoLoop.
      * Beim Verlassen der DemoLoop ruft Wolf4SDL `Quit()` → unser longjmp()

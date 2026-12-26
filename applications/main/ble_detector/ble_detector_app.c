@@ -12,7 +12,6 @@
 #include <gui/modules/submenu.h>
 #include <dolphin/dolphin.h>
 #include <esp_bt.h>
-#include <esp_heap_caps.h>
 #include <esp_attr.h>
 #include <sdkconfig.h>
 #include <freertos/FreeRTOS.h>
@@ -173,7 +172,7 @@ static bool detector_grow(void) {
     unsigned capacity = device_capacity ? device_capacity * 2 : DETECTOR_INITIAL_DEVICES;
     if(capacity > DETECTOR_MAX_DEVICES) capacity = DETECTOR_MAX_DEVICES;
     size_t need = sizeof(DetectorDevice) * capacity;
-    if(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < need + DETECTOR_GROW_RESERVE) {
+    if(furi_hal_memory_sram_free() < need + DETECTOR_GROW_RESERVE) {
         limit = DetectorLimitHeap;
         return false;
     }

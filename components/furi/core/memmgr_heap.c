@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <esp_heap_caps.h>
+#include <furi_hal_memory.h>
 
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -24,7 +25,12 @@ size_t memmgr_heap_get_thread_memory(FuriThreadId thread_id) {
 }
 
 size_t memmgr_heap_get_max_free_block(void) {
-    return heap_caps_get_largest_free_block(MALLOC_CAP_DEFAULT);
+    size_t largest = furi_hal_memory_sram_largest();
+    if(furi_hal_psram_available()) {
+        const size_t psram_largest = furi_hal_psram_largest();
+        if(psram_largest > largest) largest = psram_largest;
+    }
+    return largest;
 }
 
 void memmgr_heap_printf_free_blocks(void) {

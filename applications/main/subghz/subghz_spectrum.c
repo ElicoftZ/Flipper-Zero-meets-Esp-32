@@ -3,7 +3,7 @@
  * Analyzer (GPL-3.0), adapted to the Flipper canvas and no-PSRAM boards. */
 
 #include <furi.h>
-#include <esp_heap_caps.h>
+#include <furi_hal_memory.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -175,8 +175,8 @@ void subghz_spectrum_start(SubGhzSpectrum* instance) {
     // idempotent and release any stale buffers/worker first.
     subghz_spectrum_stop(instance);
 
-    const size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    const size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    const size_t free_internal = furi_hal_memory_sram_free();
+    const size_t largest_internal = furi_hal_memory_sram_largest();
     if(free_internal < SUBGHZ_SPECTRUM_MIN_FREE_INTERNAL ||
        largest_internal < SUBGHZ_SPECTRUM_MIN_LARGEST_INTERNAL) {
         FURI_LOG_W(

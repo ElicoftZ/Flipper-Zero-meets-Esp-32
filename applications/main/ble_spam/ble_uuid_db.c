@@ -2,8 +2,8 @@
 
 #include <ctype.h>
 #include <esp_log.h>
-#include <esp_heap_caps.h>
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <storage/storage.h>
 #include <stdlib.h>
 #include <string.h>
@@ -282,7 +282,7 @@ void ble_uuid_db_init(void) {
     if(s_initialized) return;
     s_initialized = true;
 
-    size_t freeh = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    size_t freeh = furi_hal_memory_sram_free();
     if(freeh < BLE_UUID_DB_MIN_FREE) {
         ESP_LOGW(
             TAG,

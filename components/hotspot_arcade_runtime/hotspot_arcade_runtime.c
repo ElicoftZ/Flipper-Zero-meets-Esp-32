@@ -583,8 +583,8 @@ static HotspotArcadeRuntimeResult runtime_start_wifi(void) {
     ESP_LOGI(
         TAG,
         "pre esp_wifi_start: internal DRAM free=%u largest=%u",
-        (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-        (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+        (unsigned)furi_hal_memory_sram_free(),
+        (unsigned)furi_hal_memory_sram_largest());
     error = esp_wifi_start();
     if(error != ESP_OK) {
         ESP_LOGE(TAG, "esp_wifi_start: %s", esp_err_to_name(error));

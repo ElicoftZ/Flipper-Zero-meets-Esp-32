@@ -2,14 +2,14 @@
 #include <string.h>
 #include <furi_hal_memory.h>
 #include <stdlib.h>
-#include <esp_heap_caps.h>
+#include <esp_system.h>
 
 size_t memmgr_get_free_heap(void) {
     return esp_get_free_heap_size();
 }
 
 size_t memmgr_get_total_heap(void) {
-    return heap_caps_get_total_size(MALLOC_CAP_DEFAULT);
+    return furi_hal_memory_sram_total() + furi_hal_psram_total();
 }
 
 size_t memmgr_get_minimum_free_heap(void) {

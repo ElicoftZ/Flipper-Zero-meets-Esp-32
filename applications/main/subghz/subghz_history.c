@@ -2,7 +2,7 @@
 #include <lib/subghz/receiver.h>
 
 #include <furi.h>
-#include <esp_heap_caps.h>
+#include <furi_hal_memory.h>
 #include <furi_hal_diag.h>
 
 #define SUBGHZ_HISTORY_MAX       55
@@ -192,8 +192,8 @@ bool subghz_history_add_to_history(
         /* TEMP diag: capture the heap state whenever a decoded signal is dropped. */
         fw_diag_log(
             "SG hist no free=%u big=%u",
-            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-            (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+            (unsigned)furi_hal_memory_sram_free(),
+            (unsigned)furi_hal_memory_sram_largest());
         return false;
     }
     if(instance->last_index_write >= SUBGHZ_HISTORY_MAX) return false;

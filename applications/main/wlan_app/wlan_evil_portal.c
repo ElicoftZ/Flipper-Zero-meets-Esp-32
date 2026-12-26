@@ -678,8 +678,8 @@ static bool start_http(void) {
         // unterschieden werden kann.
         ESP_LOGE(TAG, "httpd_start failed: %s (0x%x)", esp_err_to_name(herr), (unsigned)herr);
         ESP_LOGE(TAG, "  internal heap: free=%u largest_block=%u",
-                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
-                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+                 (unsigned)furi_hal_memory_sram_free(),
+                 (unsigned)furi_hal_memory_sram_largest());
         return false;
     }
     ESP_LOGI(TAG, "httpd_start OK, handle=%p", s_http);
@@ -1646,9 +1646,9 @@ bool wlan_hal_evil_portal_start(const WlanHalEvilPortalConfig* cfg) {
     furi_record_close(RECORD_BT);
 
     ESP_LOGI(TAG, "start: free internal heap before init: %lu",
-             (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+             (unsigned long)furi_hal_memory_sram_free());
     ESP_LOGI(TAG, "start: largest free internal block: %u",
-             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+             (unsigned)furi_hal_memory_sram_largest());
     // Aufschlüsselung des internen Heaps (Free/Allocated/Largest-Block) ins Log,
     // damit klar wird, wer das interne RAM belegt.
     heap_caps_print_heap_info(MALLOC_CAP_INTERNAL);
