@@ -26,6 +26,8 @@
     (MEMORY_MONITOR_GRAPH_Y_BOTTOM - MEMORY_MONITOR_GRAPH_Y_TOP)
 #define MEMORY_MONITOR_SNAPSHOT_PATH   "/ext/memory_report.txt"
 #define MEMORY_MONITOR_SAVE_STATUS_MS  2000U
+#define MEMORY_MONITOR_EVENT_OWNER     0x01U
+#define MEMORY_MONITOR_EVENT_GATE      0x02U
 
 typedef enum {
     MemoryMonitorPageHeap = 0,
@@ -48,11 +50,16 @@ typedef struct {
     uint16_t task_count;
     uint32_t task_total;
     uint32_t save_status_until;
+    uint32_t seen_owner_changes;
+    uint32_t seen_gate_refusals;
+    FuriHalMemoryHandoverEventType last_event_type;
+    char last_event_owner[FURI_HAL_MEMORY_RADIO_OWNER_NAME_MAX];
     char task_names[MEMORY_MONITOR_MAX_TASKS][MEMORY_MONITOR_TASK_NAME_LEN];
     uint32_t task_stack_free[MEMORY_MONITOR_MAX_TASKS];
     uint16_t history_sram_free[MEMORY_MONITOR_HISTORY_LEN];
     uint16_t history_sram_largest[MEMORY_MONITOR_HISTORY_LEN];
     uint16_t history_psram_free[MEMORY_MONITOR_HISTORY_LEN];
+    uint8_t history_event[MEMORY_MONITOR_HISTORY_LEN];
     FuriHalMemoryReport report;
     FuriHalMemoryRadioCoreReport radio;
 } MemoryMonitorModel;
@@ -204,6 +211,20 @@ static void memory_monitor_draw_dashed_hline(
     }
 }
 
+static void memory_monitor_draw_event_marker(Canvas* canvas, int32_t x, uint8_t flags) {
+    const int32_t top = MEMORY_MONITOR_GRAPH_Y_TOP + 1;
+    if(flags & MEMORY_MONITOR_EVENT_OWNER) {
+        const int32_t dir = (x + 4 <= MEMORY_MONITOR_GRAPH_X_RIGHT) ? 1 : -1;
+        canvas_draw_line(canvas, x, top, x, top + 7);
+        canvas_draw_line(canvas, x, top, x + 3 * dir, top + 2);
+        canvas_draw_line(canvas, x + 3 * dir, top + 2, x, top + 4);
+    }
+    if(flags & MEMORY_MONITOR_EVENT_GATE) {
+        canvas_draw_line(canvas, x - 2, top, x + 2, top + 4);
+        canvas_draw_line(canvas, x - 2, top + 4, x + 2, top);
+    }
+}
+
 static void memory_monitor_draw_graph(Canvas* canvas, const MemoryMonitorModel* model) {
     const FuriHalMemoryReport* report = &model->report;
     canvas_set_font(canvas, FontSecondary);
@@ -287,6 +308,15 @@ static void memory_monitor_draw_graph(Canvas* canvas, const MemoryMonitorModel* 
         }
     }
 
+    /* Handover markers: owner changes and footprint-gate refusals. */
+    for(uint32_t i = 0; i < model->history_count; i++) {
+        const uint32_t idx = memory_monitor_history_index(model, i);
+        const uint8_t flags = model->history_event[idx];
+        if(!flags) continue;
+        const uint32_t age = model->history_count - 1U - i;
+        memory_monitor_draw_event_marker(canvas, memory_monitor_graph_x(age), flags);
+    }
+
     char reserve_label[12];
     snprintf(reserve_label, sizeof(reserve_label), "%uK", (unsigned)reserve_kb);
     int32_t label_y = reserve_y - 2;
@@ -303,6 +333,33 @@ static void memory_monitor_draw_graph(Canvas* canvas, const MemoryMonitorModel* 
         AlignRight,
         AlignBottom,
         reserve_label);
+
+    int32_t latest_event_age = -1;
+    for(uint32_t i = 0; i < model->history_count; i++) {
+        const uint32_t idx = memory_monitor_history_index(model, i);
+        if(model->history_event[idx]) {
+            latest_event_age = (int32_t)(model->history_count - 1U - i);
+        }
+    }
+    if(latest_event_age >= 0) {
+        char event_line[48];
+        const char* owner = model->last_event_owner[0] ? model->last_event_owner : "off";
+        if(model->last_event_type == FuriHalMemoryHandoverGateRefused) {
+            snprintf(
+                event_line,
+                sizeof(event_line),
+                "%lds ago gate %s",
+                (long)latest_event_age,
+                owner);
+        } else {
+            snprintf(event_line, sizeof(event_line), "%lds ago %s", (long)latest_event_age, owner);
+        }
+        size_t len = strlen(event_line);
+        while(len > 0 && canvas_string_width(canvas, event_line) > 124) {
+            event_line[--len] = '\0';
+        }
+        canvas_draw_str(canvas, 2, 16, event_line);
+    }
 
     char footer[24];
     snprintf(footer, sizeof(footer), "Graph 3/%u", (unsigned)MemoryMonitorPageCount);
@@ -698,6 +755,8 @@ View* memory_monitor_get_view(MemoryMonitor* monitor) {
 
 void memory_monitor_reset(MemoryMonitor* monitor) {
     furi_assert(monitor);
+    FuriHalMemoryHandoverReport handover;
+    furi_hal_memory_handover_get(&handover);
     with_view_model(
         monitor->view,
         MemoryMonitorModel * model,
@@ -708,6 +767,11 @@ void memory_monitor_reset(MemoryMonitor* monitor) {
             model->history_count = 0;
             model->save_status = MemoryMonitorSaveStatusNone;
             model->save_status_until = 0;
+            model->seen_owner_changes = handover.owner_changes;
+            model->seen_gate_refusals = handover.gate_refusals;
+            model->last_event_type = handover.last_event_type;
+            model->last_event_owner[0] = '\0';
+            memset(model->history_event, 0, sizeof(model->history_event));
         },
         true);
 }
@@ -720,6 +784,9 @@ void memory_monitor_update(MemoryMonitor* monitor) {
 
     FuriHalMemoryRadioCoreReport radio;
     furi_hal_memory_radio_core_get(&radio);
+
+    FuriHalMemoryHandoverReport handover;
+    furi_hal_memory_handover_get(&handover);
 
     const bool tasks_ok = furi_thread_enumerate(monitor->thread_list);
     const uint32_t now_tick = furi_get_tick();
@@ -742,6 +809,25 @@ void memory_monitor_update(MemoryMonitor* monitor) {
             }
 
             const uint8_t sample_index = model->history_head;
+            uint8_t event_flags = 0;
+            if(handover.owner_changes != model->seen_owner_changes) {
+                event_flags |= MEMORY_MONITOR_EVENT_OWNER;
+            }
+            if(handover.gate_refusals != model->seen_gate_refusals) {
+                event_flags |= MEMORY_MONITOR_EVENT_GATE;
+            }
+            model->seen_owner_changes = handover.owner_changes;
+            model->seen_gate_refusals = handover.gate_refusals;
+            if(event_flags) {
+                model->last_event_type = handover.last_event_type;
+                snprintf(
+                    model->last_event_owner,
+                    sizeof(model->last_event_owner),
+                    "%.*s",
+                    (int)(sizeof(model->last_event_owner) - 1U),
+                    handover.last_owner_name[0] ? handover.last_owner_name : "off");
+            }
+            model->history_event[sample_index] = event_flags;
             model->history_sram_free[sample_index] = sample_sram_free;
             model->history_sram_largest[sample_index] = sample_sram_largest;
             model->history_psram_free[sample_index] = sample_psram_free;

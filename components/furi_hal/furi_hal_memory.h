@@ -259,6 +259,25 @@ typedef struct {
 
 void furi_hal_memory_radio_core_get(FuriHalMemoryRadioCoreReport* report);
 
+/* ---- Radio handover events for the memory graph -------------------------
+ *
+ * Counts the shared-radio owner changes and footprint-gate refusals since
+ * boot, and keeps the latest event label/type for the graph header. The
+ * memory monitor converts these counters into markers on its rolling graph. */
+typedef enum {
+    FuriHalMemoryHandoverOwnerChanged = 0,
+    FuriHalMemoryHandoverGateRefused,
+} FuriHalMemoryHandoverEventType;
+
+typedef struct {
+    uint32_t owner_changes;
+    uint32_t gate_refusals;
+    FuriHalMemoryHandoverEventType last_event_type;
+    char last_owner_name[FURI_HAL_MEMORY_RADIO_OWNER_NAME_MAX];
+} FuriHalMemoryHandoverReport;
+
+void furi_hal_memory_handover_get(FuriHalMemoryHandoverReport* report);
+
 /* ---- PSRAM availability gate -------------------------------------------
  *
  * The T-Embed has 8 MB octal PSRAM; the Cardputer has none. Every helper

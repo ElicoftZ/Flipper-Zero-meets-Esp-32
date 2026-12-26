@@ -15,6 +15,36 @@ static volatile FuriHalMemoryFootprintStatus s_last_footprint_status =
     FuriHalMemoryFootprintOk;
 static FuriHalMemoryFootprintResult s_last_footprint_result;
 
+/* Handover event counters surfaced on the Power > Memory Info graph. */
+static FuriHalMemoryHandoverReport s_handover_report = {.last_owner_name = "off"};
+
+static void handover_copy_owner(char* dst, const char* src) {
+    if(!dst) return;
+    if(!src || !src[0]) src = "off";
+    strncpy(dst, src, FURI_HAL_MEMORY_RADIO_OWNER_NAME_MAX - 1U);
+    dst[FURI_HAL_MEMORY_RADIO_OWNER_NAME_MAX - 1U] = '\0';
+}
+
+#ifdef ESP_PLATFORM
+static portMUX_TYPE s_handover_mux = portMUX_INITIALIZER_UNLOCKED;
+#endif
+
+static void handover_record_event(FuriHalMemoryHandoverEventType type, const char* owner_name) {
+#ifdef ESP_PLATFORM
+    taskENTER_CRITICAL(&s_handover_mux);
+#endif
+    if(type == FuriHalMemoryHandoverOwnerChanged) {
+        s_handover_report.owner_changes++;
+    } else {
+        s_handover_report.gate_refusals++;
+    }
+    s_handover_report.last_event_type = type;
+    handover_copy_owner(s_handover_report.last_owner_name, owner_name);
+#ifdef ESP_PLATFORM
+    taskEXIT_CRITICAL(&s_handover_mux);
+#endif
+}
+
 /* WiFi and BLE radio sessions are serialized by the single radio owner, and
  * both need plain malloc() to prefer internal SRAM for their session lifetime.
  * The mode is tracked with explicit per-session leases rather than raw
@@ -42,6 +72,10 @@ static uint32_t s_radio_core_lease_next = 1U;
 static uint32_t s_radio_core_sequence_next = 1U;
 static uint32_t s_radio_core_recovered = 0U;
 static bool s_radio_core_heap_pinned = false;
+/* Effective owner tracked to detect shared-radio owner transitions. */
+static FuriHalMemoryRadioOwner s_handover_owner = FuriHalMemoryRadioOwnerNone;
+static char s_handover_owner_name[FURI_HAL_MEMORY_RADIO_OWNER_NAME_MAX] = "off";
+static uint32_t s_handover_refcount = 0U;
 
 static const char* radio_core_owner_default_name(FuriHalMemoryRadioOwner owner) {
     switch(owner) {
@@ -129,6 +163,39 @@ static void radio_core_clear_slot_locked(FuriHalMemoryRadioLease* slot) {
     memset(slot, 0, sizeof(*slot));
 }
 
+static bool radio_core_track_owner_locked(
+    char* changed_name,
+    size_t changed_name_size) {
+    const FuriHalMemoryRadioLease* oldest = NULL;
+    uint32_t total = 0;
+    for(size_t i = 0; i < FURI_HAL_MEMORY_RADIO_MAX_SESSIONS; i++) {
+        const FuriHalMemoryRadioLease* slot = &s_radio_core_leases[i];
+        if(slot->session == FURI_HAL_MEMORY_RADIO_SESSION_NONE) continue;
+        total++;
+        if(!oldest || slot->sequence < oldest->sequence) oldest = slot;
+    }
+    const FuriHalMemoryRadioOwner owner =
+        oldest ? oldest->owner : FuriHalMemoryRadioOwnerNone;
+    char name[FURI_HAL_MEMORY_RADIO_OWNER_NAME_MAX] = {0};
+    if(oldest) {
+        radio_core_copy_name(name, oldest->owner_name, oldest->owner);
+    } else {
+        snprintf(name, sizeof(name), "%s", "off");
+    }
+    const bool changed = ((s_handover_refcount > 0U) != (total > 0U)) ||
+                         (s_handover_owner != owner) ||
+                         (strcmp(s_handover_owner_name, name) != 0);
+    s_handover_owner = owner;
+    s_handover_refcount = total;
+    strncpy(s_handover_owner_name, name, sizeof(s_handover_owner_name) - 1U);
+    s_handover_owner_name[sizeof(s_handover_owner_name) - 1U] = '\0';
+    if(changed && changed_name && changed_name_size > 0U) {
+        strncpy(changed_name, name, changed_name_size - 1U);
+        changed_name[changed_name_size - 1U] = '\0';
+    }
+    return changed;
+}
+
 static bool radio_core_release_one(
     FuriHalMemoryRadioSession session,
     const char* reason,
@@ -139,6 +206,8 @@ static bool radio_core_release_one(
     RadioCoreSyncEvents events = {0};
     FuriHalMemoryRadioLease removed = {0};
     bool found = false;
+    bool owner_changed = false;
+    char changed_owner[FURI_HAL_MEMORY_RADIO_OWNER_NAME_MAX] = {0};
     uint32_t remaining = 0;
 
     taskENTER_CRITICAL(&s_radio_core_mux);
@@ -151,7 +220,12 @@ static bool radio_core_release_one(
     }
     radio_core_sync_locked(psram_present, !found, &events);
     remaining = radio_core_count_locked();
+    owner_changed = radio_core_track_owner_locked(changed_owner, sizeof(changed_owner));
     taskEXIT_CRITICAL(&s_radio_core_mux);
+
+    if(owner_changed) {
+        handover_record_event(FuriHalMemoryHandoverOwnerChanged, changed_owner);
+    }
 
     if(events.heap_latch_recovered) {
         FURI_LOG_W(TAG, "radio core: restored stale heap latch after session release");
@@ -178,6 +252,8 @@ FuriHalMemoryRadioSession furi_hal_memory_radio_core_enter(
     RadioCoreSyncEvents events = {0};
     FuriHalMemoryRadioLease* slot = NULL;
     FuriHalMemoryRadioSession session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
+    bool owner_changed = false;
+    char changed_owner[FURI_HAL_MEMORY_RADIO_OWNER_NAME_MAX] = {0};
 
     taskENTER_CRITICAL(&s_radio_core_mux);
     radio_core_sync_locked(psram_present, true, &events);
@@ -203,8 +279,12 @@ FuriHalMemoryRadioSession furi_hal_memory_radio_core_enter(
             radio_core_heap_enable_locked();
         }
     }
+    owner_changed = radio_core_track_owner_locked(changed_owner, sizeof(changed_owner));
     taskEXIT_CRITICAL(&s_radio_core_mux);
 
+    if(owner_changed) {
+        handover_record_event(FuriHalMemoryHandoverOwnerChanged, changed_owner);
+    }
     if(events.heap_latch_recovered) {
         FURI_LOG_W(TAG, "radio core: restored stale heap latch (no active sessions)");
     }
@@ -251,6 +331,8 @@ uint32_t furi_hal_memory_radio_core_recover_stale(
     RadioCoreSyncEvents events = {0};
     uint32_t removed_count = 0;
     uint32_t remaining = 0;
+    bool owner_changed = false;
+    char changed_owner[FURI_HAL_MEMORY_RADIO_OWNER_NAME_MAX] = {0};
     char matched_owner[FURI_HAL_MEMORY_RADIO_OWNER_NAME_MAX] = {0};
     FuriHalMemoryRadioOwner matched_kind = FuriHalMemoryRadioOwnerNone;
 
@@ -276,8 +358,12 @@ uint32_t furi_hal_memory_radio_core_recover_stale(
     if(removed_count) s_radio_core_recovered += removed_count;
     radio_core_sync_locked(psram_present, removed_count == 0, &events);
     remaining = radio_core_count_locked();
+    owner_changed = radio_core_track_owner_locked(changed_owner, sizeof(changed_owner));
     taskEXIT_CRITICAL(&s_radio_core_mux);
 
+    if(owner_changed) {
+        handover_record_event(FuriHalMemoryHandoverOwnerChanged, changed_owner);
+    }
     if(events.heap_latch_recovered) {
         FURI_LOG_W(TAG, "radio core: restored stale heap latch after stale recovery");
     }
@@ -518,6 +604,23 @@ bool furi_hal_memory_footprint_check(
     result->ok = result->status == FuriHalMemoryFootprintOk;
     s_last_footprint_status = result->status;
     s_last_footprint_result = *result;
+    if(!result->ok) {
+        FuriHalMemoryRadioCoreReport radio;
+        furi_hal_memory_radio_core_get(&radio);
+        char owner_name[FURI_HAL_MEMORY_RADIO_OWNER_NAME_MAX] = {0};
+        if(radio.refcount == 0) {
+            handover_copy_owner(owner_name, "off");
+        } else if(radio.owner_name[0]) {
+            handover_copy_owner(owner_name, radio.owner_name);
+        } else if(radio.owner == FuriHalMemoryRadioOwnerWifi) {
+            handover_copy_owner(owner_name, "WiFi");
+        } else if(radio.owner == FuriHalMemoryRadioOwnerBle) {
+            handover_copy_owner(owner_name, "BLE");
+        } else {
+            handover_copy_owner(owner_name, "?");
+        }
+        handover_record_event(FuriHalMemoryHandoverGateRefused, owner_name);
+    }
 
     if(result->ok) {
         if(result->psram_present) {
@@ -585,6 +688,17 @@ bool furi_hal_memory_footprint_check(
 
 FuriHalMemoryFootprintStatus furi_hal_memory_footprint_last_status(void) {
     return s_last_footprint_status;
+}
+
+void furi_hal_memory_handover_get(FuriHalMemoryHandoverReport* report) {
+    if(!report) return;
+#ifdef ESP_PLATFORM
+    taskENTER_CRITICAL(&s_handover_mux);
+#endif
+    *report = s_handover_report;
+#ifdef ESP_PLATFORM
+    taskEXIT_CRITICAL(&s_handover_mux);
+#endif
 }
 
 void furi_hal_memory_footprint_last_result(FuriHalMemoryFootprintResult* result) {
