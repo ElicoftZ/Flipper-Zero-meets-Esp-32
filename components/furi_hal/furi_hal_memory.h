@@ -278,6 +278,38 @@ typedef struct {
 
 void furi_hal_memory_handover_get(FuriHalMemoryHandoverReport* report);
 
+#define FURI_HAL_MEMORY_HANDOVER_EVENT_MAX 16U
+
+typedef struct {
+    uint32_t uptime_s;
+    FuriHalMemoryHandoverEventType type;
+    char owner_name[FURI_HAL_MEMORY_RADIO_OWNER_NAME_MAX];
+} FuriHalMemoryHandoverEvent;
+
+typedef struct {
+    FuriHalMemoryHandoverEvent events[FURI_HAL_MEMORY_HANDOVER_EVENT_MAX];
+    uint8_t head;
+    uint8_t count;
+} FuriHalMemoryHandoverHistory;
+
+void furi_hal_memory_handover_history_snapshot(FuriHalMemoryHandoverHistory* history);
+
+static inline size_t furi_hal_memory_handover_history_count(
+    const FuriHalMemoryHandoverHistory* history) {
+    return history ? history->count : 0U;
+}
+
+/* Fetch an event by newest-first index (0 = most recent event). */
+static inline const FuriHalMemoryHandoverEvent* furi_hal_memory_handover_history_get(
+    const FuriHalMemoryHandoverHistory* history,
+    size_t index) {
+    if(!history || index >= history->count) return NULL;
+    const size_t slot =
+        ((size_t)history->head + FURI_HAL_MEMORY_HANDOVER_EVENT_MAX - 1U - index) %
+        FURI_HAL_MEMORY_HANDOVER_EVENT_MAX;
+    return &history->events[slot];
+}
+
 /* ---- PSRAM availability gate -------------------------------------------
  *
  * The T-Embed has 8 MB octal PSRAM; the Cardputer has none. Every helper

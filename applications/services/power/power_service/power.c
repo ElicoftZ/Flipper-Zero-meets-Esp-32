@@ -366,6 +366,7 @@ static void power_check_low_battery(Power* power) {
 }
 
 static void power_check_sram_warning(Power* power) {
+    const size_t sram_floor = power->settings.sram_warning_floor_bytes;
     PowerSramMonitorResult result;
     power_sram_monitor_check(
         &power->sram_monitor,
@@ -373,7 +374,7 @@ static void power_check_sram_warning(Power* power) {
         furi_ms_to_ticks(POWER_SRAM_WARNING_DELAY_MS),
         furi_hal_memory_sram_free(),
         furi_hal_memory_dma_reserve(),
-        furi_hal_memory_sram_floor(),
+        sram_floor,
         &result);
 
     if(result.warning_activated) {
@@ -394,7 +395,7 @@ static void power_check_sram_warning(Power* power) {
             (unsigned)(report.sram_free / 1024U),
             (unsigned)report.sram_largest,
             (unsigned)report.dma_reserve,
-            (unsigned)furi_hal_memory_sram_floor());
+            (unsigned)sram_floor);
         furi_hal_memory_report_log("low SRAM warning");
 
         NotificationApp* notification = furi_record_open(RECORD_NOTIFICATION);
@@ -418,7 +419,7 @@ static void power_check_sram_warning(Power* power) {
             (unsigned)(report.sram_free / 1024U),
             (unsigned)report.sram_largest,
             (unsigned)report.dma_reserve,
-            (unsigned)furi_hal_memory_sram_floor());
+            (unsigned)sram_floor);
         furi_hal_memory_report_log("low SRAM warning cleared");
     }
 }
@@ -784,6 +785,7 @@ static Power* power_alloc(void) {
     Power* power = malloc(sizeof(Power));
     memset(&power->settings, 0, sizeof(PowerSettings));
     power->settings.auto_poweroff_delay_ms = BOARD_DEFAULT_AUTO_POWEROFF_DELAY_MS;
+    power->settings.sram_warning_floor_bytes = power_settings_sram_warning_floor_default();
     // Pubsub
     power->event_pubsub = furi_pubsub_alloc();
     // State initialization

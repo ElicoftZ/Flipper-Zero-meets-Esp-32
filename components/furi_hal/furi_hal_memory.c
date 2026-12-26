@@ -17,6 +17,11 @@ static FuriHalMemoryFootprintResult s_last_footprint_result;
 
 /* Handover event counters surfaced on the Power > Memory Info graph. */
 static FuriHalMemoryHandoverReport s_handover_report = {.last_owner_name = "off"};
+static FuriHalMemoryHandoverHistory s_handover_history;
+
+/* Provided by furi_hal_power.c; local declaration keeps memory-core host
+ * builds independent of the full power HAL header tree. */
+extern uint32_t furi_hal_power_get_uptime_sec(void);
 
 static void handover_copy_owner(char* dst, const char* src) {
     if(!dst) return;
@@ -30,6 +35,7 @@ static portMUX_TYPE s_handover_mux = portMUX_INITIALIZER_UNLOCKED;
 #endif
 
 static void handover_record_event(FuriHalMemoryHandoverEventType type, const char* owner_name) {
+    const uint32_t uptime_s = furi_hal_power_get_uptime_sec();
 #ifdef ESP_PLATFORM
     taskENTER_CRITICAL(&s_handover_mux);
 #endif
@@ -40,6 +46,15 @@ static void handover_record_event(FuriHalMemoryHandoverEventType type, const cha
     }
     s_handover_report.last_event_type = type;
     handover_copy_owner(s_handover_report.last_owner_name, owner_name);
+    const size_t slot = s_handover_history.head;
+    s_handover_history.events[slot].uptime_s = uptime_s;
+    s_handover_history.events[slot].type = type;
+    handover_copy_owner(s_handover_history.events[slot].owner_name, owner_name);
+    s_handover_history.head =
+        (uint8_t)((slot + 1U) % FURI_HAL_MEMORY_HANDOVER_EVENT_MAX);
+    if(s_handover_history.count < FURI_HAL_MEMORY_HANDOVER_EVENT_MAX) {
+        s_handover_history.count++;
+    }
 #ifdef ESP_PLATFORM
     taskEXIT_CRITICAL(&s_handover_mux);
 #endif
@@ -696,6 +711,17 @@ void furi_hal_memory_handover_get(FuriHalMemoryHandoverReport* report) {
     taskENTER_CRITICAL(&s_handover_mux);
 #endif
     *report = s_handover_report;
+#ifdef ESP_PLATFORM
+    taskEXIT_CRITICAL(&s_handover_mux);
+#endif
+}
+
+void furi_hal_memory_handover_history_snapshot(FuriHalMemoryHandoverHistory* history) {
+    if(!history) return;
+#ifdef ESP_PLATFORM
+    taskENTER_CRITICAL(&s_handover_mux);
+#endif
+    *history = s_handover_history;
 #ifdef ESP_PLATFORM
     taskEXIT_CRITICAL(&s_handover_mux);
 #endif

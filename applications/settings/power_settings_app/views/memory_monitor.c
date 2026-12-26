@@ -25,6 +25,7 @@
 #define MEMORY_MONITOR_GRAPH_HEIGHT \
     (MEMORY_MONITOR_GRAPH_Y_BOTTOM - MEMORY_MONITOR_GRAPH_Y_TOP)
 #define MEMORY_MONITOR_SNAPSHOT_PATH   "/ext/memory_report.txt"
+#define MEMORY_MONITOR_GRAPH_PATH      "/ext/memory_graph.txt"
 #define MEMORY_MONITOR_SAVE_STATUS_MS  2000U
 #define MEMORY_MONITOR_EVENT_OWNER     0x01U
 #define MEMORY_MONITOR_EVENT_GATE      0x02U
@@ -39,6 +40,7 @@ typedef enum {
 typedef enum {
     MemoryMonitorSaveStatusNone = 0,
     MemoryMonitorSaveStatusSaved,
+    MemoryMonitorSaveStatusFailed,
 } MemoryMonitorSaveStatus;
 
 typedef struct {
@@ -60,6 +62,7 @@ typedef struct {
     uint16_t history_sram_largest[MEMORY_MONITOR_HISTORY_LEN];
     uint16_t history_psram_free[MEMORY_MONITOR_HISTORY_LEN];
     uint8_t history_event[MEMORY_MONITOR_HISTORY_LEN];
+    char history_event_owner[MEMORY_MONITOR_HISTORY_LEN][FURI_HAL_MEMORY_RADIO_OWNER_NAME_MAX];
     FuriHalMemoryReport report;
     FuriHalMemoryRadioCoreReport radio;
 } MemoryMonitorModel;
@@ -225,6 +228,20 @@ static void memory_monitor_draw_event_marker(Canvas* canvas, int32_t x, uint8_t 
     }
 }
 
+static uint32_t memory_monitor_graph_scale_kb(const MemoryMonitorModel* model) {
+    /* Auto-scale the SRAM traces to the recent peak (in 8 KB steps, at least
+     * 16 KB) so both the free and the largest-block line stay readable. */
+    uint32_t max_kb = (uint32_t)(model->report.dma_reserve / 1024U);
+    for(uint32_t i = 0; i < model->history_count; i++) {
+        const uint32_t idx = memory_monitor_history_index(model, i);
+        if(model->history_sram_free[idx] > max_kb) max_kb = model->history_sram_free[idx];
+        if(model->history_sram_largest[idx] > max_kb) max_kb = model->history_sram_largest[idx];
+    }
+    uint32_t scale_kb = ((max_kb + 7U) / 8U) * 8U;
+    if(scale_kb < 16U) scale_kb = 16U;
+    return scale_kb;
+}
+
 static void memory_monitor_draw_graph(Canvas* canvas, const MemoryMonitorModel* model) {
     const FuriHalMemoryReport* report = &model->report;
     canvas_set_font(canvas, FontSecondary);
@@ -245,16 +262,7 @@ static void memory_monitor_draw_graph(Canvas* canvas, const MemoryMonitorModel* 
         MEMORY_MONITOR_GRAPH_WIDTH + 1U,
         MEMORY_MONITOR_GRAPH_HEIGHT + 1U);
 
-    /* Auto-scale the SRAM traces to the recent peak (in 8 KB steps, at least
-     * 16 KB) so both the free and the largest-block line stay readable. */
-    uint32_t max_kb = (uint32_t)(report->dma_reserve / 1024U);
-    for(uint32_t i = 0; i < model->history_count; i++) {
-        const uint32_t idx = memory_monitor_history_index(model, i);
-        if(model->history_sram_free[idx] > max_kb) max_kb = model->history_sram_free[idx];
-        if(model->history_sram_largest[idx] > max_kb) max_kb = model->history_sram_largest[idx];
-    }
-    uint32_t scale_kb = ((max_kb + 7U) / 8U) * 8U;
-    if(scale_kb < 16U) scale_kb = 16U;
+    const uint32_t scale_kb = memory_monitor_graph_scale_kb(model);
 
     const uint32_t reserve_kb = (uint32_t)(report->dma_reserve / 1024U);
     const int32_t reserve_y = memory_monitor_graph_y(reserve_kb, scale_kb);
@@ -361,10 +369,16 @@ static void memory_monitor_draw_graph(Canvas* canvas, const MemoryMonitorModel* 
         canvas_draw_str(canvas, 2, 16, event_line);
     }
 
-    char footer[24];
-    snprintf(footer, sizeof(footer), "Graph 3/%u", (unsigned)MemoryMonitorPageCount);
-    canvas_draw_str(canvas, 2, 60, footer);
-    canvas_draw_str_aligned(canvas, 126, 60, AlignRight, AlignBottom, "L/R  Back");
+    if(model->save_status == MemoryMonitorSaveStatusSaved) {
+        canvas_draw_str(canvas, 2, 60, "Saved");
+    } else if(model->save_status == MemoryMonitorSaveStatusFailed) {
+        canvas_draw_str(canvas, 2, 60, "Save failed");
+    } else {
+        char footer[24];
+        snprintf(footer, sizeof(footer), "Graph 3/%u", (unsigned)MemoryMonitorPageCount);
+        canvas_draw_str(canvas, 2, 60, footer);
+        canvas_draw_str_aligned(canvas, 126, 60, AlignRight, AlignBottom, "L/R  Back");
+    }
 }
 
 static void memory_monitor_draw_callback(Canvas* canvas, void* context) {
@@ -641,6 +655,129 @@ static bool memory_monitor_save_snapshot(MemoryMonitor* monitor) {
     return ok;
 }
 
+static bool memory_monitor_save_graph(MemoryMonitor* monitor) {
+    Storage* storage = furi_record_open(RECORD_STORAGE);
+    if(!storage) {
+        FURI_LOG_W(TAG, "graph failed: storage record unavailable");
+        return false;
+    }
+    File* file = storage_file_alloc(storage);
+    if(!file) {
+        FURI_LOG_W(TAG, "graph failed: file allocation failed");
+        furi_record_close(RECORD_STORAGE);
+        return false;
+    }
+
+    bool ok = storage_file_open(
+        file, MEMORY_MONITOR_GRAPH_PATH, FSAM_WRITE, FSOM_CREATE_ALWAYS);
+    if(!ok) {
+        FURI_LOG_W(
+            TAG,
+            "graph open failed: %s: %s",
+            MEMORY_MONITOR_GRAPH_PATH,
+            storage_file_get_error_desc(file));
+        storage_file_close(file);
+        storage_file_free(file);
+        furi_record_close(RECORD_STORAGE);
+        return false;
+    }
+
+    with_view_model(
+        monitor->view,
+        MemoryMonitorModel * model,
+        {
+            const uint32_t scale_kb = memory_monitor_graph_scale_kb(model);
+            const uint32_t reserve_kb = (uint32_t)(model->report.dma_reserve / 1024U);
+            if(ok) {
+                ok = memory_monitor_snapshot_line(
+                    file,
+                    "Memory graph history\n"
+                    "====================\n"
+                    "auto_scale_kb=%u\n"
+                    "reserve_kb=%u\n"
+                    "samples=%u (newest first)\n",
+                    (unsigned)scale_kb,
+                    (unsigned)reserve_kb,
+                    (unsigned)model->history_count);
+            }
+            for(uint32_t age = 0; ok && age < model->history_count; age++) {
+                const uint32_t chronological = model->history_count - 1U - age;
+                const uint32_t idx = memory_monitor_history_index(model, chronological);
+                ok = memory_monitor_snapshot_line(
+                    file,
+                    "age=%lus sram_free_kb=%u sram_largest_kb=%u psram_free_kb=%u\n",
+                    (unsigned long)age,
+                    (unsigned)model->history_sram_free[idx],
+                    (unsigned)model->history_sram_largest[idx],
+                    (unsigned)model->history_psram_free[idx]);
+            }
+
+            uint32_t marker_total = 0;
+            for(uint32_t i = 0; i < model->history_count; i++) {
+                const uint32_t idx = memory_monitor_history_index(model, i);
+                if(model->history_event[idx] & MEMORY_MONITOR_EVENT_OWNER) marker_total++;
+                if(model->history_event[idx] & MEMORY_MONITOR_EVENT_GATE) marker_total++;
+            }
+            if(ok) {
+                ok = memory_monitor_snapshot_line(
+                    file, "\nHandover markers: %lu\n", (unsigned long)marker_total);
+            }
+            if(ok && marker_total == 0U) {
+                ok = memory_monitor_snapshot_line(file, "(none)\n");
+            }
+            for(uint32_t age = 0; ok && age < model->history_count; age++) {
+                const uint32_t chronological = model->history_count - 1U - age;
+                const uint32_t idx = memory_monitor_history_index(model, chronological);
+                const uint8_t flags = model->history_event[idx];
+                if(!flags) continue;
+                const char* owner = model->history_event_owner[idx][0] ?
+                                        model->history_event_owner[idx] :
+                                        "off";
+                if(flags & MEMORY_MONITOR_EVENT_OWNER) {
+                    ok = memory_monitor_snapshot_line(
+                        file,
+                        "age=%lus type=owner owner=%s\n",
+                        (unsigned long)age,
+                        owner);
+                }
+                if(ok && (flags & MEMORY_MONITOR_EVENT_GATE)) {
+                    ok = memory_monitor_snapshot_line(
+                        file,
+                        "age=%lus type=gate owner=%s\n",
+                        (unsigned long)age,
+                        owner);
+                }
+            }
+        },
+        false);
+
+    if(!ok) {
+        FURI_LOG_W(
+            TAG,
+            "graph write failed: %s: %s",
+            MEMORY_MONITOR_GRAPH_PATH,
+            storage_file_get_error_desc(file));
+    } else if(!storage_file_sync(file)) {
+        ok = false;
+        FURI_LOG_W(
+            TAG,
+            "graph sync failed: %s: %s",
+            MEMORY_MONITOR_GRAPH_PATH,
+            storage_file_get_error_desc(file));
+    }
+    if(!storage_file_close(file) && ok) {
+        ok = false;
+        FURI_LOG_W(
+            TAG,
+            "graph close failed: %s: %s",
+            MEMORY_MONITOR_GRAPH_PATH,
+            storage_file_get_error_desc(file));
+    }
+    storage_file_free(file);
+    furi_record_close(RECORD_STORAGE);
+    return ok;
+}
+
 static bool memory_monitor_input_callback(InputEvent* event, void* context) {
     furi_assert(context);
     MemoryMonitor* monitor = context;
@@ -671,15 +808,15 @@ static bool memory_monitor_input_callback(InputEvent* event, void* context) {
     }
 
     if(event->type == InputTypeShort && event->key == InputKeyOk) {
-        bool heap_page = false;
+        uint8_t page = MemoryMonitorPageCount;
         with_view_model(
             monitor->view,
             MemoryMonitorModel * model,
             {
-                heap_page = model->page == MemoryMonitorPageHeap;
+                page = model->page;
             },
             false);
-        if(heap_page) {
+        if(page == MemoryMonitorPageHeap) {
             const bool saved = memory_monitor_save_snapshot(monitor);
             with_view_model(
                 monitor->view,
@@ -693,6 +830,20 @@ static bool memory_monitor_input_callback(InputEvent* event, void* context) {
                         model->save_status = MemoryMonitorSaveStatusNone;
                         model->save_status_until = 0;
                     }
+                },
+                true);
+            return true;
+        }
+        if(page == MemoryMonitorPageGraph) {
+            const bool saved = memory_monitor_save_graph(monitor);
+            with_view_model(
+                monitor->view,
+                MemoryMonitorModel * model,
+                {
+                    model->save_status =
+                        saved ? MemoryMonitorSaveStatusSaved : MemoryMonitorSaveStatusFailed;
+                    model->save_status_until =
+                        furi_get_tick() + furi_ms_to_ticks(MEMORY_MONITOR_SAVE_STATUS_MS);
                 },
                 true);
             return true;
@@ -772,6 +923,7 @@ void memory_monitor_reset(MemoryMonitor* monitor) {
             model->last_event_type = handover.last_event_type;
             model->last_event_owner[0] = '\0';
             memset(model->history_event, 0, sizeof(model->history_event));
+            memset(model->history_event_owner, 0, sizeof(model->history_event_owner));
         },
         true);
 }
@@ -826,6 +978,14 @@ void memory_monitor_update(MemoryMonitor* monitor) {
                     "%.*s",
                     (int)(sizeof(model->last_event_owner) - 1U),
                     handover.last_owner_name[0] ? handover.last_owner_name : "off");
+                snprintf(
+                    model->history_event_owner[sample_index],
+                    sizeof(model->history_event_owner[sample_index]),
+                    "%.*s",
+                    (int)(sizeof(model->history_event_owner[sample_index]) - 1U),
+                    handover.last_owner_name[0] ? handover.last_owner_name : "off");
+            } else {
+                model->history_event_owner[sample_index][0] = '\0';
             }
             model->history_event[sample_index] = event_flags;
             model->history_sram_free[sample_index] = sample_sram_free;
