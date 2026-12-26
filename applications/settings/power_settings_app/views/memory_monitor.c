@@ -3,10 +3,13 @@
 #include <furi.h>
 #include <gui/elements.h>
 #include <furi_hal_memory.h>
+#include <storage/storage.h>
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
+#define TAG "MemoryMonitor"
 #define MEMORY_MONITOR_MAX_TASKS       48U
 #define MEMORY_MONITOR_VISIBLE_TASKS   5U
 #define MEMORY_MONITOR_TASK_NAME_LEN   18U
@@ -21,6 +24,8 @@
     (MEMORY_MONITOR_GRAPH_X_RIGHT - MEMORY_MONITOR_GRAPH_X_LEFT)
 #define MEMORY_MONITOR_GRAPH_HEIGHT \
     (MEMORY_MONITOR_GRAPH_Y_BOTTOM - MEMORY_MONITOR_GRAPH_Y_TOP)
+#define MEMORY_MONITOR_SNAPSHOT_PATH   "/ext/memory_report.txt"
+#define MEMORY_MONITOR_SAVE_STATUS_MS  2000U
 
 typedef enum {
     MemoryMonitorPageHeap = 0,
@@ -29,13 +34,20 @@ typedef enum {
     MemoryMonitorPageCount,
 } MemoryMonitorPage;
 
+typedef enum {
+    MemoryMonitorSaveStatusNone = 0,
+    MemoryMonitorSaveStatusSaved,
+} MemoryMonitorSaveStatus;
+
 typedef struct {
     uint8_t page;
     uint8_t scroll;
     uint8_t history_head;
     uint8_t history_count;
+    uint8_t save_status;
     uint16_t task_count;
     uint32_t task_total;
+    uint32_t save_status_until;
     char task_names[MEMORY_MONITOR_MAX_TASKS][MEMORY_MONITOR_TASK_NAME_LEN];
     uint32_t task_stack_free[MEMORY_MONITOR_MAX_TASKS];
     uint16_t history_sram_free[MEMORY_MONITOR_HISTORY_LEN];
@@ -113,6 +125,10 @@ static void memory_monitor_draw_heap(Canvas* canvas, const MemoryMonitorModel* m
     for(size_t i = 0; i < 5U; i++) {
         canvas_draw_str(
             canvas, 2, MEMORY_MONITOR_FIRST_ROW_Y + (int32_t)i * MEMORY_MONITOR_ROW_HEIGHT, lines[i]);
+    }
+
+    if(model->save_status == MemoryMonitorSaveStatusSaved) {
+        canvas_draw_str(canvas, 2, 60, "Saved");
     }
 }
 
@@ -342,8 +358,230 @@ static void memory_monitor_draw_callback(Canvas* canvas, void* context) {
         memory_monitor_draw_tasks(canvas, model);
     }
 
-    elements_button_center(
-        canvas, model->page == MemoryMonitorPageHeap ? "Tasks" : "Graph");
+    elements_button_center(canvas, model->page == MemoryMonitorPageHeap ? "Save" : "Graph");
+}
+
+static const char* memory_monitor_radio_kind_text(FuriHalMemoryRadioOwner owner) {
+    switch(owner) {
+    case FuriHalMemoryRadioOwnerWifi:
+        return "WiFi";
+    case FuriHalMemoryRadioOwnerBle:
+        return "BLE";
+    default:
+        return "none";
+    }
+}
+
+static bool memory_monitor_snapshot_line(File* file, const char* format, ...) {
+    char line[192];
+    va_list args;
+    va_start(args, format);
+    const int written = vsnprintf(line, sizeof(line), format, args);
+    va_end(args);
+    if(written <= 0) return false;
+    const size_t length = (size_t)written < sizeof(line) ? (size_t)written : sizeof(line) - 1U;
+    return storage_file_write(file, line, length) == length;
+}
+
+static bool memory_monitor_save_snapshot(MemoryMonitor* monitor) {
+    FuriHalMemoryReport report;
+    furi_hal_memory_get_report(&report);
+    FuriHalMemoryRadioCoreReport radio;
+    furi_hal_memory_radio_core_get(&radio);
+    const bool threads_ok = furi_thread_enumerate(monitor->thread_list);
+
+    Storage* storage = furi_record_open(RECORD_STORAGE);
+    if(!storage) {
+        FURI_LOG_W(TAG, "snapshot failed: storage record unavailable");
+        return false;
+    }
+    File* file = storage_file_alloc(storage);
+    if(!file) {
+        FURI_LOG_W(TAG, "snapshot failed: file allocation failed");
+        furi_record_close(RECORD_STORAGE);
+        return false;
+    }
+
+    bool ok = storage_file_open(
+        file, MEMORY_MONITOR_SNAPSHOT_PATH, FSAM_WRITE, FSOM_CREATE_ALWAYS);
+    if(!ok) {
+        FURI_LOG_W(
+            TAG,
+            "snapshot open failed: %s: %s",
+            MEMORY_MONITOR_SNAPSHOT_PATH,
+            storage_file_get_error_desc(file));
+        storage_file_close(file);
+        storage_file_free(file);
+        furi_record_close(RECORD_STORAGE);
+        return false;
+    }
+
+    char formatted[192];
+    furi_hal_memory_report_format(&report, formatted, sizeof(formatted));
+    if(ok) {
+        ok = memory_monitor_snapshot_line(
+            file, "Memory report snapshot\n========================\n%s\n", formatted);
+    }
+
+    if(ok) ok = memory_monitor_snapshot_line(file, "\nMemory report values\n");
+    if(ok) {
+        ok = memory_monitor_snapshot_line(
+            file,
+            "SRAM free: %u B (%u KB)\n",
+            (unsigned)report.sram_free,
+            (unsigned)(report.sram_free / 1024U));
+    }
+    if(ok) {
+        ok = memory_monitor_snapshot_line(
+            file,
+            "SRAM largest: %u B (%u KB)\n",
+            (unsigned)report.sram_largest,
+            (unsigned)(report.sram_largest / 1024U));
+    }
+    if(ok) {
+        ok = memory_monitor_snapshot_line(
+            file,
+            "SRAM total: %u B (%u KB)\n",
+            (unsigned)report.sram_total,
+            (unsigned)(report.sram_total / 1024U));
+    }
+    if(ok) {
+        ok = memory_monitor_snapshot_line(
+            file,
+            "SRAM budget: %u B (%u KB)\n",
+            (unsigned)report.sram_budget,
+            (unsigned)(report.sram_budget / 1024U));
+    }
+    if(ok) {
+        ok = memory_monitor_snapshot_line(
+            file,
+            "DMA reserve: %u B (%u KB)\n",
+            (unsigned)report.dma_reserve,
+            (unsigned)(report.dma_reserve / 1024U));
+    }
+    if(ok) {
+        ok = memory_monitor_snapshot_line(
+            file, "Reserve ok: %s\n", report.reserve_ok ? "yes" : "no");
+    }
+    if(ok) {
+        ok = memory_monitor_snapshot_line(
+            file, "PSRAM present: %s\n", report.psram_present ? "yes" : "no");
+    }
+    if(ok) {
+        ok = memory_monitor_snapshot_line(
+            file,
+            "PSRAM free: %u B (%u KB)\n",
+            (unsigned)report.psram_free,
+            (unsigned)(report.psram_free / 1024U));
+    }
+    if(ok) {
+        ok = memory_monitor_snapshot_line(
+            file,
+            "PSRAM largest: %u B (%u KB)\n",
+            (unsigned)report.psram_largest,
+            (unsigned)(report.psram_largest / 1024U));
+    }
+    if(ok) {
+        ok = memory_monitor_snapshot_line(
+            file,
+            "PSRAM total: %u B (%u KB)\n",
+            (unsigned)report.psram_total,
+            (unsigned)(report.psram_total / 1024U));
+    }
+    if(ok) {
+        ok = memory_monitor_snapshot_line(
+            file,
+            "radio_core_owner: %s\n",
+            report.radio_core_owner[0] ? report.radio_core_owner : "none");
+    }
+    if(ok) {
+        ok = memory_monitor_snapshot_line(
+            file, "radio_core_refcount: %u\n", (unsigned)report.radio_core_refcount);
+    }
+
+    if(ok) ok = memory_monitor_snapshot_line(file, "\nRadio core\n");
+    if(ok) {
+        ok = memory_monitor_snapshot_line(
+            file,
+            "owner: %s (%s)\n",
+            radio.owner_name[0] ? radio.owner_name : "none",
+            memory_monitor_radio_kind_text(radio.owner));
+    }
+    if(ok) {
+        ok = memory_monitor_snapshot_line(
+            file,
+            "refcount: %u (wifi=%u ble=%u)\n",
+            (unsigned)radio.refcount,
+            (unsigned)radio.wifi_refcount,
+            (unsigned)radio.ble_refcount);
+    }
+    if(ok) {
+        ok = memory_monitor_snapshot_line(
+            file,
+            "pins_internal_sram: %s\n",
+            radio.pins_internal_sram ? "yes" : "no");
+    }
+    if(ok) {
+        ok = memory_monitor_snapshot_line(
+            file,
+            "wifi_core_active: %s, ble_core_active: %s\n",
+            radio.wifi_core_active ? "yes" : "no",
+            radio.ble_core_active ? "yes" : "no");
+    }
+    if(ok) {
+        ok = memory_monitor_snapshot_line(
+            file, "recovered_sessions: %u\n", (unsigned)radio.recovered_sessions);
+    }
+
+    if(ok) {
+        if(threads_ok) {
+            const size_t count = furi_thread_list_size(monitor->thread_list);
+            ok = memory_monitor_snapshot_line(file, "\nThreads: %u\n", (unsigned)count);
+            for(size_t i = 0; ok && i < count; i++) {
+                const FuriThreadListItem* item =
+                    furi_thread_list_get_at(monitor->thread_list, i);
+                const char* name = (item && item->name) ? item->name : "?";
+                const char* state = (item && item->state) ? item->state : "?";
+                ok = memory_monitor_snapshot_line(
+                    file,
+                    "  %-18.18s min_free=%lu stack=%lu state=%.12s prio=%d\n",
+                    name,
+                    (unsigned long)(item ? item->stack_min_free : 0U),
+                    (unsigned long)(item ? item->stack_size : 0U),
+                    state,
+                    item ? (int)item->priority : -1);
+            }
+        } else {
+            FURI_LOG_W(TAG, "snapshot: thread enumeration failed");
+            ok = memory_monitor_snapshot_line(file, "\nThreads: unavailable\n");
+        }
+    }
+
+    if(!ok) {
+        FURI_LOG_W(
+            TAG,
+            "snapshot write failed: %s: %s",
+            MEMORY_MONITOR_SNAPSHOT_PATH,
+            storage_file_get_error_desc(file));
+    } else if(!storage_file_sync(file)) {
+        ok = false;
+        FURI_LOG_W(
+            TAG,
+            "snapshot sync failed: %s: %s",
+            MEMORY_MONITOR_SNAPSHOT_PATH,
+            storage_file_get_error_desc(file));
+    }
+    if(!storage_file_close(file) && ok) {
+        ok = false;
+        FURI_LOG_W(
+            TAG,
+            "snapshot close failed: %s: %s",
+            MEMORY_MONITOR_SNAPSHOT_PATH,
+            storage_file_get_error_desc(file));
+    }
+    storage_file_free(file);
+    furi_record_close(RECORD_STORAGE);
+    return ok;
 }
 
 static bool memory_monitor_input_callback(InputEvent* event, void* context) {
@@ -373,6 +611,35 @@ static bool memory_monitor_input_callback(InputEvent* event, void* context) {
             },
             true);
         return consumed;
+    }
+
+    if(event->type == InputTypeShort && event->key == InputKeyOk) {
+        bool heap_page = false;
+        with_view_model(
+            monitor->view,
+            MemoryMonitorModel * model,
+            {
+                heap_page = model->page == MemoryMonitorPageHeap;
+            },
+            false);
+        if(heap_page) {
+            const bool saved = memory_monitor_save_snapshot(monitor);
+            with_view_model(
+                monitor->view,
+                MemoryMonitorModel * model,
+                {
+                    if(saved) {
+                        model->save_status = MemoryMonitorSaveStatusSaved;
+                        model->save_status_until =
+                            furi_get_tick() + furi_ms_to_ticks(MEMORY_MONITOR_SAVE_STATUS_MS);
+                    } else {
+                        model->save_status = MemoryMonitorSaveStatusNone;
+                        model->save_status_until = 0;
+                    }
+                },
+                true);
+            return true;
+        }
     }
 
     if(event->type == InputTypeShort &&
@@ -439,6 +706,8 @@ void memory_monitor_reset(MemoryMonitor* monitor) {
             model->scroll = 0;
             model->history_head = 0;
             model->history_count = 0;
+            model->save_status = MemoryMonitorSaveStatusNone;
+            model->save_status_until = 0;
         },
         true);
 }
@@ -453,6 +722,7 @@ void memory_monitor_update(MemoryMonitor* monitor) {
     furi_hal_memory_radio_core_get(&radio);
 
     const bool tasks_ok = furi_thread_enumerate(monitor->thread_list);
+    const uint32_t now_tick = furi_get_tick();
     const uint16_t sample_sram_free = memory_monitor_kb_u16(report.sram_free);
     const uint16_t sample_sram_largest = memory_monitor_kb_u16(report.sram_largest);
     const uint16_t sample_psram_free =
@@ -464,6 +734,12 @@ void memory_monitor_update(MemoryMonitor* monitor) {
         {
             model->report = report;
             model->radio = radio;
+
+            if(model->save_status != MemoryMonitorSaveStatusNone &&
+               (int32_t)(now_tick - model->save_status_until) >= 0) {
+                model->save_status = MemoryMonitorSaveStatusNone;
+                model->save_status_until = 0;
+            }
 
             const uint8_t sample_index = model->history_head;
             model->history_sram_free[sample_index] = sample_sram_free;

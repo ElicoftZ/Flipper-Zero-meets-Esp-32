@@ -7,6 +7,7 @@ App(
         "gui",
         "power",
         "locale",
+        "storage",
     ],
     flags=["InsomniaSafe"],
     stack_size=2 * 1024,
