@@ -42,25 +42,6 @@ static void wlan_app_tick_event_callback(void* context) {
     scene_manager_handle_tick_event(app->scene_manager);
 }
 
-static void wlan_app_show_unavailable(const char* text) {
-    DialogsApp* dialogs = furi_record_open(RECORD_DIALOGS);
-    DialogMessage* msg = dialog_message_alloc();
-    if(msg) {
-        dialog_message_set_header(msg, "WiFi Unavailable", 64, 8, AlignCenter, AlignTop);
-        dialog_message_set_text(
-            msg,
-            text ? text : "Not enough free RAM.\nReboot, or close other\nradio apps first.",
-            64,
-            34,
-            AlignCenter,
-            AlignCenter);
-        dialog_message_set_buttons(msg, NULL, NULL, "OK");
-        dialog_message_show(dialogs, msg);
-        dialog_message_free(msg);
-    }
-    furi_record_close(RECORD_DIALOGS);
-}
-
 static WlanApp* wlan_app_alloc(void) {
     bool used_psram = false;
     WlanApp* app =
@@ -565,15 +546,12 @@ int32_t wlan_app(void* args) {
             WLAN_APP_MIN_LARGEST_INTERNAL, WLAN_APP_PSRAM_MIN_LARGEST_INTERNAL),
     };
     FuriHalMemoryFootprintResult footprint_result;
-    char refusal[128];
     if(!furi_hal_memory_footprint_check(&footprint, &footprint_result)) {
-        furi_hal_memory_footprint_format_refusal(
-            &footprint_result, refusal, sizeof(refusal));
         FURI_LOG_W(
             "WlanApp",
             "launch refused by memory gate: %s",
             furi_hal_memory_footprint_status_text(footprint_result.status));
-        wlan_app_show_unavailable(refusal);
+        dialog_message_show_not_enough_ram("WiFi Unavailable");
         /* Nothing one-way has happened yet — hand the radio back to BT and
          * return instead of rebooting the device. */
         wlan_hal_stop();
@@ -582,10 +560,8 @@ int32_t wlan_app(void* args) {
 
     WlanApp* app = wlan_app_alloc();
     if(!app) {
-        furi_hal_memory_footprint_format_refusal(
-            &footprint_result, refusal, sizeof(refusal));
         FURI_LOG_W("WlanApp", "app allocation failed after RAM gate passed");
-        wlan_app_show_unavailable(refusal);
+        dialog_message_show_not_enough_ram("WiFi Unavailable");
         wlan_hal_stop();
         return 0;
     }

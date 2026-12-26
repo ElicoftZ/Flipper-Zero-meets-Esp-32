@@ -69,26 +69,6 @@ static bool python_app_have_ram(FuriHalMemoryFootprintResult* result) {
     return furi_hal_memory_footprint_check(&footprint, result);
 }
 
-static void python_app_show_low_ram(const FuriHalMemoryFootprintResult* result) {
-    char text[128];
-    if(result) {
-        furi_hal_memory_footprint_format_refusal(result, text, sizeof(text));
-    } else {
-        snprintf(
-            text,
-            sizeof(text),
-            "Not enough free RAM to\nstart MicroPython.\nClose apps and retry.");
-    }
-    DialogsApp* dialogs = furi_record_open(RECORD_DIALOGS);
-    DialogMessage* message = dialog_message_alloc();
-    dialog_message_set_header(message, "Python Unavailable", 64, 8, AlignCenter, AlignTop);
-    dialog_message_set_text(message, text, 64, 34, AlignCenter, AlignCenter);
-    dialog_message_set_buttons(message, NULL, NULL, "OK");
-    dialog_message_show(dialogs, message);
-    dialog_message_free(message);
-    furi_record_close(RECORD_DIALOGS);
-}
-
 static bool python_app_ends_with_py(const char* name) {
     const size_t length = strlen(name);
     if(length < 4) return false;
@@ -243,7 +223,7 @@ int32_t python_app(void* p) {
             TAG,
             "launch refused by memory gate: %s",
             furi_hal_memory_footprint_status_text(ram_result.status));
-        python_app_show_low_ram(&ram_result);
+        dialog_message_show_not_enough_ram("Python Unavailable");
         bt_resume_after_heavy_app();
         return 0;
     }
@@ -253,7 +233,7 @@ int32_t python_app(void* p) {
         furi_hal_psram_calloc_gate(1, sizeof(PythonApp), 1, &app_psram, NULL, NULL);
     if(!app) {
         FURI_LOG_W(TAG, "PythonApp alloc (%u B) failed", (unsigned)sizeof(PythonApp));
-        python_app_show_low_ram(&ram_result);
+        dialog_message_show_not_enough_ram("Python Unavailable");
         bt_resume_after_heavy_app();
         return 0;
     }
@@ -286,7 +266,7 @@ int32_t python_app(void* p) {
         if(app->input) furi_record_close(RECORD_INPUT_EVENTS);
         if(app->gui) furi_record_close(RECORD_GUI);
         furi_hal_psram_free(app);
-        python_app_show_low_ram(&ram_result);
+        dialog_message_show_not_enough_ram("Python Unavailable");
         bt_resume_after_heavy_app();
         return 0;
     }

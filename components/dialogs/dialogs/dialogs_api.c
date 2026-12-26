@@ -1,4 +1,6 @@
 #include "dialogs_message.h"
+#include <furi_hal_memory.h>
+#include <stdio.h>
 #include <toolbox/api_lock.h>
 #include <assets_icons.h>
 #include <storage/storage.h>
@@ -100,4 +102,48 @@ void dialog_message_show_storage_error(DialogsApp* context, const char* error_te
     dialog_message_set_buttons(message, "Back", NULL, NULL);
     dialog_message_show(context, message);
     dialog_message_free(message);
+}
+
+/****************** Not enough RAM ******************/
+
+void dialog_message_show_not_enough_ram(const char* title) {
+    if(!furi_record_exists(RECORD_DIALOGS)) return;
+
+    char text[128];
+    const unsigned sram_free_kb = (unsigned)(furi_hal_memory_sram_free() / 1024U);
+    const unsigned sram_largest_kb = (unsigned)(furi_hal_memory_sram_largest() / 1024U);
+    if(furi_hal_psram_available()) {
+        snprintf(
+            text,
+            sizeof(text),
+            "Not enough RAM\nSRAM %u/%u KB free/max\nPSRAM %u/%u KB free/max",
+            sram_free_kb,
+            sram_largest_kb,
+            (unsigned)(furi_hal_psram_free_size() / 1024U),
+            (unsigned)(furi_hal_psram_largest() / 1024U));
+    } else {
+        snprintf(
+            text,
+            sizeof(text),
+            "Not enough RAM\nSRAM %u/%u KB free/max\nPSRAM: none",
+            sram_free_kb,
+            sram_largest_kb);
+    }
+
+    DialogsApp* dialogs = furi_record_open(RECORD_DIALOGS);
+    DialogMessage* message = dialog_message_alloc();
+    if(message) {
+        dialog_message_set_header(
+            message,
+            (title && title[0]) ? title : "Not enough RAM",
+            64,
+            8,
+            AlignCenter,
+            AlignTop);
+        dialog_message_set_text(message, text, 64, 34, AlignCenter, AlignCenter);
+        dialog_message_set_buttons(message, NULL, NULL, "OK");
+        dialog_message_show(dialogs, message);
+        dialog_message_free(message);
+    }
+    furi_record_close(RECORD_DIALOGS);
 }

@@ -8,8 +8,23 @@
 #include <esp_event.h>
 #include <esp_log.h>
 #include <furi_hal_memory.h>
+#include <dialogs/dialogs.h>
 
 #define TAG "EspNowSniff"
+
+static void esp_now_show_init_error(void) {
+    DialogsApp* dialogs = furi_record_open(RECORD_DIALOGS);
+    DialogMessage* message = dialog_message_alloc();
+    if(message) {
+        dialog_message_set_header(message, "ESP-Now", 64, 8, AlignCenter, AlignTop);
+        dialog_message_set_text(
+            message, "WiFi/ESP-NOW init\nfailed.", 64, 34, AlignCenter, AlignCenter);
+        dialog_message_set_buttons(message, NULL, NULL, "OK");
+        dialog_message_show(dialogs, message);
+        dialog_message_free(message);
+    }
+    furi_record_close(RECORD_DIALOGS);
+}
 
 static EspNowApp* g_app = NULL;
 static bool g_bt_was_on = false;
@@ -63,7 +78,7 @@ static void esp_now_sniff_start(EspNowApp* app) {
             bt_start_stack_async(bt);
             furi_record_close(RECORD_BT);
         }
-        esp_now_show_error("ESP-Now", "Not enough RAM for WiFi.\nClose apps or retry.");
+        dialog_message_show_not_enough_ram("ESP-Now");
         return;
     }
 
@@ -108,10 +123,11 @@ static void esp_now_sniff_start(EspNowApp* app) {
             bt_start_stack_async(bt);
             furi_record_close(RECORD_BT);
         }
-        esp_now_show_error(
-            "ESP-Now",
-            err == ESP_ERR_NO_MEM ? "Not enough RAM for WiFi.\nClose apps or retry." :
-                                    "WiFi/ESP-NOW init failed.");
+        if(err == ESP_ERR_NO_MEM) {
+            dialog_message_show_not_enough_ram("ESP-Now");
+        } else {
+            esp_now_show_init_error();
+        }
         return;
     }
 

@@ -793,6 +793,7 @@ static const struct sym_entry firmware_api_table[] = {
     { .hash = 0xa8aae512, .address = (uint32_t)scene_manager_stop }, /* scene_manager_stop */
     { .hash = 0xa8f4232a, .address = (uint32_t)__paritysi2 }, /* __paritysi2 */
     { .hash = 0xa9c23ff0, .address = (uint32_t)furi_hal_hid_is_connected }, /* furi_hal_hid_is_connected */
+    { .hash = 0xa9d12dad, .address = (uint32_t)dialog_message_show_not_enough_ram }, /* dialog_message_show_not_enough_ram */
     { .hash = 0xa9e82298, .address = (uint32_t)furi_thread_alloc_ex }, /* furi_thread_alloc_ex */
     { .hash = 0xa9e95939, .address = (uint32_t)subghz_devices_get_rssi }, /* subghz_devices_get_rssi */
     { .hash = 0xa9f02c63, .address = (uint32_t)__divdf3 }, /* __divdf3 */
@@ -1101,9 +1102,9 @@ static const struct sym_entry firmware_api_table[] = {
     { .hash = 0xf5cbc8a5, .address = (uint32_t)cli_registry_delete_command }, /* cli_registry_delete_command */
     { .hash = 0xf5e616f3, .address = (uint32_t)calloc }, /* calloc */
     { .hash = 0xf64d7879, .address = (uint32_t)mjs_get_bool }, /* mjs_get_bool */
-    { .hash = 0xf6f3918f, .address = (uint32_t)furi_hal_speaker_pcm_set_sample_rate }, /* furi_hal_speaker_pcm_set_sample_rate */
     { .hash = 0xf696f6d9, .address = (uint32_t)furi_string_set_char }, /* furi_string_set_char */
     { .hash = 0xf69ff222, .address = (uint32_t)furi_string_set_strn }, /* furi_string_set_strn */
+    { .hash = 0xf6f3918f, .address = (uint32_t)furi_hal_speaker_pcm_set_sample_rate }, /* furi_hal_speaker_pcm_set_sample_rate */
     { .hash = 0xf743cca9, .address = (uint32_t)mjs_set_errorf }, /* mjs_set_errorf */
     { .hash = 0xf7c8ff49, .address = (uint32_t)&message_green_0 }, /* message_green_0 */
     { .hash = 0xf7d65020, .address = (uint32_t)furi_string_push_back }, /* furi_string_push_back */

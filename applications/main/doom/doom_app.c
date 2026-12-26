@@ -180,25 +180,6 @@ static bool doom_have_ram(FuriHalMemoryFootprintResult* result) {
     return furi_hal_memory_footprint_check(&footprint, result);
 }
 
-static void doom_show_low_ram(const FuriHalMemoryFootprintResult* result) {
-    char text[128];
-    if(result) {
-        furi_hal_memory_footprint_format_refusal(result, text, sizeof(text));
-    } else {
-        snprintf(text, sizeof(text), "Not enough RAM to run.\nClose apps or reboot.");
-    }
-    DialogsApp* dialogs = furi_record_open(RECORD_DIALOGS);
-    DialogMessage* msg = dialog_message_alloc();
-    if(msg) {
-        dialog_message_set_header(msg, "Doom", 64, 2, AlignCenter, AlignTop);
-        dialog_message_set_text(msg, text, 64, 32, AlignCenter, AlignCenter);
-        dialog_message_set_buttons(msg, NULL, NULL, "OK");
-        dialog_message_show(dialogs, msg);
-        dialog_message_free(msg);
-    }
-    furi_record_close(RECORD_DIALOGS);
-}
-
 int32_t doom_app(void* p) {
     UNUSED(p);
 
@@ -206,7 +187,7 @@ int32_t doom_app(void* p) {
      * allocation or an incomplete zone init on a tight/no-PSRAM board. */
     FuriHalMemoryFootprintResult ram_result;
     if(!doom_have_ram(&ram_result)) {
-        doom_show_low_ram(&ram_result);
+        dialog_message_show_not_enough_ram("Doom");
         return 0;
     }
 
@@ -243,7 +224,7 @@ int32_t doom_app(void* p) {
     DG_ScreenBuffer = furi_hal_psram_alloc_prefer(
         (size_t)DOOMGENERIC_RESX * DOOMGENERIC_RESY * 4U, NULL);
     if(!DG_ScreenBuffer) {
-        doom_show_low_ram(&ram_result);
+        dialog_message_show_not_enough_ram("Doom");
         furi_pubsub_unsubscribe(app.input, app.input_sub);
         furi_record_close(RECORD_INPUT_EVENTS);
         furi_record_close(RECORD_GUI);

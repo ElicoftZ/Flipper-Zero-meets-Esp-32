@@ -148,26 +148,6 @@ static void hotspot_arcade_tick_event_callback(void* context) {
     scene_manager_handle_tick_event(app->scene_manager);
 }
 
-static void hotspot_arcade_show_low_ram(const FuriHalMemoryFootprintResult* result) {
-    char text[128];
-    if(result) {
-        furi_hal_memory_footprint_format_refusal(result, text, sizeof(text));
-    } else {
-        snprintf(text, sizeof(text), "Not enough RAM to start.\nClose apps or reboot.");
-    }
-    DialogsApp* dialogs = furi_record_open(RECORD_DIALOGS);
-    DialogMessage* message = dialog_message_alloc();
-    if(message) {
-        dialog_message_set_header(
-            message, "Hotspot Arcade", 64, 8, AlignCenter, AlignTop);
-        dialog_message_set_text(message, text, 64, 34, AlignCenter, AlignCenter);
-        dialog_message_set_buttons(message, NULL, NULL, "OK");
-        dialog_message_show(dialogs, message);
-        dialog_message_free(message);
-    }
-    furi_record_close(RECORD_DIALOGS);
-}
-
 static bool hotspot_arcade_have_ram(FuriHalMemoryFootprintResult* result) {
     const FuriHalMemoryFootprint footprint = {
         .name = "hotspot-arcade",
@@ -273,13 +253,13 @@ int32_t hotspot_arcade_app(void* argument) {
             "HotspotArcade",
             "launch refused by memory gate: %s",
             furi_hal_memory_footprint_status_text(ram_result.status));
-        hotspot_arcade_show_low_ram(&ram_result);
+        dialog_message_show_not_enough_ram("Hotspot Arcade");
         return 0;
     }
     HotspotArcadeApp* app = hotspot_arcade_alloc();
     if(!app) {
         FURI_LOG_W("HotspotArcade", "app allocation failed after RAM gate passed");
-        hotspot_arcade_show_low_ram(&ram_result);
+        dialog_message_show_not_enough_ram("Hotspot Arcade");
         return 0;
     }
     view_dispatcher_run(app->view_dispatcher);

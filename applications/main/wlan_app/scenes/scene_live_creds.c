@@ -12,6 +12,7 @@
 // Inject-Code, Store-Cred) kommen aus app->mitm_*, gesetzt in scene_mitm_menu.
 
 #include <storage/storage.h>
+#include <dialogs/dialogs.h>
 #include <furi_hal_rtc.h>
 #include <datetime/datetime.h>
 #include <stdio.h>
@@ -251,14 +252,14 @@ void wlan_app_scene_live_creds_on_enter(void* context) {
      * esp_wifi_init had room — see wlan_app.c). */
     if(!wlan_app_ensure_cred_sniff(app)) {
         lc_disarm_monitor(app);
-        lc_show_error(app, "Not enough RAM");
+        dialog_message_show_not_enough_ram("MiTM");
         return;
     }
 
     /* Reclaim any leftover from a previous visit before re-allocating. */
     if(!lc_scratch_ensure()) {
         lc_disarm_monitor(app);
-        lc_show_error(app, "Not enough RAM");
+        dialog_message_show_not_enough_ram("MiTM");
         return;
     }
     furi_hal_psram_free(s_lc_snap);
@@ -266,7 +267,7 @@ void wlan_app_scene_live_creds_on_enter(void* context) {
         WLAN_CRED_RING_SIZE, sizeof(WlanCredEntry), WLAN_CRED_RING_SIZE, NULL, NULL, NULL);
     if(!s_lc_snap) {
         lc_disarm_monitor(app);
-        lc_show_error(app, "Not enough RAM");
+        dialog_message_show_not_enough_ram("MiTM");
         return;
     }
 

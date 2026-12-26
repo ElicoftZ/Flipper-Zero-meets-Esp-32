@@ -39,6 +39,3 @@ typedef struct {
 
     FuriString* text_buf;
 } EspNowApp;
-
-/** Show a modal refusal/error dialog from the app. */
-void esp_now_show_error(const char* header, const char* text);

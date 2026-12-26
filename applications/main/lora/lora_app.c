@@ -1146,25 +1146,6 @@ static bool lora_app_have_ram(void) {
     return false;
 }
 
-/* The app has not opened yet, so the Flipper dialog is what the screen has:
- * say why it is staying closed and leave the desktop untouched. */
-static void lora_app_show_low_ram(void) {
-    DialogsApp* dialogs = furi_record_open(RECORD_DIALOGS);
-    DialogMessage* message = dialog_message_alloc();
-    dialog_message_set_header(message, "Meshtasic Unavailable", 64, 8, AlignCenter, AlignTop);
-    dialog_message_set_text(
-        message,
-        "Not enough free RAM to\nstart the SX1262 radio.\nClose apps and retry.",
-        64,
-        34,
-        AlignCenter,
-        AlignCenter);
-    dialog_message_set_buttons(message, NULL, NULL, "OK");
-    dialog_message_show(dialogs, message);
-    dialog_message_free(message);
-    furi_record_close(RECORD_DIALOGS);
-}
-
 int32_t meshtastic_app(void* p) {
     UNUSED(p);
 
@@ -1173,7 +1154,7 @@ int32_t meshtastic_app(void* p) {
     lora_app_suspend_radios();
 
     if(!lora_app_have_ram()) {
-        lora_app_show_low_ram();
+        dialog_message_show_not_enough_ram("Meshtasic Unavailable");
         bt_resume_after_heavy_app();
         return 0;
     }

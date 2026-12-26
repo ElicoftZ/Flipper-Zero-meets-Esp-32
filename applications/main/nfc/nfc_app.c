@@ -535,28 +535,6 @@ void nfc_app_run_external(NfcApp* nfc, const char* app_path) {
     view_dispatcher_stop(nfc->view_dispatcher);
 }
 
-/* On-screen reason instead of a silent reboot: the serial log is unreadable
- * on this board, so the dialog is the only place the user can see why the app
- * did not open. */
-static void nfc_app_show_ram_error(size_t free_bytes, size_t big_bytes) {
-    char text[96];
-    snprintf(
-        text,
-        sizeof(text),
-        "%u KB free, %u KB largest.\nClose Bluetooth or reboot.",
-        (unsigned)(free_bytes / 1024),
-        (unsigned)(big_bytes / 1024));
-
-    DialogsApp* dialogs = furi_record_open(RECORD_DIALOGS);
-    DialogMessage* message = dialog_message_alloc();
-    dialog_message_set_header(message, "Not enough RAM", 64, 4, AlignCenter, AlignTop);
-    dialog_message_set_text(message, text, 64, 30, AlignCenter, AlignCenter);
-    dialog_message_set_buttons(message, NULL, NULL, "OK");
-    dialog_message_show(dialogs, message);
-    dialog_message_free(message);
-    furi_record_close(RECORD_DIALOGS);
-}
-
 int32_t nfc_app(void* p) {
     const char* args = p;
     /* The app no longer refuses to start without the Grove module: the start
@@ -597,14 +575,14 @@ int32_t nfc_app(void* p) {
      * (thread stack included), which is enough for nfc_app_alloc(); the old
      * 48 KB/12 KB gate rejected exactly that BLE-on case with "Not enough RAM". */
     if(ram_free < (36 * 1024) || ram_big < (8 * 1024)) {
-        nfc_app_show_ram_error(ram_free, ram_big);
+        dialog_message_show_not_enough_ram("NFC Unavailable");
         furi_record_close(RECORD_BT);
         return 0;
     }
 
     NfcApp* nfc = nfc_app_alloc();
     if(!nfc) {
-        nfc_app_show_ram_error(ram_free, ram_big);
+        dialog_message_show_not_enough_ram("NFC Unavailable");
         furi_record_close(RECORD_BT);
         return 0;
     }

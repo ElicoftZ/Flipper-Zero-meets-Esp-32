@@ -3,25 +3,6 @@
 #include <furi_hal_memory.h>
 #include <dialogs/dialogs.h>
 
-void esp_now_show_error(const char* header, const char* text) {
-    DialogsApp* dialogs = furi_record_open(RECORD_DIALOGS);
-    DialogMessage* message = dialog_message_alloc();
-    if(message) {
-        dialog_message_set_header(message, header ? header : "ESP-Now", 64, 8, AlignCenter, AlignTop);
-        dialog_message_set_text(
-            message,
-            text ? text : "Not enough RAM.",
-            64,
-            34,
-            AlignCenter,
-            AlignCenter);
-        dialog_message_set_buttons(message, NULL, NULL, "OK");
-        dialog_message_show(dialogs, message);
-        dialog_message_free(message);
-    }
-    furi_record_close(RECORD_DIALOGS);
-}
-
 static bool esp_now_app_custom_event_callback(void* context, uint32_t event) {
     furi_assert(context);
     EspNowApp* app = context;
@@ -120,12 +101,12 @@ int32_t esp_now_app(void* args) {
     UNUSED(args);
 
     if(!esp_now_app_have_ram()) {
-        esp_now_show_error("ESP-Now", "Not enough RAM to start.\nClose apps or reboot.");
+        dialog_message_show_not_enough_ram("ESP-Now");
         return 0;
     }
     EspNowApp* app = esp_now_app_alloc();
     if(!app) {
-        esp_now_show_error("ESP-Now", "Not enough RAM to start.\nClose apps or reboot.");
+        dialog_message_show_not_enough_ram("ESP-Now");
         return 0;
     }
 

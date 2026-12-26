@@ -31,25 +31,6 @@ _Static_assert(sizeof(WardrivingApp) <= 4096, "WardrivingApp unexpectedly large"
 #define WD_APP_PSRAM_MIN_FREE_INTERNAL (12 * 1024)
 #define WD_APP_PSRAM_MIN_LARGEST_INTERNAL (6 * 1024)
 
-static void wd_show_low_ram(void) {
-    DialogsApp* dialogs = furi_record_open(RECORD_DIALOGS);
-    DialogMessage* message = dialog_message_alloc();
-    if(message) {
-        dialog_message_set_header(message, "Wardriving", 64, 8, AlignCenter, AlignTop);
-        dialog_message_set_text(
-            message,
-            "Not enough RAM to run.\nClose apps or reboot.",
-            64,
-            34,
-            AlignCenter,
-            AlignCenter);
-        dialog_message_set_buttons(message, NULL, NULL, "OK");
-        dialog_message_show(dialogs, message);
-        dialog_message_free(message);
-    }
-    furi_record_close(RECORD_DIALOGS);
-}
-
 static bool wd_app_have_ram(void) {
     const size_t free_internal = furi_hal_memory_sram_free();
     const size_t largest_internal = furi_hal_memory_sram_largest();
@@ -1264,7 +1245,7 @@ int32_t wardriving_app(void* p) {
     UNUSED(p);
 
     if(!wd_app_have_ram()) {
-        wd_show_low_ram();
+        dialog_message_show_not_enough_ram("Wardriving");
         return 0;
     }
 
@@ -1272,7 +1253,7 @@ int32_t wardriving_app(void* p) {
     WardrivingApp* app =
         furi_hal_psram_calloc_gate(1, sizeof(WardrivingApp), 1, &used_psram, NULL, NULL);
     if(!app) {
-        wd_show_low_ram();
+        dialog_message_show_not_enough_ram("Wardriving");
         return 0;
     }
     app->worker =
@@ -1280,7 +1261,7 @@ int32_t wardriving_app(void* p) {
     if(!app->worker) {
         FURI_LOG_W(TAG, "worker thread alloc failed");
         furi_hal_psram_free(app);
-        wd_show_low_ram();
+        dialog_message_show_not_enough_ram("Wardriving");
         return 0;
     }
     app->mode = WdModeAll;

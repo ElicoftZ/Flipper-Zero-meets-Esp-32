@@ -1485,9 +1485,7 @@ HotspotArcadeServiceResult hotspot_arcade_service_start(
 
     ESP_LOGI(
         kTag,
-        "starting Hotspot Arcade alongside BLE: internal free=%u largest=%u | DMA free=%u largest=%u",
-        (unsigned)furi_hal_memory_sram_free(),
-        (unsigned)furi_hal_memory_sram_largest(),
+        "starting Hotspot Arcade alongside BLE: internal free=%u largest=%u",
         (unsigned)furi_hal_memory_sram_free(),
         (unsigned)furi_hal_memory_sram_largest());
 
@@ -1507,9 +1505,7 @@ HotspotArcadeServiceResult hotspot_arcade_service_start(
             furi_delay_ms(300);
             ESP_LOGI(
                 kTag,
-                "after BT off: internal free=%u largest=%u | DMA free=%u largest=%u",
-                (unsigned)furi_hal_memory_sram_free(),
-                (unsigned)furi_hal_memory_sram_largest(),
+                "after BT off: internal free=%u largest=%u",
                 (unsigned)furi_hal_memory_sram_free(),
                 (unsigned)furi_hal_memory_sram_largest());
         }

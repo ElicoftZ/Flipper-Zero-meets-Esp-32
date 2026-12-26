@@ -46,19 +46,6 @@ typedef struct {
     volatile bool worker_run;
 } Recorder;
 
-static void recorder_show_low_ram(const char* text) {
-    DialogsApp* dialogs = furi_record_open(RECORD_DIALOGS);
-    DialogMessage* message = dialog_message_alloc();
-    if(message) {
-        dialog_message_set_header(message, "Recorder", 64, 2, AlignCenter, AlignTop);
-        dialog_message_set_text(message, text, 64, 32, AlignCenter, AlignCenter);
-        dialog_message_set_buttons(message, NULL, NULL, "OK");
-        dialog_message_show(dialogs, message);
-        dialog_message_free(message);
-    }
-    furi_record_close(RECORD_DIALOGS);
-}
-
 static bool recorder_have_ram(void) {
     const size_t free_internal = furi_hal_memory_sram_free();
     const size_t largest_internal = furi_hal_memory_sram_largest();
@@ -136,7 +123,7 @@ static bool recorder_start(Recorder* app) {
     int16_t* chunk = furi_hal_psram_alloc_gate(chunk_bytes, chunk_bytes, &used_psram, NULL, NULL);
     if(!chunk) {
         snprintf(app->status, sizeof(app->status), "Not enough RAM");
-        recorder_show_low_ram("Not enough RAM to record.\nClose apps and retry.");
+        dialog_message_show_not_enough_ram("Recorder");
         return false;
     }
 
@@ -144,7 +131,7 @@ static bool recorder_start(Recorder* app) {
     if(!worker) {
         furi_hal_psram_free(chunk);
         snprintf(app->status, sizeof(app->status), "Not enough RAM");
-        recorder_show_low_ram("Not enough RAM to record.\nClose apps and retry.");
+        dialog_message_show_not_enough_ram("Recorder");
         return false;
     }
 
@@ -289,13 +276,13 @@ int32_t recorder_app(void* p) {
     UNUSED(p);
 
     if(!recorder_have_ram()) {
-        recorder_show_low_ram("Not enough RAM to start.\nClose apps or reboot.");
+        dialog_message_show_not_enough_ram("Recorder");
         return 0;
     }
     bool used_psram = false;
     Recorder* app = furi_hal_psram_calloc_gate(1, sizeof(Recorder), 1, &used_psram, NULL, NULL);
     if(!app) {
-        recorder_show_low_ram("Not enough RAM to start.\nClose apps or reboot.");
+        dialog_message_show_not_enough_ram("Recorder");
         return 0;
     }
     app->mutex = furi_mutex_alloc(FuriMutexTypeNormal);
