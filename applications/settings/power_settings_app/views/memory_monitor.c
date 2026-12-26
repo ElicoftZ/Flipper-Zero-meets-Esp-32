@@ -12,20 +12,35 @@
 #define MEMORY_MONITOR_TASK_NAME_LEN   18U
 #define MEMORY_MONITOR_FIRST_ROW_Y     17
 #define MEMORY_MONITOR_ROW_HEIGHT      8
+#define MEMORY_MONITOR_HISTORY_LEN     60U
+#define MEMORY_MONITOR_GRAPH_X_LEFT    6
+#define MEMORY_MONITOR_GRAPH_X_RIGHT   122
+#define MEMORY_MONITOR_GRAPH_Y_TOP     18
+#define MEMORY_MONITOR_GRAPH_Y_BOTTOM  50
+#define MEMORY_MONITOR_GRAPH_WIDTH \
+    (MEMORY_MONITOR_GRAPH_X_RIGHT - MEMORY_MONITOR_GRAPH_X_LEFT)
+#define MEMORY_MONITOR_GRAPH_HEIGHT \
+    (MEMORY_MONITOR_GRAPH_Y_BOTTOM - MEMORY_MONITOR_GRAPH_Y_TOP)
 
 typedef enum {
     MemoryMonitorPageHeap = 0,
     MemoryMonitorPageTasks,
+    MemoryMonitorPageGraph,
     MemoryMonitorPageCount,
 } MemoryMonitorPage;
 
 typedef struct {
     uint8_t page;
     uint8_t scroll;
+    uint8_t history_head;
+    uint8_t history_count;
     uint16_t task_count;
     uint32_t task_total;
     char task_names[MEMORY_MONITOR_MAX_TASKS][MEMORY_MONITOR_TASK_NAME_LEN];
     uint32_t task_stack_free[MEMORY_MONITOR_MAX_TASKS];
+    uint16_t history_sram_free[MEMORY_MONITOR_HISTORY_LEN];
+    uint16_t history_sram_largest[MEMORY_MONITOR_HISTORY_LEN];
+    uint16_t history_psram_free[MEMORY_MONITOR_HISTORY_LEN];
     FuriHalMemoryReport report;
     FuriHalMemoryRadioCoreReport radio;
 } MemoryMonitorModel;
@@ -132,12 +147,164 @@ static void memory_monitor_draw_tasks(Canvas* canvas, const MemoryMonitorModel* 
     }
 }
 
+static uint16_t memory_monitor_kb_u16(size_t bytes) {
+    const size_t kb = bytes / 1024U;
+    return kb > 0xFFFFU ? 0xFFFFU : (uint16_t)kb;
+}
+
+static uint32_t memory_monitor_history_index(
+    const MemoryMonitorModel* model,
+    uint32_t chronological_index) {
+    return (model->history_head + MEMORY_MONITOR_HISTORY_LEN - model->history_count +
+            chronological_index) %
+           MEMORY_MONITOR_HISTORY_LEN;
+}
+
+static int32_t memory_monitor_graph_x(uint32_t age_seconds) {
+    if(age_seconds >= MEMORY_MONITOR_HISTORY_LEN) {
+        age_seconds = MEMORY_MONITOR_HISTORY_LEN - 1U;
+    }
+    return MEMORY_MONITOR_GRAPH_X_RIGHT -
+           (int32_t)((age_seconds * MEMORY_MONITOR_GRAPH_WIDTH) /
+                     (MEMORY_MONITOR_HISTORY_LEN - 1U));
+}
+
+static int32_t memory_monitor_graph_y(uint32_t value_kb, uint32_t scale_kb) {
+    if(scale_kb == 0U) return MEMORY_MONITOR_GRAPH_Y_BOTTOM;
+    if(value_kb > scale_kb) value_kb = scale_kb;
+    return MEMORY_MONITOR_GRAPH_Y_BOTTOM -
+           (int32_t)((value_kb * MEMORY_MONITOR_GRAPH_HEIGHT) / scale_kb);
+}
+
+static void memory_monitor_draw_dashed_hline(
+    Canvas* canvas,
+    int32_t x_left,
+    int32_t x_right,
+    int32_t y) {
+    for(int32_t x = x_left; x <= x_right; x += 4) {
+        int32_t x_end = x + 1;
+        if(x_end > x_right) x_end = x_right;
+        canvas_draw_line(canvas, x, y, x_end, y);
+    }
+}
+
+static void memory_monitor_draw_graph(Canvas* canvas, const MemoryMonitorModel* model) {
+    const FuriHalMemoryReport* report = &model->report;
+    canvas_set_font(canvas, FontSecondary);
+
+    char header[40];
+    snprintf(
+        header,
+        sizeof(header),
+        "SRAM %uK / max %uK",
+        (unsigned)(report->sram_free / 1024U),
+        (unsigned)(report->sram_largest / 1024U));
+    canvas_draw_str(canvas, 2, 9, header);
+
+    canvas_draw_frame(
+        canvas,
+        MEMORY_MONITOR_GRAPH_X_LEFT,
+        MEMORY_MONITOR_GRAPH_Y_TOP,
+        MEMORY_MONITOR_GRAPH_WIDTH + 1U,
+        MEMORY_MONITOR_GRAPH_HEIGHT + 1U);
+
+    /* Auto-scale the SRAM traces to the recent peak (in 8 KB steps, at least
+     * 16 KB) so both the free and the largest-block line stay readable. */
+    uint32_t max_kb = (uint32_t)(report->dma_reserve / 1024U);
+    for(uint32_t i = 0; i < model->history_count; i++) {
+        const uint32_t idx = memory_monitor_history_index(model, i);
+        if(model->history_sram_free[idx] > max_kb) max_kb = model->history_sram_free[idx];
+        if(model->history_sram_largest[idx] > max_kb) max_kb = model->history_sram_largest[idx];
+    }
+    uint32_t scale_kb = ((max_kb + 7U) / 8U) * 8U;
+    if(scale_kb < 16U) scale_kb = 16U;
+
+    const uint32_t reserve_kb = (uint32_t)(report->dma_reserve / 1024U);
+    const int32_t reserve_y = memory_monitor_graph_y(reserve_kb, scale_kb);
+    memory_monitor_draw_dashed_hline(
+        canvas,
+        MEMORY_MONITOR_GRAPH_X_LEFT + 1,
+        MEMORY_MONITOR_GRAPH_X_RIGHT - 1,
+        reserve_y);
+
+    if(model->history_count > 0) {
+        /* Solid free-SRAM trace, oldest to newest. */
+        bool have_prev = false;
+        int32_t prev_x = 0;
+        int32_t prev_y = 0;
+        for(uint32_t i = 0; i < model->history_count; i++) {
+            const uint32_t idx = memory_monitor_history_index(model, i);
+            const uint32_t age = model->history_count - 1U - i;
+            const int32_t x = memory_monitor_graph_x(age);
+            const int32_t y = memory_monitor_graph_y(model->history_sram_free[idx], scale_kb);
+            if(have_prev) {
+                canvas_draw_line(canvas, prev_x, prev_y, x, y);
+            } else {
+                canvas_draw_dot(canvas, x, y);
+            }
+            prev_x = x;
+            prev_y = y;
+            have_prev = true;
+        }
+
+        /* Dotted largest-block trace. */
+        for(uint32_t i = 0; i < model->history_count; i++) {
+            const uint32_t idx = memory_monitor_history_index(model, i);
+            const uint32_t age = model->history_count - 1U - i;
+            const int32_t x = memory_monitor_graph_x(age);
+            const int32_t y = memory_monitor_graph_y(model->history_sram_largest[idx], scale_kb);
+            canvas_draw_dot(canvas, x, y);
+        }
+
+        /* Sparse PSRAM trace: rendered as every other sample so it reads dimmer
+         * than the SRAM lines on a monochrome display. */
+        const uint32_t psram_total_kb = (uint32_t)(report->psram_total / 1024U);
+        if(report->psram_present && psram_total_kb > 0U) {
+            for(uint32_t i = 0; i < model->history_count; i += 2U) {
+                const uint32_t idx = memory_monitor_history_index(model, i);
+                const uint32_t age = model->history_count - 1U - i;
+                const int32_t x = memory_monitor_graph_x(age);
+                const int32_t y =
+                    memory_monitor_graph_y(model->history_psram_free[idx], psram_total_kb);
+                canvas_draw_dot(canvas, x, y);
+            }
+        }
+    }
+
+    char reserve_label[12];
+    snprintf(reserve_label, sizeof(reserve_label), "%uK", (unsigned)reserve_kb);
+    int32_t label_y = reserve_y - 2;
+    if(label_y < MEMORY_MONITOR_GRAPH_Y_TOP + 7) {
+        label_y = reserve_y + 9;
+    }
+    if(label_y > MEMORY_MONITOR_GRAPH_Y_BOTTOM) {
+        label_y = MEMORY_MONITOR_GRAPH_Y_BOTTOM;
+    }
+    canvas_draw_str_aligned(
+        canvas,
+        MEMORY_MONITOR_GRAPH_X_RIGHT - 1,
+        label_y,
+        AlignRight,
+        AlignBottom,
+        reserve_label);
+
+    char footer[24];
+    snprintf(footer, sizeof(footer), "Graph 3/%u", (unsigned)MemoryMonitorPageCount);
+    canvas_draw_str(canvas, 2, 60, footer);
+    canvas_draw_str_aligned(canvas, 126, 60, AlignRight, AlignBottom, "L/R  Back");
+}
+
 static void memory_monitor_draw_callback(Canvas* canvas, void* context) {
     furi_assert(context);
     const MemoryMonitorModel* model = context;
 
     canvas_clear(canvas);
     canvas_set_color(canvas, ColorBlack);
+
+    if(model->page == MemoryMonitorPageGraph) {
+        memory_monitor_draw_graph(canvas, model);
+        return;
+    }
 
     char header[24];
     canvas_set_font(canvas, FontPrimary);
@@ -175,7 +342,8 @@ static void memory_monitor_draw_callback(Canvas* canvas, void* context) {
         memory_monitor_draw_tasks(canvas, model);
     }
 
-    elements_button_center(canvas, model->page == MemoryMonitorPageHeap ? "Tasks" : "Heap");
+    elements_button_center(
+        canvas, model->page == MemoryMonitorPageHeap ? "Tasks" : "Graph");
 }
 
 static bool memory_monitor_input_callback(InputEvent* event, void* context) {
@@ -213,7 +381,12 @@ static bool memory_monitor_input_callback(InputEvent* event, void* context) {
             monitor->view,
             MemoryMonitorModel * model,
             {
-                model->page = (uint8_t)((model->page + 1U) % MemoryMonitorPageCount);
+                if(event->key == InputKeyLeft) {
+                    model->page = (uint8_t)((model->page + MemoryMonitorPageCount - 1U) %
+                                            MemoryMonitorPageCount);
+                } else {
+                    model->page = (uint8_t)((model->page + 1U) % MemoryMonitorPageCount);
+                }
             },
             true);
         return true;
@@ -264,6 +437,8 @@ void memory_monitor_reset(MemoryMonitor* monitor) {
         {
             model->page = MemoryMonitorPageHeap;
             model->scroll = 0;
+            model->history_head = 0;
+            model->history_count = 0;
         },
         true);
 }
@@ -278,6 +453,10 @@ void memory_monitor_update(MemoryMonitor* monitor) {
     furi_hal_memory_radio_core_get(&radio);
 
     const bool tasks_ok = furi_thread_enumerate(monitor->thread_list);
+    const uint16_t sample_sram_free = memory_monitor_kb_u16(report.sram_free);
+    const uint16_t sample_sram_largest = memory_monitor_kb_u16(report.sram_largest);
+    const uint16_t sample_psram_free =
+        report.psram_present ? memory_monitor_kb_u16(report.psram_free) : 0U;
 
     with_view_model(
         monitor->view,
@@ -285,6 +464,16 @@ void memory_monitor_update(MemoryMonitor* monitor) {
         {
             model->report = report;
             model->radio = radio;
+
+            const uint8_t sample_index = model->history_head;
+            model->history_sram_free[sample_index] = sample_sram_free;
+            model->history_sram_largest[sample_index] = sample_sram_largest;
+            model->history_psram_free[sample_index] = sample_psram_free;
+            model->history_head =
+                (uint8_t)((sample_index + 1U) % MEMORY_MONITOR_HISTORY_LEN);
+            if(model->history_count < MEMORY_MONITOR_HISTORY_LEN) {
+                model->history_count++;
+            }
 
             if(tasks_ok) {
                 size_t total = furi_thread_list_size(monitor->thread_list);

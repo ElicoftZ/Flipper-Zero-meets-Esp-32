@@ -34,7 +34,7 @@ PowerSettingsApp* power_settings_app_alloc(uint32_t first_scene) {
     view_dispatcher_set_navigation_event_callback(
         app->view_dispatcher, power_settings_back_event_callback);
     view_dispatcher_set_tick_event_callback(
-        app->view_dispatcher, power_settings_tick_event_callback, 2000);
+        app->view_dispatcher, power_settings_tick_event_callback, 1000);
     view_dispatcher_attach_to_gui(app->view_dispatcher, app->gui, ViewDispatcherTypeFullscreen);
 
     // Views
