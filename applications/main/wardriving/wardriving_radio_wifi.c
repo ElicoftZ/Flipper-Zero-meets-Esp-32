@@ -45,6 +45,8 @@
 static TaskHandle_t s_task;
 static SemaphoreHandle_t s_started; /* given once, s_start_ok valid after */
 static SemaphoreHandle_t s_done; /* given right before the task deletes itself */
+static FuriHalMemoryRadioSession s_wifi_core_session =
+    FURI_HAL_MEMORY_RADIO_SESSION_NONE;
 static volatile bool s_stop;
 static bool s_start_ok;
 /* Bumped on every start and on an abandoned stop. The task exits as soon as
@@ -353,6 +355,7 @@ static bool wd_wifi_hw_up(WardrivingApp* app) {
 static void wd_wifi_task(void* arg) {
     WardrivingApp* app = arg;
     const uint32_t gen = s_gen;
+    const FuriHalMemoryRadioSession core_session = s_wifi_core_session;
     bool announced = false;
     s_hw_released = false;
 
@@ -381,8 +384,9 @@ out:
     }
     wd_wifi_hw_down(app);
     /* Hand the default-allocation policy back to the board default before the
-     * caller assesses memory or restores Bluetooth. */
-    furi_hal_memory_wifi_core_leave();
+     * caller assesses memory or restores Bluetooth. The lease is session-bound,
+     * so an owner timeout that already recovered it makes this a no-op. */
+    furi_hal_memory_wifi_core_leave(core_session);
     s_hw_released = true;
     if(!announced && s_gen == gen) {
         s_start_ok = false;
@@ -509,12 +513,14 @@ bool wd_radio_wifi_start(WardrivingApp* app) {
     s_hw_released = false;
     /* WiFi/lwIP default allocations (including the WdWifi task stack and the
      * netif/event loop) stay in internal SRAM on every board; explicit PSRAM
-     * TLS/socket buffers are untouched. */
-    furi_hal_memory_wifi_core_enter();
+     * TLS/socket buffers are untouched. The lease is owned by this Wi-Fi
+     * session, so stop() can recover it even if the task wedges. */
+    s_wifi_core_session = furi_hal_memory_wifi_core_enter("wardriving-wifi");
     if(xTaskCreatePinnedToCore(
            wd_wifi_task, "WdWifi", WD_WIFI_TASK_STACK, app, WD_WIFI_TASK_PRIO, &s_task, 0) !=
        pdPASS) {
-        furi_hal_memory_wifi_core_leave();
+        furi_hal_memory_wifi_core_leave(s_wifi_core_session);
+        s_wifi_core_session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
         s_task = NULL;
         s_hw_released = true;
         vSemaphoreDelete(s_started);
@@ -545,16 +551,24 @@ bool wd_radio_wifi_start(WardrivingApp* app) {
 void wd_radio_wifi_stop(WardrivingApp* app) {
     /* A start that bailed after allocating the semaphores but before the task
      * existed leaves nothing to collect; free them here so no path leaks. */
-    if(!s_task && (s_started || s_done)) {
-        if(s_started) vSemaphoreDelete(s_started);
-        if(s_done) vSemaphoreDelete(s_done);
-        s_started = NULL;
-        s_done = NULL;
+    if(!s_task) {
+        if(s_started || s_done) {
+            if(s_started) vSemaphoreDelete(s_started);
+            if(s_done) vSemaphoreDelete(s_done);
+            s_started = NULL;
+            s_done = NULL;
+        }
+        if(s_wifi_core_session != FURI_HAL_MEMORY_RADIO_SESSION_NONE) {
+            furi_hal_memory_wifi_core_leave(s_wifi_core_session);
+            s_wifi_core_session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
+        }
     }
 
     if(s_task) {
         s_stop = true;
         if(s_done && xSemaphoreTake(s_done, pdMS_TO_TICKS(WD_WIFI_STOP_TIMEOUT_MS)) == pdTRUE) {
+            furi_hal_memory_wifi_core_leave(s_wifi_core_session);
+            s_wifi_core_session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
             s_task = NULL;
             vSemaphoreDelete(s_started);
             vSemaphoreDelete(s_done);
@@ -564,8 +578,14 @@ void wd_radio_wifi_stop(WardrivingApp* app) {
             /* Task wedged: drop the handles instead of freeing them so a late
              * give() cannot touch freed memory. Bounded leak for this boot.
              * The generation bump makes the task leave its scan loop the
-             * moment it regains control. */
+             * moment it regains control. Release the session lease now so a
+             * stuck refcount cannot keep routing default mallocs to SRAM. */
             ESP_LOGE(TAG, "wifi task did not stop");
+            if(s_wifi_core_session != FURI_HAL_MEMORY_RADIO_SESSION_NONE) {
+                furi_hal_memory_radio_core_recover(
+                    s_wifi_core_session, "wd wifi stop timeout");
+                s_wifi_core_session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
+            }
             s_gen++;
             s_task = NULL;
             s_started = NULL;

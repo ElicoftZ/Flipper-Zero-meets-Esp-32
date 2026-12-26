@@ -220,7 +220,7 @@ static Bt* bt_alloc(void) {
      * service's own control structures/DMA-adjacent state in internal SRAM
      * (dynamically allocated work such as RPC sessions runs while the BLE
      * stack holds the same core heap mode). */
-    furi_hal_memory_ble_core_enter();
+    FuriHalMemoryRadioSession core_session = furi_hal_memory_ble_core_enter("btshim-alloc");
 
     /* calloc, not malloc: several fields (beacon_active, rpc_session, status_cb,
      * suppress_pin_screen, ...) are otherwise read before being written. */
@@ -262,7 +262,7 @@ static Bt* bt_alloc(void) {
 
     bt->pin = 0;
 
-    furi_hal_memory_ble_core_leave();
+    furi_hal_memory_ble_core_leave(core_session);
     return bt;
 }
 
@@ -665,14 +665,15 @@ static void bt_change_profile(Bt* bt, BtMessage* message) {
 
         bt_keys_storage_load(bt->keys_storage);
 
-        furi_hal_memory_ble_core_enter();
+        FuriHalMemoryRadioSession core_session =
+            furi_hal_memory_ble_core_enter("btshim-profile");
         bt->current_profile = furi_hal_bt_change_app(
             message->data.profile.template,
             message->data.profile.params,
             bt_keys_storage_get_root_keys(bt->keys_storage),
             bt_on_gap_event_callback,
             bt);
-        furi_hal_memory_ble_core_leave();
+        furi_hal_memory_ble_core_leave(core_session);
         if(bt->current_profile) {
             FURI_LOG_I(TAG, "Bt App started");
             if(bt->bt_settings.enabled) {
@@ -735,7 +736,8 @@ static void bt_start_application(Bt* bt) {
         FURI_LOG_I(TAG, "Starting ble_profile_serial...");
         /* Profile object + controller allocations belong to the internal-SRAM
          * BLE core; NimBLE host buffers still take their explicit PSRAM path. */
-        furi_hal_memory_ble_core_enter();
+        FuriHalMemoryRadioSession core_session =
+            furi_hal_memory_ble_core_enter("btshim-app");
         /* Use serial profile as default (same as STM32) */
         bt->current_profile = furi_hal_bt_change_app(
             ble_profile_serial,
@@ -743,7 +745,7 @@ static void bt_start_application(Bt* bt) {
             bt_keys_storage_get_root_keys(bt->keys_storage),
             bt_on_gap_event_callback,
             bt);
-        furi_hal_memory_ble_core_leave();
+        furi_hal_memory_ble_core_leave(core_session);
 
         if(!bt->current_profile) {
             FURI_LOG_E(TAG, "BLE App start failed");

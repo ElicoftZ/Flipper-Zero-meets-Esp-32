@@ -77,7 +77,8 @@ static esp_netif_t* s_ap_netif = NULL;
 static volatile bool s_ap_started = false;
 static volatile bool s_evt_registered = false;
 static bool s_bt_was_on = false;
-static bool s_wifi_core_heap = false;
+static FuriHalMemoryRadioSession s_wifi_core_session =
+    FURI_HAL_MEMORY_RADIO_SESSION_NONE;
 
 /* ---- HTTP server task state ------------------------------- */
 
@@ -1583,20 +1584,19 @@ bool wlan_webfs_start_ap(const char* ssid, const char* password) {
         return false;
     }
 
-    furi_hal_memory_wifi_core_enter();
-    s_wifi_core_heap = true;
+    s_wifi_core_session = furi_hal_memory_wifi_core_enter("webfs-ap");
 
     WebFsApArgs sa = {.ssid = ssid, .pw = password, .result = false};
     if(!wlan_hal_run_in_worker(webfs_ap_start_worker, &sa)) {
         status_fail(WlanWebFsErrorDispatch);
-        furi_hal_memory_wifi_core_leave();
-        s_wifi_core_heap = false;
+        furi_hal_memory_wifi_core_leave(s_wifi_core_session);
+        s_wifi_core_session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
         webfs_restore_bt_if_needed();
         return false;
     }
     if(!sa.result) {
-        furi_hal_memory_wifi_core_leave();
-        s_wifi_core_heap = false;
+        furi_hal_memory_wifi_core_leave(s_wifi_core_session);
+        s_wifi_core_session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
         webfs_restore_bt_if_needed();
         return false;
     }
@@ -1658,13 +1658,19 @@ bool wlan_webfs_start_sta(void) {
 }
 
 void wlan_webfs_stop(void) {
-    if(!s_running) return;
+    if(!s_running) {
+        if(s_wifi_core_session != FURI_HAL_MEMORY_RADIO_SESSION_NONE) {
+            furi_hal_memory_wifi_core_leave(s_wifi_core_session);
+            s_wifi_core_session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
+        }
+        return;
+    }
     bool ap = s_is_ap;
     if(ap) {
         wlan_hal_run_in_worker(webfs_ap_stop_worker, NULL);
-        if(s_wifi_core_heap) {
-            furi_hal_memory_wifi_core_leave();
-            s_wifi_core_heap = false;
+        if(s_wifi_core_session != FURI_HAL_MEMORY_RADIO_SESSION_NONE) {
+            furi_hal_memory_wifi_core_leave(s_wifi_core_session);
+            s_wifi_core_session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
         }
         /* The AP worker has torn WiFi down, so hand the radio back to BLE if
          * it was advertising/connected before the AP started. */

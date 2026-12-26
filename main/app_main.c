@@ -308,7 +308,7 @@ static bool boot_sync_connect_ap(const char* ssid, const char* pswd) {
 
 static void boot_time_sync_task(void* arg) {
     UNUSED(arg);
-    bool wifi_core_heap = false;
+    FuriHalMemoryRadioSession wifi_core_session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
     if(!has_any_boot_wifi_creds()) {
         ESP_LOGI(TAG, "BootTimeSync: no WiFi creds in /ext/wifi or NVS, skipping");
         vTaskDelete(NULL);
@@ -336,8 +336,7 @@ static void boot_time_sync_task(void* arg) {
 
     /* WiFi/lwIP core default allocations stay in internal SRAM on every
      * board; explicit PSRAM TLS/socket buffers are unaffected. */
-    furi_hal_memory_wifi_core_enter();
-    wifi_core_heap = true;
+    wifi_core_session = furi_hal_memory_wifi_core_enter("boot-sync");
 
     esp_err_t err = esp_netif_init();
     if(err != ESP_OK && err != ESP_ERR_INVALID_STATE) goto cleanup_eg;
@@ -479,7 +478,10 @@ cleanup_netif:
     }
 
 cleanup_eg:
-    if(wifi_core_heap) furi_hal_memory_wifi_core_leave();
+    if(wifi_core_session != FURI_HAL_MEMORY_RADIO_SESSION_NONE) {
+        furi_hal_memory_wifi_core_leave(wifi_core_session);
+        wifi_core_session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
+    }
     furi_hal_rtc_boot_sync_set_active(false);
     vEventGroupDelete(s_boot_sync_eg);
     s_boot_sync_eg = NULL;

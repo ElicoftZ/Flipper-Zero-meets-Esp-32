@@ -39,20 +39,28 @@ static void memory_monitor_format_radio(
     const FuriHalMemoryRadioCoreReport* radio,
     char* out,
     size_t out_size) {
-    const char* mode = "off";
-    if(radio->wifi_core_active && radio->ble_core_active) {
-        mode = "WiFi+BLE";
-    } else if(radio->wifi_core_active) {
-        mode = "WiFi";
-    } else if(radio->ble_core_active) {
-        mode = "BLE";
+    if(radio->refcount == 0) {
+        snprintf(out, out_size, "Radio: off");
+        return;
     }
 
-    if(radio->pins_internal_sram) {
-        snprintf(out, out_size, "Radio: %s pins SRAM", mode);
-    } else {
-        snprintf(out, out_size, "Radio: %s", mode);
+    const char* owner = radio->owner_name[0] ? radio->owner_name : NULL;
+    if(!owner) {
+        if(radio->owner == FuriHalMemoryRadioOwnerWifi) {
+            owner = "WiFi";
+        } else if(radio->owner == FuriHalMemoryRadioOwnerBle) {
+            owner = "BLE";
+        } else {
+            owner = "?";
+        }
     }
+    snprintf(
+        out,
+        out_size,
+        "Radio: %.15s x%u%s",
+        owner,
+        (unsigned)radio->refcount,
+        radio->pins_internal_sram ? " SRAM" : "");
 }
 
 static void memory_monitor_draw_heap(Canvas* canvas, const MemoryMonitorModel* model) {

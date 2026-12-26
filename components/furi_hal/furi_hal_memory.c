@@ -4,77 +4,365 @@
 
 #if defined(ESP_PLATFORM)
 #include <sdkconfig.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 #endif
 
 #define TAG "FuriHalMemory"
 
 /* WiFi and BLE radio sessions are serialized by the single radio owner, and
  * both need plain malloc() to prefer internal SRAM for their session lifetime.
- * A plain refcount is enough to keep the default-allocation policy balanced. */
+ * The mode is tracked with explicit per-session leases rather than raw
+ * enter/leave counts: each lease has a token, so a wedged/abandoned session can
+ * be released from a timeout path and a late leave cannot unbalance a newer
+ * session. */
 #ifdef ESP_PLATFORM
-static int s_radio_core_refs = 0;
-static int s_radio_core_wifi_refs = 0;
-static int s_radio_core_ble_refs = 0;
+#define FURI_HAL_MEMORY_RADIO_MAX_SESSIONS 16U
 
-static void memory_radio_core_heap_enter(void) {
-    if(!furi_hal_psram_available()) return;
-    if(s_radio_core_refs++ == 0) {
-        size_t limit = furi_hal_memory_sram_budget();
-        if(limit < FURI_HAL_MEMORY_WIFI_CORE_MIN_FREE_INTERNAL) {
-            limit = FURI_HAL_MEMORY_WIFI_CORE_MIN_FREE_INTERNAL;
-        }
-        heap_caps_malloc_extmem_enable(limit);
+typedef struct {
+    FuriHalMemoryRadioSession session;
+    FuriHalMemoryRadioOwner owner;
+    const char* owner_name;
+    uint32_t sequence;
+} FuriHalMemoryRadioLease;
+
+typedef struct {
+    bool heap_latch_recovered;
+    bool heap_mode_reapplied;
+} RadioCoreSyncEvents;
+
+static portMUX_TYPE s_radio_core_mux = portMUX_INITIALIZER_UNLOCKED;
+static FuriHalMemoryRadioLease s_radio_core_leases[FURI_HAL_MEMORY_RADIO_MAX_SESSIONS];
+static uint32_t s_radio_core_lease_next = 1U;
+static uint32_t s_radio_core_sequence_next = 1U;
+static uint32_t s_radio_core_recovered = 0U;
+static bool s_radio_core_heap_pinned = false;
+
+static const char* radio_core_owner_default_name(FuriHalMemoryRadioOwner owner) {
+    switch(owner) {
+    case FuriHalMemoryRadioOwnerWifi:
+        return "WiFi";
+    case FuriHalMemoryRadioOwnerBle:
+        return "BLE";
+    default:
+        return "radio";
     }
 }
 
-static void memory_radio_core_heap_leave(void) {
-    if(!furi_hal_psram_available()) return;
-    if(s_radio_core_refs <= 0) return;
-    if(--s_radio_core_refs == 0) {
-        size_t restore = 0;
+static void radio_core_copy_name(
+    char* dst,
+    const char* src,
+    FuriHalMemoryRadioOwner owner) {
+    if(!dst) return;
+    if(!src || !src[0]) src = radio_core_owner_default_name(owner);
+    strncpy(dst, src, FURI_HAL_MEMORY_RADIO_OWNER_NAME_MAX - 1U);
+    dst[FURI_HAL_MEMORY_RADIO_OWNER_NAME_MAX - 1U] = '\0';
+}
+
+static uint32_t radio_core_count_locked(void) {
+    uint32_t count = 0;
+    for(size_t i = 0; i < FURI_HAL_MEMORY_RADIO_MAX_SESSIONS; i++) {
+        if(s_radio_core_leases[i].session != FURI_HAL_MEMORY_RADIO_SESSION_NONE) count++;
+    }
+    return count;
+}
+
+static void radio_core_heap_enable_locked(void) {
+    size_t limit = furi_hal_memory_sram_budget();
+    if(limit < FURI_HAL_MEMORY_WIFI_CORE_MIN_FREE_INTERNAL) {
+        limit = FURI_HAL_MEMORY_WIFI_CORE_MIN_FREE_INTERNAL;
+    }
+    heap_caps_malloc_extmem_enable(limit);
+    s_radio_core_heap_pinned = true;
+}
+
+static void radio_core_heap_restore_locked(void) {
+    size_t restore = 0;
 #if defined(CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL)
-        restore = CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL;
+    restore = CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL;
 #endif
-        heap_caps_malloc_extmem_enable(restore);
+    heap_caps_malloc_extmem_enable(restore);
+    s_radio_core_heap_pinned = false;
+}
+
+/* Keep the heap policy in sync with the active lease table and heal a stale
+ * latch if the refcount and the allocation mode ever disagree. A normal final
+ * release restores the heap policy as part of that release, not as stale
+ * recovery; `stale_latch_check` is false when the caller just removed the last
+ * lease itself. */
+static void radio_core_sync_locked(
+    bool psram_present,
+    bool stale_latch_check,
+    RadioCoreSyncEvents* events) {
+    const uint32_t active = radio_core_count_locked();
+    if(!psram_present) {
+        s_radio_core_heap_pinned = false;
+        return;
+    }
+    if(active == 0 && s_radio_core_heap_pinned) {
+        radio_core_heap_restore_locked();
+        if(stale_latch_check) {
+            s_radio_core_recovered++;
+            if(events) events->heap_latch_recovered = true;
+        }
+    } else if(active > 0 && !s_radio_core_heap_pinned) {
+        radio_core_heap_enable_locked();
+        if(events) events->heap_mode_reapplied = true;
     }
 }
+
+static FuriHalMemoryRadioLease* radio_core_find_slot_locked(FuriHalMemoryRadioSession session) {
+    if(session == FURI_HAL_MEMORY_RADIO_SESSION_NONE) return NULL;
+    for(size_t i = 0; i < FURI_HAL_MEMORY_RADIO_MAX_SESSIONS; i++) {
+        if(s_radio_core_leases[i].session == session) return &s_radio_core_leases[i];
+    }
+    return NULL;
+}
+
+static void radio_core_clear_slot_locked(FuriHalMemoryRadioLease* slot) {
+    if(!slot) return;
+    memset(slot, 0, sizeof(*slot));
+}
+
+static bool radio_core_release_one(
+    FuriHalMemoryRadioSession session,
+    const char* reason,
+    bool recovered) {
+    if(session == FURI_HAL_MEMORY_RADIO_SESSION_NONE) return false;
+
+    const bool psram_present = furi_hal_psram_available();
+    RadioCoreSyncEvents events = {0};
+    FuriHalMemoryRadioLease removed = {0};
+    bool found = false;
+    uint32_t remaining = 0;
+
+    taskENTER_CRITICAL(&s_radio_core_mux);
+    FuriHalMemoryRadioLease* slot = radio_core_find_slot_locked(session);
+    if(slot) {
+        removed = *slot;
+        radio_core_clear_slot_locked(slot);
+        found = true;
+        if(recovered) s_radio_core_recovered++;
+    }
+    radio_core_sync_locked(psram_present, !found, &events);
+    remaining = radio_core_count_locked();
+    taskEXIT_CRITICAL(&s_radio_core_mux);
+
+    if(events.heap_latch_recovered) {
+        FURI_LOG_W(TAG, "radio core: restored stale heap latch after session release");
+    }
+    if(found && recovered) {
+        FURI_LOG_W(
+            TAG,
+            "radio core: recovered stale session '%s' [%s] id=%u (%s), remaining=%u",
+            removed.owner_name ? removed.owner_name : "?",
+            radio_core_owner_default_name(removed.owner),
+            (unsigned)session,
+            (reason && reason[0]) ? reason : "stale session",
+            (unsigned)remaining);
+    }
+    return found;
+}
 #endif
 
-void furi_hal_memory_wifi_core_enter(void) {
+FuriHalMemoryRadioSession furi_hal_memory_radio_core_enter(
+    FuriHalMemoryRadioOwner owner,
+    const char* owner_name) {
 #ifdef ESP_PLATFORM
-    s_radio_core_wifi_refs++;
-    memory_radio_core_heap_enter();
+    const bool psram_present = furi_hal_psram_available();
+    RadioCoreSyncEvents events = {0};
+    FuriHalMemoryRadioLease* slot = NULL;
+    FuriHalMemoryRadioSession session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
+
+    taskENTER_CRITICAL(&s_radio_core_mux);
+    radio_core_sync_locked(psram_present, true, &events);
+    for(size_t i = 0; i < FURI_HAL_MEMORY_RADIO_MAX_SESSIONS; i++) {
+        if(s_radio_core_leases[i].session == FURI_HAL_MEMORY_RADIO_SESSION_NONE) {
+            slot = &s_radio_core_leases[i];
+            break;
+        }
+    }
+    if(slot) {
+        session = s_radio_core_lease_next++;
+        if(session == FURI_HAL_MEMORY_RADIO_SESSION_NONE) {
+            session = s_radio_core_lease_next++;
+        }
+        uint32_t seq = s_radio_core_sequence_next++;
+        if(seq == 0) seq = s_radio_core_sequence_next++;
+        slot->session = session;
+        slot->owner = owner;
+        slot->sequence = seq;
+        slot->owner_name = (owner_name && owner_name[0]) ? owner_name :
+                                                          radio_core_owner_default_name(owner);
+        if(psram_present && !s_radio_core_heap_pinned) {
+            radio_core_heap_enable_locked();
+        }
+    }
+    taskEXIT_CRITICAL(&s_radio_core_mux);
+
+    if(events.heap_latch_recovered) {
+        FURI_LOG_W(TAG, "radio core: restored stale heap latch (no active sessions)");
+    }
+    if(!slot) {
+        FURI_LOG_E(
+            TAG,
+            "radio core: session table full; '%s' not tracked",
+            owner_name ? owner_name : radio_core_owner_default_name(owner));
+    }
+    return session;
+#else
+    (void)owner;
+    (void)owner_name;
+    return FURI_HAL_MEMORY_RADIO_SESSION_NONE;
 #endif
 }
 
-void furi_hal_memory_wifi_core_leave(void) {
+void furi_hal_memory_radio_core_leave(FuriHalMemoryRadioSession session) {
 #ifdef ESP_PLATFORM
-    if(s_radio_core_wifi_refs > 0) s_radio_core_wifi_refs--;
-    memory_radio_core_heap_leave();
+    (void)radio_core_release_one(session, NULL, false);
+#else
+    (void)session;
 #endif
 }
 
-void furi_hal_memory_ble_core_enter(void) {
+bool furi_hal_memory_radio_core_recover(
+    FuriHalMemoryRadioSession session,
+    const char* reason) {
 #ifdef ESP_PLATFORM
-    s_radio_core_ble_refs++;
-    memory_radio_core_heap_enter();
+    return radio_core_release_one(session, reason, true);
+#else
+    (void)session;
+    (void)reason;
+    return false;
 #endif
 }
 
-void furi_hal_memory_ble_core_leave(void) {
+uint32_t furi_hal_memory_radio_core_recover_stale(
+    FuriHalMemoryRadioOwner owner,
+    const char* owner_name,
+    const char* reason) {
 #ifdef ESP_PLATFORM
-    if(s_radio_core_ble_refs > 0) s_radio_core_ble_refs--;
-    memory_radio_core_heap_leave();
+    const bool psram_present = furi_hal_psram_available();
+    RadioCoreSyncEvents events = {0};
+    uint32_t removed_count = 0;
+    uint32_t remaining = 0;
+    char matched_owner[FURI_HAL_MEMORY_RADIO_OWNER_NAME_MAX] = {0};
+    FuriHalMemoryRadioOwner matched_kind = FuriHalMemoryRadioOwnerNone;
+
+    taskENTER_CRITICAL(&s_radio_core_mux);
+    for(size_t i = 0; i < FURI_HAL_MEMORY_RADIO_MAX_SESSIONS; i++) {
+        FuriHalMemoryRadioLease* slot = &s_radio_core_leases[i];
+        if(slot->session == FURI_HAL_MEMORY_RADIO_SESSION_NONE) continue;
+        if(owner != FuriHalMemoryRadioOwnerNone && slot->owner != owner) continue;
+        if(owner_name && owner_name[0] &&
+           (!slot->owner_name || strcmp(slot->owner_name, owner_name) != 0)) {
+            continue;
+        }
+        if(removed_count == 0) {
+            if(slot->owner_name) {
+                strncpy(matched_owner, slot->owner_name, sizeof(matched_owner) - 1U);
+                matched_owner[sizeof(matched_owner) - 1U] = '\0';
+            }
+            matched_kind = slot->owner;
+        }
+        radio_core_clear_slot_locked(slot);
+        removed_count++;
+    }
+    if(removed_count) s_radio_core_recovered += removed_count;
+    radio_core_sync_locked(psram_present, removed_count == 0, &events);
+    remaining = radio_core_count_locked();
+    taskEXIT_CRITICAL(&s_radio_core_mux);
+
+    if(events.heap_latch_recovered) {
+        FURI_LOG_W(TAG, "radio core: restored stale heap latch after stale recovery");
+    }
+    if(removed_count) {
+        FURI_LOG_W(
+            TAG,
+            "radio core: recovered %u stale session(s) '%s' [%s] (%s), remaining=%u",
+            (unsigned)removed_count,
+            matched_owner,
+            radio_core_owner_default_name(matched_kind),
+            (reason && reason[0]) ? reason : "stale session",
+            (unsigned)remaining);
+    }
+    return removed_count;
+#else
+    (void)owner;
+    (void)owner_name;
+    (void)reason;
+    return 0;
 #endif
+}
+
+FuriHalMemoryRadioSession furi_hal_memory_wifi_core_enter(const char* owner_name) {
+    return furi_hal_memory_radio_core_enter(FuriHalMemoryRadioOwnerWifi, owner_name);
+}
+
+void furi_hal_memory_wifi_core_leave(FuriHalMemoryRadioSession session) {
+    furi_hal_memory_radio_core_leave(session);
+}
+
+FuriHalMemoryRadioSession furi_hal_memory_ble_core_enter(const char* owner_name) {
+    return furi_hal_memory_radio_core_enter(FuriHalMemoryRadioOwnerBle, owner_name);
+}
+
+void furi_hal_memory_ble_core_leave(FuriHalMemoryRadioSession session) {
+    furi_hal_memory_radio_core_leave(session);
 }
 
 void furi_hal_memory_radio_core_get(FuriHalMemoryRadioCoreReport* report) {
     if(!report) return;
     memset(report, 0, sizeof(*report));
 #ifdef ESP_PLATFORM
-    report->wifi_core_active = s_radio_core_wifi_refs > 0;
-    report->ble_core_active = s_radio_core_ble_refs > 0;
-    report->pins_internal_sram = furi_hal_psram_available() && s_radio_core_refs > 0;
+    const bool psram_present = furi_hal_psram_available();
+    RadioCoreSyncEvents events = {0};
+    const FuriHalMemoryRadioLease* oldest = NULL;
+    uint32_t total = 0;
+    uint32_t wifi = 0;
+    uint32_t ble = 0;
+    FuriHalMemoryRadioOwner owner = FuriHalMemoryRadioOwnerNone;
+    char owner_name[FURI_HAL_MEMORY_RADIO_OWNER_NAME_MAX] = {0};
+    uint32_t recovered = 0;
+    bool pinned = false;
+
+    taskENTER_CRITICAL(&s_radio_core_mux);
+    radio_core_sync_locked(psram_present, true, &events);
+    for(size_t i = 0; i < FURI_HAL_MEMORY_RADIO_MAX_SESSIONS; i++) {
+        const FuriHalMemoryRadioLease* slot = &s_radio_core_leases[i];
+        if(slot->session == FURI_HAL_MEMORY_RADIO_SESSION_NONE) continue;
+        total++;
+        if(slot->owner == FuriHalMemoryRadioOwnerWifi) wifi++;
+        else if(slot->owner == FuriHalMemoryRadioOwnerBle) ble++;
+        if(!oldest || slot->sequence < oldest->sequence) oldest = slot;
+    }
+    if(oldest) {
+        owner = oldest->owner;
+        radio_core_copy_name(owner_name, oldest->owner_name, oldest->owner);
+    }
+    pinned = psram_present && total > 0 && s_radio_core_heap_pinned;
+    recovered = s_radio_core_recovered;
+    taskEXIT_CRITICAL(&s_radio_core_mux);
+
+    report->wifi_core_active = wifi > 0;
+    report->ble_core_active = ble > 0;
+    report->pins_internal_sram = pinned;
+    report->owner = owner;
+    memcpy(report->owner_name, owner_name, sizeof(report->owner_name));
+    report->refcount = total;
+    report->wifi_refcount = wifi;
+    report->ble_refcount = ble;
+    report->recovered_sessions = recovered;
+
+    if(events.heap_latch_recovered) {
+        FURI_LOG_W(TAG, "radio core: restored stale heap latch (memory report)");
+    }
+    if(events.heap_mode_reapplied) {
+        FURI_LOG_W(
+            TAG,
+            "radio core: re-applied SRAM allocation mode for %u active session(s)",
+            (unsigned)total);
+    }
 #endif
 }
 
@@ -133,6 +421,12 @@ void furi_hal_memory_get_report(FuriHalMemoryReport* report) {
     report->sram_budget = furi_hal_memory_sram_budget();
     report->dma_reserve = furi_hal_memory_dma_reserve();
     report->reserve_ok = report->sram_free >= report->dma_reserve;
+
+    FuriHalMemoryRadioCoreReport radio;
+    furi_hal_memory_radio_core_get(&radio);
+    memcpy(report->radio_core_owner, radio.owner_name, sizeof(report->radio_core_owner));
+    report->radio_core_owner[sizeof(report->radio_core_owner) - 1U] = '\0';
+    report->radio_core_refcount = radio.refcount;
 }
 
 void furi_hal_memory_report_log(const char* context) {
@@ -142,7 +436,7 @@ void furi_hal_memory_report_log(const char* context) {
     FURI_LOG_I(
         TAG,
         "%s: SRAM free=%u B (%u KB) largest=%u B (%u KB); "
-        "PSRAM free=%u B (%u KB)%s; reserve=%u KB (%s)",
+        "PSRAM free=%u B (%u KB)%s; reserve=%u KB (%s); radio=%s x%u",
         context ? context : "memory report",
         (unsigned)report.sram_free,
         (unsigned)(report.sram_free / 1024),
@@ -152,7 +446,9 @@ void furi_hal_memory_report_log(const char* context) {
         (unsigned)(report.psram_free / 1024),
         report.psram_present ? "" : " [none]",
         (unsigned)(report.dma_reserve / 1024),
-        report.reserve_ok ? "ok" : "low");
+        report.reserve_ok ? "ok" : "low",
+        report.radio_core_refcount ? report.radio_core_owner : "off",
+        (unsigned)report.radio_core_refcount);
 }
 
 const char* furi_hal_memory_footprint_status_text(FuriHalMemoryFootprintStatus status) {
@@ -344,6 +640,7 @@ size_t furi_hal_memory_report_format(
     char sram_free[32];
     char sram_max[32];
     char psram[32];
+    char radio[64];
 
     snprintf(
         sram_free,
@@ -364,10 +661,21 @@ size_t furi_hal_memory_report_format(
     } else {
         snprintf(psram, sizeof(psram), "PSRAM: none");
     }
+    if(report->radio_core_refcount > 0) {
+        snprintf(
+            radio,
+            sizeof(radio),
+            "Radio: %.15s x%u",
+            report->radio_core_owner[0] ? report->radio_core_owner : "?",
+            (unsigned)report->radio_core_refcount);
+    } else {
+        snprintf(radio, sizeof(radio), "Radio: off");
+    }
 
     size_t pos = 0;
     pos = memory_report_append(out, out_size, pos, sram_free, true);
     pos = memory_report_append(out, out_size, pos, sram_max, true);
-    pos = memory_report_append(out, out_size, pos, psram, false);
+    pos = memory_report_append(out, out_size, pos, psram, true);
+    pos = memory_report_append(out, out_size, pos, radio, false);
     return pos;
 }

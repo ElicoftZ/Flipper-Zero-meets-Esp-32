@@ -38,7 +38,8 @@
 #define HOTSPOT_ARCADE_OUT_FRAGMENT_SIZE  4096U
 #define HOTSPOT_ARCADE_SEND_TIMEOUT_RETRY 3U
 
-static bool s_wifi_core_heap = false;
+static FuriHalMemoryRadioSession s_wifi_core_session =
+    FURI_HAL_MEMORY_RADIO_SESSION_NONE;
 
 #if defined(CONFIG_HTTPD_WS_SUPPORT) && CONFIG_HTTPD_WS_SUPPORT
 #define HOTSPOT_ARCADE_HAS_WEBSOCKET 1
@@ -465,8 +466,7 @@ static HotspotArcadeRuntimeResult runtime_start_wifi(void) {
     if(!furi_hal_memory_footprint_check(&footprint, NULL)) {
         return HotspotArcadeRuntimeResultNoMemory;
     }
-    furi_hal_memory_wifi_core_enter();
-    s_wifi_core_heap = true;
+    s_wifi_core_session = furi_hal_memory_wifi_core_enter("arcade-wifi");
 
     esp_err_t error = esp_netif_init();
     if(error != ESP_OK && error != ESP_ERR_INVALID_STATE) {
@@ -494,9 +494,9 @@ static HotspotArcadeRuntimeResult runtime_start_wifi(void) {
 
     runtime.ap_netif = esp_netif_create_default_wifi_ap();
     if(!runtime.ap_netif) {
-        if(s_wifi_core_heap) {
-            furi_hal_memory_wifi_core_leave();
-            s_wifi_core_heap = false;
+        if(s_wifi_core_session != FURI_HAL_MEMORY_RADIO_SESSION_NONE) {
+            furi_hal_memory_wifi_core_leave(s_wifi_core_session);
+            s_wifi_core_session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
         }
         return HotspotArcadeRuntimeResultNoMemory;
     }
@@ -656,9 +656,9 @@ static void runtime_stop_wifi(void) {
         esp_netif_destroy_default_wifi(runtime.ap_netif);
         runtime.ap_netif = NULL;
     }
-    if(s_wifi_core_heap) {
-        furi_hal_memory_wifi_core_leave();
-        s_wifi_core_heap = false;
+    if(s_wifi_core_session != FURI_HAL_MEMORY_RADIO_SESSION_NONE) {
+        furi_hal_memory_wifi_core_leave(s_wifi_core_session);
+        s_wifi_core_session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
     }
 }
 

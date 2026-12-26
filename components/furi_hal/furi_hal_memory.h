@@ -16,6 +16,9 @@
 extern "C" {
 #endif
 
+/* Maximum stored/reported length of a radio-session owner label (incl. NUL). */
+#define FURI_HAL_MEMORY_RADIO_OWNER_NAME_MAX 24U
+
 /* ---- Per-board memory policy defaults -----------------------------------
  *
  * The board headers declare the real values:
@@ -92,6 +95,8 @@ typedef struct {
     size_t dma_reserve;
     bool psram_present;
     bool reserve_ok;
+    char radio_core_owner[FURI_HAL_MEMORY_RADIO_OWNER_NAME_MAX];
+    uint32_t radio_core_refcount;
 } FuriHalMemoryReport;
 
 void furi_hal_memory_init(void);
@@ -172,30 +177,72 @@ static inline bool furi_hal_memory_wifi_core_fits(void) {
         furi_hal_memory_sram_free(), furi_hal_memory_sram_largest());
 }
 
-/* While a WiFi session owns the radio, route plain malloc() into internal
- * SRAM using the board's shared SRAM budget. Explicit PSRAM allocations
- * (mbedTLS TLS heaps, app socket buffers behind furi_hal_psram_* gates) are
- * unaffected and stay in PSRAM on PSRAM boards. Enter/leave are balanced and
- * may be nested across service and worker lifetimes. */
-void furi_hal_memory_wifi_core_enter(void);
-void furi_hal_memory_wifi_core_leave(void);
+/* ---- Radio-core default-allocation mode --------------------------------
+ *
+ * While a WiFi or BLE radio session owns the radio core, route plain malloc()
+ * into internal SRAM using the board's shared SRAM budget. Explicit PSRAM
+ * allocations (mbedTLS TLS heaps, app socket buffers behind furi_hal_psram_*)
+ * are unaffected and stay in PSRAM on PSRAM boards.
+ *
+ * The mode is held by explicit session leases (tokens) rather than raw
+ * enter/leave counts: every acquisition returns a token, and leave/recover
+ * releases exactly that token idempotently. A late/duplicate leave cannot
+ * unbalance a newer session, and a wedge or abandoned worker can have its
+ * lease released from the owner's timeout path. */
+typedef enum {
+    FuriHalMemoryRadioOwnerNone = 0,
+    FuriHalMemoryRadioOwnerWifi,
+    FuriHalMemoryRadioOwnerBle,
+} FuriHalMemoryRadioOwner;
 
-/* Same shared default-allocation mode for a BLE stack lifetime: the BLE
- * controller, its DMA pools and the task/control allocations stay in internal
- * SRAM, while explicit PSRAM allocations (the NimBLE host buffers on T-Embed)
- * keep using PSRAM. Balanced with furi_hal_memory_ble_core_leave(); shares the
- * radio-core heap mode with the WiFi session. */
-void furi_hal_memory_ble_core_enter(void);
-void furi_hal_memory_ble_core_leave(void);
+typedef uint32_t FuriHalMemoryRadioSession;
+#define FURI_HAL_MEMORY_RADIO_SESSION_NONE 0U
+
+/* Acquire a radio-core session lease. `owner_name` is a short static label
+ * shown in the memory report. */
+FuriHalMemoryRadioSession furi_hal_memory_radio_core_enter(
+    FuriHalMemoryRadioOwner owner,
+    const char* owner_name);
+
+/* Release a session lease by token. Idempotent: an already released/recovered
+ * token is a no-op. */
+void furi_hal_memory_radio_core_leave(FuriHalMemoryRadioSession session);
+
+/* Release a stale/abandoned session after an owner timeout or task abandon.
+ * Logs the dropped owner and remaining refcount, and restores the board
+ * default allocation policy if that was the last active session. */
+bool furi_hal_memory_radio_core_recover(
+    FuriHalMemoryRadioSession session,
+    const char* reason);
+
+/* Recover stale lease(s) matching an owner kind and optional owner label
+ * (NULL/empty label matches every session of that owner kind). Returns the
+ * number of released leases. */
+uint32_t furi_hal_memory_radio_core_recover_stale(
+    FuriHalMemoryRadioOwner owner,
+    const char* owner_name,
+    const char* reason);
+
+FuriHalMemoryRadioSession furi_hal_memory_wifi_core_enter(const char* owner_name);
+void furi_hal_memory_wifi_core_leave(FuriHalMemoryRadioSession session);
+FuriHalMemoryRadioSession furi_hal_memory_ble_core_enter(const char* owner_name);
+void furi_hal_memory_ble_core_leave(FuriHalMemoryRadioSession session);
 
 /* Live snapshot of the shared radio-core heap mode for the memory monitor.
  * `pins_internal_sram` is true when the mode is actually active (PSRAM board
- * with a held WiFi/BLE session); the two session flags name the holder even on
- * boards without PSRAM. */
+ * with a held WiFi/BLE session); `owner`/`owner_name` name the oldest active
+ * session (the primary owner), `refcount` is the total active lease count and
+ * `wifi_refcount`/`ble_refcount` are its per-radio split. */
 typedef struct {
     bool wifi_core_active;
     bool ble_core_active;
     bool pins_internal_sram;
+    FuriHalMemoryRadioOwner owner;
+    char owner_name[FURI_HAL_MEMORY_RADIO_OWNER_NAME_MAX];
+    uint32_t refcount;
+    uint32_t wifi_refcount;
+    uint32_t ble_refcount;
+    uint32_t recovered_sessions;
 } FuriHalMemoryRadioCoreReport;
 
 void furi_hal_memory_radio_core_get(FuriHalMemoryRadioCoreReport* report);

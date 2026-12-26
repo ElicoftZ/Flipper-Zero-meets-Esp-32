@@ -13,7 +13,8 @@
 
 static EspNowApp* g_app = NULL;
 static bool g_bt_was_on = false;
-static bool g_wifi_core_heap = false;
+static FuriHalMemoryRadioSession g_wifi_core_session =
+    FURI_HAL_MEMORY_RADIO_SESSION_NONE;
 
 static void esp_now_recv_cb(const esp_now_recv_info_t* info, const uint8_t* data, int len) {
     if(!g_app || !info || !data || len <= 0) return;
@@ -50,13 +51,12 @@ static void esp_now_sniff_start(EspNowApp* app) {
         if(g_bt_was_on) bt_wait_radio_idle(500);
     }
 
-    furi_hal_memory_wifi_core_enter();
-    g_wifi_core_heap = true;
+    g_wifi_core_session = furi_hal_memory_wifi_core_enter("esp_now-sniff");
 
     if(!furi_hal_memory_wifi_core_fits()) {
         ESP_LOGE(TAG, "WiFi core RAM low");
-        furi_hal_memory_wifi_core_leave();
-        g_wifi_core_heap = false;
+        furi_hal_memory_wifi_core_leave(g_wifi_core_session);
+        g_wifi_core_session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
         if(g_bt_was_on) {
             g_bt_was_on = false;
             Bt* bt = furi_record_open(RECORD_BT);
@@ -100,8 +100,8 @@ static void esp_now_sniff_start(EspNowApp* app) {
         if(now_inited) esp_now_deinit();
         if(wifi_started) esp_wifi_stop();
         if(wifi_inited) esp_wifi_deinit();
-        furi_hal_memory_wifi_core_leave();
-        g_wifi_core_heap = false;
+        furi_hal_memory_wifi_core_leave(g_wifi_core_session);
+        g_wifi_core_session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
         if(g_bt_was_on) {
             g_bt_was_on = false;
             Bt* bt = furi_record_open(RECORD_BT);
@@ -133,9 +133,9 @@ static void esp_now_sniff_stop(EspNowApp* app) {
     esp_now_deinit();
     esp_wifi_stop();
     esp_wifi_deinit();
-    if(g_wifi_core_heap) {
-        furi_hal_memory_wifi_core_leave();
-        g_wifi_core_heap = false;
+    if(g_wifi_core_session != FURI_HAL_MEMORY_RADIO_SESSION_NONE) {
+        furi_hal_memory_wifi_core_leave(g_wifi_core_session);
+        g_wifi_core_session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
     }
     /* Do not delete the default event loop: it is shared with every other WiFi
      * user in the firmware. */

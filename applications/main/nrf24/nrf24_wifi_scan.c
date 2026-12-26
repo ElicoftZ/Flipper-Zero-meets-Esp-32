@@ -25,6 +25,7 @@ typedef struct {
     portMUX_TYPE mux;
     bool caller_gone;
     bool task_done;
+    FuriHalMemoryRadioSession session;
 } ScanReq;
 
 static bool wifi_init_once(void) {
@@ -51,6 +52,7 @@ static bool wifi_init_once(void) {
  * context that FuriThread wrappers do not provide. */
 static void wifi_scan_task(void* arg) {
     ScanReq* req = arg;
+    const FuriHalMemoryRadioSession core_session = req->session;
     req->records = NULL;
     req->count = 0;
     req->result = false;
@@ -134,7 +136,7 @@ static void wifi_scan_task(void* arg) {
     req->result = true;
 
 done:
-    furi_hal_memory_wifi_core_leave();
+    furi_hal_memory_wifi_core_leave(core_session);
     if(bt_was_on) {
         Bt* bt = furi_record_open(RECORD_BT);
         bt_start_stack_async(bt);
@@ -172,11 +174,12 @@ bool nrf24_wifi_scan(wifi_ap_record_t** out_records, uint16_t* out_count, uint16
     req->done = done;
     portMUX_INITIALIZE(&req->mux);
 
-    furi_hal_memory_wifi_core_enter();
+    req->session = furi_hal_memory_wifi_core_enter("nrf24-scan");
+    const FuriHalMemoryRadioSession core_session = req->session;
     BaseType_t ok = xTaskCreatePinnedToCore(
         wifi_scan_task, "Nrf24WifiScan", 6 * 1024, req, 5, NULL, 0);
     if(ok != pdPASS) {
-        furi_hal_memory_wifi_core_leave();
+        furi_hal_memory_wifi_core_leave(core_session);
         vSemaphoreDelete(done);
         free(req);
         return false;
@@ -204,6 +207,11 @@ bool nrf24_wifi_scan(wifi_ap_record_t** out_records, uint16_t* out_count, uint16
         free(req->records);
         vSemaphoreDelete(done);
         free(req);
+    } else {
+        /* The caller gave up on a slow/wedged scan: release the session lease
+         * so a stuck task cannot pin default mallocs to internal SRAM. The
+         * task's own leave for the same token is idempotent. */
+        furi_hal_memory_radio_core_recover(core_session, "nrf24 scan timeout");
     }
     return false;
 }

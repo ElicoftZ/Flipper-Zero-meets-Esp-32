@@ -1,4 +1,5 @@
 #include "furi_hal_rtc.h"
+#include "furi_hal_memory.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -543,5 +544,12 @@ void furi_hal_rtc_boot_sync_abort(void) {
     s_boot_sync_cancelled = true;
     for(int i = 0; i < 150 && s_boot_sync_active; i++) {
         vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    /* If the sync task is wedged past the abort wait, release its radio-core
+     * session lease so a stale allocation mode cannot survive until reboot. */
+    if(s_boot_sync_active) {
+        furi_hal_memory_radio_core_recover_stale(
+            FuriHalMemoryRadioOwnerWifi, "boot-sync", "boot sync abort timeout");
+        s_boot_sync_active = false;
     }
 }

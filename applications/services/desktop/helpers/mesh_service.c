@@ -83,6 +83,7 @@ static struct {
     QueueHandle_t cmd_q;
     SemaphoreHandle_t ready_sem;
     SemaphoreHandle_t done_sem;
+    FuriHalMemoryRadioSession wifi_core_session;
 
     uint8_t self_mac[MESH_MAC_LEN];
 } s_svc;
@@ -385,7 +386,6 @@ static bool wifi_init_once(void) {
 
 static void worker_task(void* arg) {
     (void)arg;
-    bool wifi_core_heap = false;
 
     /* WiFi/lwIP core must fit in internal SRAM on every board; the gate uses
      * the shared WiFi-core floor instead of assuming PSRAM is usable. */
@@ -393,8 +393,6 @@ static void worker_task(void* arg) {
         FURI_LOG_E(TAG, "WiFi core RAM low");
         goto fail;
     }
-    furi_hal_memory_wifi_core_enter();
-    wifi_core_heap = true;
 
     if(!wifi_init_once()) goto fail;
 
@@ -482,8 +480,6 @@ static void worker_task(void* arg) {
     esp_now_deinit();
     esp_wifi_stop();
     esp_wifi_deinit();
-    furi_hal_memory_wifi_core_leave();
-    wifi_core_heap = false;
 
     xSemaphoreGive(s_svc.done_sem);
     s_svc.worker = NULL;
@@ -491,7 +487,6 @@ static void worker_task(void* arg) {
     return;
 
 fail:
-    if(wifi_core_heap) furi_hal_memory_wifi_core_leave();
     xSemaphoreGive(s_svc.ready_sem);  // unblockt start() — active bleibt false
     xSemaphoreGive(s_svc.done_sem);
     s_svc.worker = NULL;
@@ -532,6 +527,7 @@ bool mesh_service_start(MeshRole role, MeshEventCallback cb, void* ctx) {
     if(s_result_asm) s_result_asm->active = false;
     if(s_result) s_result->ready = false;
     s_svc.active = true;
+    s_svc.wifi_core_session = furi_hal_memory_wifi_core_enter("mesh-service");
 
     BaseType_t ok = xTaskCreate(worker_task, "mesh_svc", 4096, NULL, 5, &s_svc.worker);
     if(ok != pdPASS) {
@@ -541,6 +537,10 @@ bool mesh_service_start(MeshRole role, MeshEventCallback cb, void* ctx) {
     /* Auf Ready warten. */
     if(xSemaphoreTake(s_svc.ready_sem, pdMS_TO_TICKS(2000)) != pdTRUE) {
         FURI_LOG_E(TAG, "start timeout");
+        if(s_svc.wifi_core_session != FURI_HAL_MEMORY_RADIO_SESSION_NONE) {
+            furi_hal_memory_radio_core_recover(s_svc.wifi_core_session, "mesh start timeout");
+            s_svc.wifi_core_session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
+        }
         goto fail;
     }
     /* Wenn worker_task fail-Pfad genommen hat ist worker bereits NULL. */
@@ -551,6 +551,10 @@ bool mesh_service_start(MeshRole role, MeshEventCallback cb, void* ctx) {
     return true;
 
 fail:
+    if(s_svc.wifi_core_session != FURI_HAL_MEMORY_RADIO_SESSION_NONE) {
+        furi_hal_memory_wifi_core_leave(s_svc.wifi_core_session);
+        s_svc.wifi_core_session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
+    }
     s_svc.active = false;
     if(s_svc.cmd_q) { vQueueDelete(s_svc.cmd_q); s_svc.cmd_q = NULL; }
     if(s_svc.ready_sem) { vSemaphoreDelete(s_svc.ready_sem); s_svc.ready_sem = NULL; }
@@ -562,14 +566,28 @@ fail:
 }
 
 void mesh_service_stop(void) {
-    if(!s_svc.active) return;
+    if(!s_svc.active) {
+        if(s_svc.wifi_core_session != FURI_HAL_MEMORY_RADIO_SESSION_NONE) {
+            furi_hal_memory_wifi_core_leave(s_svc.wifi_core_session);
+            s_svc.wifi_core_session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
+        }
+        return;
+    }
     s_svc.active = false;
 
     MeshCmd stop = {.kind = MeshCmdStop};
     xQueueSend(s_svc.cmd_q, &stop, portMAX_DELAY);
 
     /* Auf Teardown warten (großzügig — wifi_deinit kann dauern). */
-    xSemaphoreTake(s_svc.done_sem, pdMS_TO_TICKS(3000));
+    bool stopped = xSemaphoreTake(s_svc.done_sem, pdMS_TO_TICKS(3000)) == pdTRUE;
+    if(s_svc.wifi_core_session != FURI_HAL_MEMORY_RADIO_SESSION_NONE) {
+        if(stopped) {
+            furi_hal_memory_wifi_core_leave(s_svc.wifi_core_session);
+        } else {
+            furi_hal_memory_radio_core_recover(s_svc.wifi_core_session, "mesh stop timeout");
+        }
+        s_svc.wifi_core_session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
+    }
 
     vQueueDelete(s_svc.cmd_q); s_svc.cmd_q = NULL;
     vSemaphoreDelete(s_svc.ready_sem); s_svc.ready_sem = NULL;

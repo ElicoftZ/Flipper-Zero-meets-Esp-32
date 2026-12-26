@@ -127,8 +127,9 @@ typedef struct {
 
 static bool s_started = false;
 static bool s_bt_was_on = false;
-/* True while this HAL owns the WiFi-core internal-heap mode entered at start. */
-static bool s_wifi_core_heap = false;
+/* Radio-core session lease held while this HAL owns the WiFi-core heap mode. */
+static FuriHalMemoryRadioSession s_wifi_core_session =
+    FURI_HAL_MEMORY_RADIO_SESSION_NONE;
 /* true once the BLE controller's reserved RAM has been handed back to the heap.
  * That release is one-way (ESP-IDF has no re-reserve API), so this latches
  * Bluetooth off until the device restarts. Declared up here because the WiFi
@@ -575,9 +576,9 @@ static bool wlan_ensure_worker(void) {
 
     /* Queue storage belongs to the WiFi core too; keep it in internal SRAM
      * when we are the first allocator (scene pre-create path). */
-    furi_hal_memory_wifi_core_enter();
+    FuriHalMemoryRadioSession queue_session = furi_hal_memory_wifi_core_enter("wlan-hal-queue");
     s_cmd_queue = xQueueCreate(4, sizeof(WlanCmd));
-    furi_hal_memory_wifi_core_leave();
+    furi_hal_memory_wifi_core_leave(queue_session);
     if(!s_cmd_queue) return false;
 
     /* The worker executes the WiFi driver, lwIP and netif/event calls, so its
@@ -867,12 +868,11 @@ bool wlan_hal_start(void) {
      * session; explicit PSRAM allocations (TLS/socket heaps) still use PSRAM.
      * On PSRAM boards this stops ALWAYSINTERNAL=0 from pushing the controller
      * and lwIP into external RAM. */
-    furi_hal_memory_wifi_core_enter();
-    s_wifi_core_heap = true;
+    s_wifi_core_session = furi_hal_memory_wifi_core_enter("wlan_hal");
 
     if(!wlan_ensure_worker()) {
-        furi_hal_memory_wifi_core_leave();
-        s_wifi_core_heap = false;
+        furi_hal_memory_wifi_core_leave(s_wifi_core_session);
+        s_wifi_core_session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
         if(s_bt_was_on && !s_bt_mem_released) {
             Bt* bt = furi_record_open(RECORD_BT);
             bt_start_stack_async(bt);
@@ -906,8 +906,8 @@ bool wlan_hal_start(void) {
             (unsigned long)(s_t_netif_ms + s_t_wifi_init_ms + s_t_wifi_start_ms));
         wlan_timing_show(false);
     } else {
-        furi_hal_memory_wifi_core_leave();
-        s_wifi_core_heap = false;
+        furi_hal_memory_wifi_core_leave(s_wifi_core_session);
+        s_wifi_core_session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
     }
     return result;
 }
@@ -920,9 +920,9 @@ void wlan_hal_stop(void) {
         s_started = false;
         ESP_LOGI(TAG, "WiFi stopped");
     }
-    if(s_wifi_core_heap) {
-        furi_hal_memory_wifi_core_leave();
-        s_wifi_core_heap = false;
+    if(s_wifi_core_session != FURI_HAL_MEMORY_RADIO_SESSION_NONE) {
+        furi_hal_memory_wifi_core_leave(s_wifi_core_session);
+        s_wifi_core_session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
     }
     /* Give the WiFi worker stack + command queue back before restoring BLE:
      * the BT service runs its shared SRAM budget gate immediately, and the

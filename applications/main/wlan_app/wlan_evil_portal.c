@@ -137,7 +137,8 @@ static volatile bool s_verify_connected = false;
 static volatile bool s_verify_failed = false;
 static volatile uint8_t s_verify_disconnect_reason = 0;
 static bool s_bt_was_on = false;
-static bool s_wifi_core_heap = false;
+static FuriHalMemoryRadioSession s_wifi_core_session =
+    FURI_HAL_MEMORY_RADIO_SESSION_NONE;
 static bool s_event_handlers_registered = false;
 
 static void evil_ap_event_handler(void* arg, esp_event_base_t event_base, int32_t event_id, void* event_data) {
@@ -1673,15 +1674,14 @@ bool wlan_hal_evil_portal_start(const WlanHalEvilPortalConfig* cfg) {
         return false;
     }
 
-    furi_hal_memory_wifi_core_enter();
-    s_wifi_core_heap = true;
+    s_wifi_core_session = furi_hal_memory_wifi_core_enter("evil-portal");
 
     EpStartArgs sa = {.cfg = cfg, .result = false};
     if(!wlan_hal_run_in_worker(evil_portal_start_worker, &sa)) {
         ESP_LOGE(TAG, "start: worker dispatch failed");
         s_last_error = "dispatch";
-        furi_hal_memory_wifi_core_leave();
-        s_wifi_core_heap = false;
+        furi_hal_memory_wifi_core_leave(s_wifi_core_session);
+        s_wifi_core_session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
         wlan_hal_worker_release();
         if(s_bt_was_on) {
             Bt* bt2 = furi_record_open(RECORD_BT);
@@ -1692,8 +1692,8 @@ bool wlan_hal_evil_portal_start(const WlanHalEvilPortalConfig* cfg) {
         return false;
     }
     if(!sa.result) {
-        furi_hal_memory_wifi_core_leave();
-        s_wifi_core_heap = false;
+        furi_hal_memory_wifi_core_leave(s_wifi_core_session);
+        s_wifi_core_session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
         wlan_hal_worker_release();
         if(s_bt_was_on) {
             ESP_LOGW(TAG, "start: failed in worker, restoring BLE");
@@ -1762,14 +1762,18 @@ static void evil_portal_stop_worker(void* arg) {
 
 void wlan_hal_evil_portal_stop(void) {
     if(!s_running) {
+        if(s_wifi_core_session != FURI_HAL_MEMORY_RADIO_SESSION_NONE) {
+            furi_hal_memory_wifi_core_leave(s_wifi_core_session);
+            s_wifi_core_session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
+        }
         ESP_LOGI(TAG, "stop: not running");
         return;
     }
     wlan_hal_run_in_worker(evil_portal_stop_worker, NULL);
 
-    if(s_wifi_core_heap) {
-        furi_hal_memory_wifi_core_leave();
-        s_wifi_core_heap = false;
+    if(s_wifi_core_session != FURI_HAL_MEMORY_RADIO_SESSION_NONE) {
+        furi_hal_memory_wifi_core_leave(s_wifi_core_session);
+        s_wifi_core_session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
     }
     /* Release the worker stack/queue before the restored BLE stack runs its
      * shared SRAM budget gate; run_in_worker recreates it on demand. */

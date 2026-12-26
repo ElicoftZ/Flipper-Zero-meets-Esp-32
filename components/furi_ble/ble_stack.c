@@ -56,18 +56,18 @@ static volatile bool s_synced = false;
  * up: plain malloc() must stay in internal SRAM so the controller/DMA pools do
  * not land in PSRAM on T-Embed; explicit PSRAM allocations (NimBLE host
  * buffers with CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL) still use PSRAM. */
-static bool s_core_heap = false;
+static FuriHalMemoryRadioSession s_core_heap_session =
+    FURI_HAL_MEMORY_RADIO_SESSION_NONE;
 
 static void ble_stack_core_heap_enter(void) {
-    if(s_core_heap) return;
-    furi_hal_memory_ble_core_enter();
-    s_core_heap = true;
+    if(s_core_heap_session != FURI_HAL_MEMORY_RADIO_SESSION_NONE) return;
+    s_core_heap_session = furi_hal_memory_ble_core_enter("ble-stack");
 }
 
 static void ble_stack_core_heap_leave(void) {
-    if(!s_core_heap) return;
-    furi_hal_memory_ble_core_leave();
-    s_core_heap = false;
+    if(s_core_heap_session == FURI_HAL_MEMORY_RADIO_SESSION_NONE) return;
+    furi_hal_memory_ble_core_leave(s_core_heap_session);
+    s_core_heap_session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
 }
 
 static const FuriBleStackHooks* s_hooks = NULL;
