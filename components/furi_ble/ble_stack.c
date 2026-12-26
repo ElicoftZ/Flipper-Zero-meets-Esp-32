@@ -52,23 +52,6 @@ static SemaphoreHandle_t s_sync_sem;
 static SemaphoreHandle_t s_host_exited_sem;
 static volatile bool s_started = false;
 static volatile bool s_synced = false;
-/* Default-allocation heap mode held while the BLE stack (controller + host) is
- * up: plain malloc() must stay in internal SRAM so the controller/DMA pools do
- * not land in PSRAM on T-Embed; explicit PSRAM allocations (NimBLE host
- * buffers with CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL) still use PSRAM. */
-static FuriHalMemoryRadioSession s_core_heap_session =
-    FURI_HAL_MEMORY_RADIO_SESSION_NONE;
-
-static void ble_stack_core_heap_enter(void) {
-    if(s_core_heap_session != FURI_HAL_MEMORY_RADIO_SESSION_NONE) return;
-    s_core_heap_session = furi_hal_memory_ble_core_enter("ble-stack");
-}
-
-static void ble_stack_core_heap_leave(void) {
-    if(s_core_heap_session == FURI_HAL_MEMORY_RADIO_SESSION_NONE) return;
-    furi_hal_memory_ble_core_leave(s_core_heap_session);
-    s_core_heap_session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
-}
 
 static const FuriBleStackHooks* s_hooks = NULL;
 static void* s_hooks_ctx = NULL;
@@ -145,6 +128,12 @@ static void ble_stack_controller_cleanup(void) {
 }
 
 static void ble_stack_stop_internal(void) {
+    /* Default-allocation heap mode is only held while controller/host memory is
+     * being created or torn down: plain malloc() must stay in internal SRAM so
+     * the controller/DMA pools do not land in PSRAM on T-Embed. Explicit PSRAM
+     * allocations (NimBLE host buffers) are unaffected. */
+    FuriHalMemoryRadioSession teardown_session =
+        furi_hal_memory_ble_core_enter("ble-teardown");
     bool graceful = false;
     if(s_synced) {
         int rc = nimble_port_stop();
@@ -174,7 +163,7 @@ static void ble_stack_stop_internal(void) {
      * task returns their TCB/stack before the caller's heap gate reads free
      * RAM for the next stack owner. */
     vTaskDelay(pdMS_TO_TICKS(5));
-    ble_stack_core_heap_leave();
+    furi_hal_memory_ble_core_leave(teardown_session);
     s_hooks = NULL;
     s_hooks_ctx = NULL;
     s_prev_sync = NULL;
@@ -222,7 +211,13 @@ bool furi_ble_stack_start(const FuriBleStackHooks* hooks, void* context) {
         return false;
     }
 
-    ble_stack_core_heap_enter();
+    /* Bring-up window: keep plain malloc() in internal SRAM while the
+     * controller and its DMA pools are created and the NimBLE host initializes,
+     * then restore the board default heap policy once the host has synced so
+     * the T-Embed does not keep default allocations pinned to SRAM while BLE
+     * simply sits idle. */
+    FuriHalMemoryRadioSession bringup_session =
+        furi_hal_memory_ble_core_enter("ble-bringup");
 
     /* NVS is used by the controller (calibration) and the NimBLE bond store. */
     esp_err_t err = nvs_flash_init();
@@ -233,7 +228,7 @@ bool furi_ble_stack_start(const FuriBleStackHooks* hooks, void* context) {
     }
     if(err != ESP_OK) {
         ESP_LOGE(TAG, "nvs_flash_init failed: %s", esp_err_to_name(err));
-        ble_stack_core_heap_leave();
+        furi_hal_memory_ble_core_leave(bringup_session);
         xSemaphoreGive(s_mutex);
         return false;
     }
@@ -246,7 +241,7 @@ bool furi_ble_stack_start(const FuriBleStackHooks* hooks, void* context) {
     if(err != ESP_OK) {
         ESP_LOGE(TAG, "nimble_port_init failed: %s", esp_err_to_name(err));
         ble_stack_controller_cleanup();
-        ble_stack_core_heap_leave();
+        furi_hal_memory_ble_core_leave(bringup_session);
         xSemaphoreGive(s_mutex);
         return false;
     }
@@ -274,7 +269,7 @@ bool furi_ble_stack_start(const FuriBleStackHooks* hooks, void* context) {
             ESP_LOGE(TAG, "profile service registration failed");
             nimble_port_deinit();
             ble_stack_controller_cleanup();
-            ble_stack_core_heap_leave();
+            furi_hal_memory_ble_core_leave(bringup_session);
             xSemaphoreGive(s_mutex);
             return false;
         }
@@ -296,11 +291,15 @@ bool furi_ble_stack_start(const FuriBleStackHooks* hooks, void* context) {
     if(xSemaphoreTake(s_sync_sem, pdMS_TO_TICKS(BLE_STACK_SYNC_TIMEOUT_MS)) != pdTRUE) {
         ESP_LOGE(TAG, "timeout waiting for NimBLE host sync");
         ble_stack_stop_internal();
+        furi_hal_memory_ble_core_leave(bringup_session);
         xSemaphoreGive(s_mutex);
         return false;
     }
 
     s_started = true;
+    /* Host synced: controller/DMA memory is in place, release the heap mode so
+     * default allocations follow the board's normal PSRAM-first policy again. */
+    furi_hal_memory_ble_core_leave(bringup_session);
     ESP_LOGI(TAG, "NimBLE stack up (controller + host synced)");
     xSemaphoreGive(s_mutex);
     return true;
@@ -313,9 +312,11 @@ void furi_ble_stack_stop(void) {
         /* A failed start or deinit can leave the controller ENABLED while the
          * host is already down. Reclaim it here so a later start does not try
          * to initialize the controller a second time. */
+        FuriHalMemoryRadioSession cleanup_session =
+            furi_hal_memory_ble_core_enter("ble-cleanup");
         ble_stack_controller_cleanup();
         vTaskDelay(pdMS_TO_TICKS(5));
-        ble_stack_core_heap_leave();
+        furi_hal_memory_ble_core_leave(cleanup_session);
         xSemaphoreGive(s_mutex);
         return;
     }

@@ -217,9 +217,9 @@ static void bt_storage_callback(const void* message, void* context) {
 
 static Bt* bt_alloc(void) {
     /* On PSRAM boards plain malloc() prefers external RAM; keep the BT
-     * service's own control structures/DMA-adjacent state in internal SRAM
-     * (dynamically allocated work such as RPC sessions runs while the BLE
-     * stack holds the same core heap mode). */
+     * service's own control structures/DMA-adjacent state in internal SRAM for
+     * this allocation window. Other dynamic work follows the board's normal
+     * heap policy (explicit PSRAM allocations are unaffected). */
     FuriHalMemoryRadioSession core_session = furi_hal_memory_ble_core_enter("btshim-alloc");
 
     /* calloc, not malloc: several fields (beacon_active, rpc_session, status_cb,

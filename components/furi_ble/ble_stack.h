@@ -41,8 +41,9 @@ typedef struct FuriBleStackHooks {
  * The shared BLE core budget (furi_hal_memory.h) is enforced here as a final
  * guard: OOM inside IDF aborts the firmware, so the caller should still check
  * it first to give the user an on-screen reason. The controller and its DMA
- * pools are kept in internal SRAM for the whole stack lifetime; on PSRAM
- * boards only the NimBLE host buffers may live in PSRAM.
+ * pools are allocated in internal SRAM during the bring-up/teardown windows;
+ * the board's default heap policy is restored once the host has synced, and
+ * explicit PSRAM host-buffer allocations are unaffected.
  * @return true when synced and ready. On failure the stack is fully torn
  * down again before returning. */
 bool furi_ble_stack_start(const FuriBleStackHooks* hooks, void* context);
