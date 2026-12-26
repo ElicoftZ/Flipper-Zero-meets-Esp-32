@@ -13,6 +13,7 @@
 /* Last footprint-gate result, surfaced by the Radio Status screen. */
 static volatile FuriHalMemoryFootprintStatus s_last_footprint_status =
     FuriHalMemoryFootprintOk;
+static FuriHalMemoryFootprintResult s_last_footprint_result;
 
 /* WiFi and BLE radio sessions are serialized by the single radio owner, and
  * both need plain malloc() to prefer internal SRAM for their session lifetime.
@@ -483,6 +484,7 @@ bool furi_hal_memory_footprint_check(
         result->status = FuriHalMemoryFootprintOk;
         result->ok = true;
         s_last_footprint_status = result->status;
+        s_last_footprint_result = *result;
         return true;
     }
 
@@ -515,6 +517,7 @@ bool furi_hal_memory_footprint_check(
     }
     result->ok = result->status == FuriHalMemoryFootprintOk;
     s_last_footprint_status = result->status;
+    s_last_footprint_result = *result;
 
     if(result->ok) {
         if(result->psram_present) {
@@ -582,6 +585,11 @@ bool furi_hal_memory_footprint_check(
 
 FuriHalMemoryFootprintStatus furi_hal_memory_footprint_last_status(void) {
     return s_last_footprint_status;
+}
+
+void furi_hal_memory_footprint_last_result(FuriHalMemoryFootprintResult* result) {
+    if(!result) return;
+    *result = s_last_footprint_result;
 }
 
 size_t furi_hal_memory_footprint_format_refusal(
