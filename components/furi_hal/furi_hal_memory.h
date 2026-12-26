@@ -681,6 +681,8 @@ bool furi_hal_memory_footprint_check(
     const FuriHalMemoryFootprint* footprint,
     FuriHalMemoryFootprintResult* result);
 const char* furi_hal_memory_footprint_status_text(FuriHalMemoryFootprintStatus status);
+/* Status recorded by the most recent furi_hal_memory_footprint_check() call. */
+FuriHalMemoryFootprintStatus furi_hal_memory_footprint_last_status(void);
 size_t furi_hal_memory_footprint_format_refusal(
     const FuriHalMemoryFootprintResult* result,
     char* out,

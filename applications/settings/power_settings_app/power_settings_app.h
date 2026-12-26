@@ -11,6 +11,7 @@
 
 #include "views/battery_info.h"
 #include "views/memory_monitor.h"
+#include "views/radio_status.h"
 #include <gui/modules/submenu.h>
 #include <gui/modules/variable_item_list.h>
 #include <gui/modules/dialog_ex.h>
@@ -25,6 +26,7 @@ typedef struct {
     ViewDispatcher* view_dispatcher;
     BatteryInfo* battery_info;
     MemoryMonitor* memory_monitor;
+    RadioStatus* radio_status;
     Submenu* submenu;
     DialogEx* dialog;
     PowerInfo info;
@@ -36,7 +38,8 @@ typedef enum {
     PowerSettingsAppViewSubmenu,
     PowerSettingsAppViewDialog,
     PowerSettingsAppViewVariableItemList,
-    PowerSettingsAppViewMemoryMonitor
+    PowerSettingsAppViewMemoryMonitor,
+    PowerSettingsAppViewRadioStatus
 } PowerSettingsAppView;
 
 typedef enum {

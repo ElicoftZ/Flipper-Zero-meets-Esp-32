@@ -1,6 +1,7 @@
 ADD_SCENE(power_settings, start, Start)
 ADD_SCENE(power_settings, battery_info, BatteryInfo)
 ADD_SCENE(power_settings, memory_info, MemoryInfo)
+ADD_SCENE(power_settings, radio_status, RadioStatus)
 ADD_SCENE(power_settings, reboot, Reboot)
 ADD_SCENE(power_settings, reboot_confirm, RebootConfirm)
 ADD_SCENE(power_settings, power_off, PowerOff)
