@@ -4,6 +4,7 @@
 #include <boards/board.h>
 #include <furi.h>
 #include <furi_hal.h>
+#include <furi_hal_memory.h>
 
 #include <update_util/update_operation.h>
 #include <notification/notification_messages.h>
@@ -16,8 +17,9 @@
 #define BOARD_DEFAULT_AUTO_POWEROFF_DELAY_MS (0U)
 #endif
 
-#define POWER_OFF_TIMEOUT_S  (90U)
-#define POWER_POLL_PERIOD_MS (1000UL)
+#define POWER_OFF_TIMEOUT_S          (90U)
+#define POWER_POLL_PERIOD_MS         (1000UL)
+#define POWER_SRAM_WARNING_DELAY_MS  (2000U)
 
 #define POWER_VBUS_LOW_THRESHOLD   (4.0f)
 #define POWER_HEALTH_LOW_THRESHOLD (70U)
@@ -248,6 +250,21 @@ static ViewPort* power_battery_view_port_alloc(Power* power) {
     return battery_view_port;
 }
 
+static void power_draw_sram_warning_callback(Canvas* canvas, void* context) {
+    furi_assert(canvas);
+    Power* power = context;
+    if(!power->sram_monitor.warning_active) return;
+    canvas_draw_icon(canvas, 0, 0, &I_Alert_9x8);
+}
+
+static ViewPort* power_sram_warning_view_port_alloc(Power* power) {
+    ViewPort* view_port = view_port_alloc();
+    view_port_set_width(view_port, icon_get_width(&I_Alert_9x8));
+    view_port_draw_callback_set(view_port, power_draw_sram_warning_callback, power);
+    view_port_enabled_set(view_port, false);
+    return view_port;
+}
+
 static bool power_update_info(Power* power) {
     const PowerInfo info = {
         .is_charging = furi_hal_power_is_charging(),
@@ -345,6 +362,52 @@ static void power_check_low_battery(Power* power) {
         } else if(response == PowerOffResponseCancel) {
             view_holder_set_view(power->view_holder, NULL);
         }
+    }
+}
+
+static void power_check_sram_warning(Power* power) {
+    PowerSramMonitorResult result;
+    power_sram_monitor_check(
+        &power->sram_monitor,
+        furi_get_tick(),
+        furi_ms_to_ticks(POWER_SRAM_WARNING_DELAY_MS),
+        furi_hal_memory_sram_free(),
+        furi_hal_memory_dma_reserve(),
+        furi_hal_memory_sram_floor(),
+        &result);
+
+    if(result.warning_activated) {
+        view_port_enabled_set(power->sram_warning_view_port, true);
+
+        FuriHalMemoryReport report;
+        furi_hal_memory_get_report(&report);
+        FURI_LOG_W(
+            TAG,
+            "low SRAM warning: free=%u B (%u KB) largest=%u B reserve=%u B floor=%u B",
+            (unsigned)report.sram_free,
+            (unsigned)(report.sram_free / 1024U),
+            (unsigned)report.sram_largest,
+            (unsigned)report.dma_reserve,
+            (unsigned)furi_hal_memory_sram_floor());
+        furi_hal_memory_report_log("low SRAM warning");
+
+        NotificationApp* notification = furi_record_open(RECORD_NOTIFICATION);
+        notification_message(notification, &sequence_error);
+        furi_record_close(RECORD_NOTIFICATION);
+    } else if(result.warning_cleared) {
+        view_port_enabled_set(power->sram_warning_view_port, false);
+
+        FuriHalMemoryReport report;
+        furi_hal_memory_get_report(&report);
+        FURI_LOG_I(
+            TAG,
+            "low SRAM warning cleared: free=%u B (%u KB) largest=%u B reserve=%u B floor=%u B",
+            (unsigned)report.sram_free,
+            (unsigned)(report.sram_free / 1024U),
+            (unsigned)report.sram_largest,
+            (unsigned)report.dma_reserve,
+            (unsigned)furi_hal_memory_sram_floor());
+        furi_hal_memory_report_log("low SRAM warning cleared");
     }
 }
 
@@ -628,6 +691,8 @@ static void power_tick_callback(void* context) {
     power_check_charging_state(power);
     // Check and notify about battery level change
     power_check_battery_level_change(power);
+    // Check low-SRAM warning state
+    power_check_sram_warning(power);
     // charge supress arm/disarm
     power_charge_supress(power);
     // Update battery view port
@@ -693,6 +758,7 @@ static Power* power_alloc(void) {
     // State initialization
     power->power_off_timeout = POWER_OFF_TIMEOUT_S;
     power->show_battery_low_warning = true;
+    power_sram_monitor_reset(&power->sram_monitor);
 
     // Load UI settings
     DesktopSettings* settings = malloc(sizeof(DesktopSettings));
@@ -720,6 +786,9 @@ static Power* power_alloc(void) {
     // Battery view port
     power->battery_view_port = power_battery_view_port_alloc(power);
     gui_add_view_port(gui, power->battery_view_port, GuiLayerStatusBarRight);
+    // Low-SRAM warning view port
+    power->sram_warning_view_port = power_sram_warning_view_port_alloc(power);
+    gui_add_view_port(gui, power->sram_warning_view_port, GuiLayerStatusBarLeft);
     // Event loop
     power->event_loop = furi_event_loop_alloc();
     power->message_queue = furi_message_queue_alloc(4, sizeof(PowerMessage));

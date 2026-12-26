@@ -42,6 +42,14 @@ extern "C" {
 #endif
 #endif
 
+/* Healthy free-SRAM floor for the board: below it the low-SRAM warning is
+ * shown. No-PSRAM boards keep a larger floor because apps and radio stacks
+ * must all fit in internal SRAM; PSRAM boards only need internal SRAM for
+ * DMA/ISR and small control structures. */
+#ifndef BOARD_SRAM_FLOOR_BYTES
+#define BOARD_SRAM_FLOOR_BYTES (16U * 1024U)
+#endif
+
 /* Fixed internal-SRAM reserve kept free for DMA/interrupt-critical work.
  * PSRAM-preferred allocations only fall back to internal RAM while this much
  * SRAM (plus the request) remains available; critical/DMA helpers may consume
@@ -115,6 +123,10 @@ static inline void furi_hal_memory_policy_get(FuriHalMemoryPolicy* policy) {
 
 static inline size_t furi_hal_memory_sram_budget(void) {
     return BOARD_SRAM_BUDGET_BYTES;
+}
+
+static inline size_t furi_hal_memory_sram_floor(void) {
+    return BOARD_SRAM_FLOOR_BYTES;
 }
 
 static inline size_t furi_hal_memory_dma_reserve(void) {

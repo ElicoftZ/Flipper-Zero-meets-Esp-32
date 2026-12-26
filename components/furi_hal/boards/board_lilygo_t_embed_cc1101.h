@@ -28,6 +28,7 @@
 #define BOARD_PSRAM_MODE_OCTAL      1
 #define BOARD_PSRAM_SIZE_BYTES      (8U * 1024U * 1024U)
 #define BOARD_SRAM_BUDGET_BYTES     (96U * 1024U)
+#define BOARD_SRAM_FLOOR_BYTES      (16U * 1024U)
 
 /* ---- Hardware Button / Encoder Pins ---- */
 #define BOARD_PIN_BUTTON_BOOT   0   /* Encoder button (BOOT/IO00, active low) */

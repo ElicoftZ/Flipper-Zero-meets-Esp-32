@@ -36,6 +36,7 @@
 #define BOARD_PSRAM_MODE_OCTAL      0
 #define BOARD_PSRAM_SIZE_BYTES      0U
 #define BOARD_SRAM_BUDGET_BYTES     (192U * 1024U)
+#define BOARD_SRAM_FLOOR_BYTES      (32U * 1024U)
 
 /* ---- LCD (ST7789V2) via SPI2 ---- */
 #define BOARD_PIN_LCD_MOSI      35

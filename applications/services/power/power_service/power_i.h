@@ -1,6 +1,7 @@
 #pragma once
 
 #include "power.h"
+#include "power_sram_monitor.h"
 
 #include <gui/gui.h>
 #include <gui/view_holder.h>
@@ -24,6 +25,7 @@ struct Power {
     FuriMessageQueue* message_queue;
 
     ViewPort* battery_view_port;
+    ViewPort* sram_warning_view_port;
     PowerOff* view_power_off;
     PowerUnplugUsb* view_power_unplug_usb;
 
@@ -43,6 +45,7 @@ struct Power {
     FuriPubSub* input_events_pubsub;
     FuriPubSubSubscription* input_events_subscription;
     bool charge_is_supressed;
+    PowerSramMonitor sram_monitor;
 };
 
 typedef enum {
