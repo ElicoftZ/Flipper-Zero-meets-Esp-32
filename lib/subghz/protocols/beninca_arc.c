@@ -250,7 +250,8 @@ static void subghz_protocol_beninca_arc_encrypt(
 }
 
 void* subghz_protocol_encoder_beninca_arc_alloc(SubGhzEnvironment* environment) {
-    SubGhzProtocolEncoderBenincaARC* instance = malloc(sizeof(SubGhzProtocolEncoderBenincaARC));
+    SubGhzProtocolEncoderBenincaARC* instance = furi_hal_memory_alloc_critical(sizeof(SubGhzProtocolEncoderBenincaARC));
+    if(!instance) return NULL;
 
     instance->base.protocol = &subghz_protocol_beninca_arc;
     instance->generic.protocol_name = instance->base.protocol->name;
@@ -258,7 +259,11 @@ void* subghz_protocol_encoder_beninca_arc_alloc(SubGhzEnvironment* environment) 
 
     instance->encoder.repeat = 1;
     instance->encoder.size_upload = 800;
-    instance->encoder.upload = malloc(instance->encoder.size_upload * sizeof(LevelDuration));
+    instance->encoder.upload = furi_hal_memory_alloc_critical(instance->encoder.size_upload * sizeof(LevelDuration));
+    if(!instance->encoder.upload) {
+        free(instance);
+        return NULL;
+    }
     instance->encoder.is_running = false;
 
     return instance;
@@ -489,7 +494,8 @@ LevelDuration subghz_protocol_encoder_beninca_arc_yield(void* context) {
 }
 
 void* subghz_protocol_decoder_beninca_arc_alloc(SubGhzEnvironment* environment) {
-    SubGhzProtocolDecoderBenincaARC* instance = malloc(sizeof(SubGhzProtocolDecoderBenincaARC));
+    SubGhzProtocolDecoderBenincaARC* instance = furi_hal_psram_alloc_prefer(sizeof(SubGhzProtocolDecoderBenincaARC), NULL);
+    if(!instance) return NULL;
     instance->base.protocol = &subghz_protocol_beninca_arc;
     instance->generic.protocol_name = instance->base.protocol->name;
     instance->keystore = subghz_environment_get_keystore(environment);

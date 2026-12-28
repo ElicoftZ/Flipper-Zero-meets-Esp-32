@@ -65,9 +65,16 @@ static void nfc_poller_list_alloc(NfcPoller* instance) {
 
     do {
         if(iter->child == NULL) break;
+        if(!iter->poller) {
+            iter->child->poller = NULL;
+            iter = iter->child;
+            continue;
+        }
         iter->child->poller = iter->child->poller_api->alloc(iter->poller);
-        iter->poller_api->set_callback(
-            iter->poller, iter->child->poller_api->run, iter->child->poller);
+        if(iter->child->poller) {
+            iter->poller_api->set_callback(
+                iter->poller, iter->child->poller_api->run, iter->child->poller);
+        }
 
         iter = iter->child;
     } while(true);
@@ -75,7 +82,9 @@ static void nfc_poller_list_alloc(NfcPoller* instance) {
 
 static void nfc_poller_list_free(NfcPoller* instance) {
     do {
-        instance->list.head->poller_api->free(instance->list.head->poller);
+        if(instance->list.head->poller) {
+            instance->list.head->poller_api->free(instance->list.head->poller);
+        }
         NfcPollerListElement* child = instance->list.head->child;
         free(instance->list.head);
         if(child == NULL) break;
@@ -120,6 +129,7 @@ static NfcCommand nfc_poller_start_callback(NfcEvent event, void* context) {
 
     if(event.type == NfcEventTypePollerReady) {
         NfcPollerListElement* head_poller = instance->list.head;
+        if(!head_poller->poller) return NfcCommandStop;
         command = head_poller->poller_api->run(poller_event, head_poller->poller);
     }
 
@@ -136,6 +146,7 @@ void nfc_poller_start(NfcPoller* instance, NfcGenericCallback callback, void* co
     furi_check(instance->session_state == NfcPollerSessionStateIdle);
 
     NfcPollerListElement* tail_poller = instance->list.tail;
+    if(!tail_poller->poller) return;
     tail_poller->poller_api->set_callback(tail_poller->poller, callback, context);
 
     instance->session_state = NfcPollerSessionStateActive;
@@ -181,6 +192,7 @@ static NfcCommand nfc_poller_start_ex_head_callback(NfcEvent event, void* contex
             .event_data = &event,
         };
         NfcPollerListElement* head_poller = instance->list.head;
+        if(!head_poller->poller) return NfcCommandStop;
         command = head_poller->poller_api->run(poller_event, head_poller->poller);
     }
 

@@ -1,6 +1,7 @@
 #include "infrared_brute_force.h"
 
 #include <stdlib.h>
+#include <furi_hal_memory.h>
 #include <m-dict.h>
 #include <m-array.h>
 #include <flipper_format/flipper_format.h>
@@ -63,7 +64,9 @@ struct InfraredBruteForce {
 };
 
 InfraredBruteForce* infrared_brute_force_alloc(void) {
-    InfraredBruteForce* brute_force = malloc(sizeof(InfraredBruteForce));
+    InfraredBruteForce* brute_force =
+        furi_hal_psram_calloc_prefer(1, sizeof(InfraredBruteForce), NULL);
+    if(!brute_force) return NULL;
     brute_force->ff = NULL;
     brute_force->db_filename = NULL;
     brute_force->current_signal = NULL;
@@ -78,7 +81,7 @@ void infrared_brute_force_free(InfraredBruteForce* brute_force) {
     furi_assert(!brute_force->is_started);
     InfraredBruteForceRecordDict_clear(brute_force->records);
     furi_string_free(brute_force->current_record_name);
-    free(brute_force);
+    furi_hal_psram_free(brute_force);
 }
 
 void infrared_brute_force_set_db_filename(InfraredBruteForce* brute_force, const char* db_filename) {

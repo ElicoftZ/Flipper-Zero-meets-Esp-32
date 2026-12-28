@@ -1,6 +1,7 @@
 #include "infrared_remote.h"
 
 #include <m-array.h>
+#include <furi_hal_memory.h>
 
 #include <toolbox/m_cstr_dup.h>
 #include <toolbox/path.h>
@@ -39,7 +40,8 @@ typedef InfraredErrorCode (
     *InfraredBatchCallback)(const InfraredBatch* batch, const InfraredBatchTarget* target);
 
 InfraredRemote* infrared_remote_alloc(void) {
-    InfraredRemote* remote = malloc(sizeof(InfraredRemote));
+    InfraredRemote* remote = furi_hal_psram_calloc_prefer(1, sizeof(InfraredRemote), NULL);
+    if(!remote) return NULL;
     StringArray_init(remote->signal_names);
     remote->name = furi_string_alloc();
     remote->path = furi_string_alloc();
@@ -50,7 +52,7 @@ void infrared_remote_free(InfraredRemote* remote) {
     StringArray_clear(remote->signal_names);
     furi_string_free(remote->path);
     furi_string_free(remote->name);
-    free(remote);
+    furi_hal_psram_free(remote);
 }
 
 void infrared_remote_reset(InfraredRemote* remote) {

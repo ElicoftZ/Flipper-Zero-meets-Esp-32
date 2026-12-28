@@ -9,6 +9,7 @@
 #include <lib/drivers/cc1101.h>
 #include <furi_hal_subghz.h>
 #include <furi.h>
+#include <furi_hal_memory.h>
 
 /* Per-bin RSSI settle time after switching to RX. */
 #define SUBGHZ_SPECTRUM_SETTLE_MS 1
@@ -252,7 +253,8 @@ static int32_t subghz_spectrum_worker_thread(void* context) {
 }
 
 SubGhzSpectrumWorker* subghz_spectrum_worker_alloc(void) {
-    SubGhzSpectrumWorker* instance = calloc(1, sizeof(SubGhzSpectrumWorker));
+    SubGhzSpectrumWorker* instance =
+        furi_hal_psram_calloc_prefer(1, sizeof(SubGhzSpectrumWorker), NULL);
     if(!instance) return NULL;
 
     instance->mutex = furi_mutex_alloc(FuriMutexTypeNormal);
@@ -261,7 +263,7 @@ SubGhzSpectrumWorker* subghz_spectrum_worker_alloc(void) {
     if(!instance->mutex || !instance->thread) {
         if(instance->thread) furi_thread_free(instance->thread);
         if(instance->mutex) furi_mutex_free(instance->mutex);
-        free(instance);
+        furi_hal_psram_free(instance);
         return NULL;
     }
 
@@ -284,7 +286,7 @@ void subghz_spectrum_worker_free(SubGhzSpectrumWorker* instance) {
     }
     if(instance->thread) furi_thread_free(instance->thread);
     if(instance->mutex) furi_mutex_free(instance->mutex);
-    free(instance);
+    furi_hal_psram_free(instance);
 }
 
 void subghz_spectrum_worker_set_callback(

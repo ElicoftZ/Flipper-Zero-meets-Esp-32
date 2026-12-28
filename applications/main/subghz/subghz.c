@@ -133,6 +133,17 @@ SubGhz* subghz_alloc(bool alloc_for_tx_only) {
     uint32_t load_ticks = furi_get_tick();
 #endif
     subghz->txrx = subghz_txrx_alloc();
+    if(!subghz->txrx) {
+        furi_record_close(RECORD_NOTIFICATION);
+        scene_manager_free(subghz->scene_manager);
+        view_dispatcher_free(subghz->view_dispatcher);
+        furi_record_close(RECORD_GUI);
+        furi_string_free(subghz->file_path_tmp);
+        furi_string_free(subghz->file_path);
+        furi_hal_psram_free(subghz->gen_info);
+        furi_hal_psram_free(subghz);
+        return NULL;
+    }
 
     if(!alloc_for_tx_only) {
         // SubMenu
@@ -142,6 +153,7 @@ SubGhz* subghz_alloc(bool alloc_for_tx_only) {
 
         // Receiver
         subghz->subghz_receiver = subghz_view_receiver_alloc();
+        if(!subghz->subghz_receiver) return NULL;
         view_dispatcher_add_view(
             subghz->view_dispatcher,
             SubGhzViewIdReceiver,
@@ -212,6 +224,7 @@ SubGhz* subghz_alloc(bool alloc_for_tx_only) {
 
         // RF Spectrum (swept-RSSI spectrum + peak hold)
         subghz->subghz_spectrum = subghz_spectrum_alloc();
+        if(!subghz->subghz_spectrum) return NULL;
         view_dispatcher_add_view(
             subghz->view_dispatcher,
             SubGhzViewIdSpectrum,
@@ -219,6 +232,7 @@ SubGhz* subghz_alloc(bool alloc_for_tx_only) {
     }
     // Read RAW
     subghz->subghz_read_raw = subghz_read_raw_alloc(alloc_for_tx_only);
+    if(!subghz->subghz_read_raw) return NULL;
     view_dispatcher_add_view(
         subghz->view_dispatcher,
         SubGhzViewIdReadRAW,
@@ -295,6 +309,7 @@ SubGhz* subghz_alloc(bool alloc_for_tx_only) {
             subghz->last_settings->preset_index,
             subghz->tx_power);
         subghz->history = subghz_history_alloc();
+        if(!subghz->history) return NULL;
     }
 
     subghz_rx_key_state_set(subghz, SubGhzRxKeyStateIDLE);
@@ -547,7 +562,10 @@ int32_t subghz_app(void* p) {
         furi_hal_psram_free_size());
 
     SubGhz* subghz = subghz_alloc(alloc_for_tx);
-    if(!subghz) return 0;
+    if(!subghz) {
+        dialog_message_show_not_enough_ram("Sub-GHz Unavailable");
+        return 0;
+    }
 
     /* TEMP diag: how much the Sub-GHz app itself consumes. */
     fw_diag_log(

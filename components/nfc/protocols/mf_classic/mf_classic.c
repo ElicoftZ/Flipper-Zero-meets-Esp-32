@@ -1,6 +1,7 @@
 #include "mf_classic.h"
 
 #include <furi/furi.h>
+#include <furi_hal_memory.h>
 #include <toolbox/hex.h>
 
 #include <bit_lib.h>
@@ -57,8 +58,14 @@ const NfcDeviceBase nfc_device_mf_classic = {
 };
 
 MfClassicData* mf_classic_alloc(void) {
-    MfClassicData* data = malloc(sizeof(MfClassicData));
+    /* 4K dumps are ~4 KB of CPU-only card data: PSRAM on T-Embed. */
+    MfClassicData* data = furi_hal_psram_calloc_prefer(1, sizeof(MfClassicData), NULL);
+    if(!data) return NULL;
     data->iso14443_3a_data = iso14443_3a_alloc();
+    if(!data->iso14443_3a_data) {
+        furi_hal_psram_free(data);
+        return NULL;
+    }
     return data;
 }
 
@@ -66,7 +73,7 @@ void mf_classic_free(MfClassicData* data) {
     furi_check(data);
 
     iso14443_3a_free(data->iso14443_3a_data);
-    free(data);
+    furi_hal_psram_free(data);
 }
 
 void mf_classic_reset(MfClassicData* data) {

@@ -94,7 +94,8 @@ const SubGhzProtocol tpms_protocol_pmv107j = {
 
 void* tpms_protocol_decoder_pmv107j_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    TPMSProtocolDecoderPmv107j* instance = malloc(sizeof(TPMSProtocolDecoderPmv107j));
+    TPMSProtocolDecoderPmv107j* instance = furi_hal_psram_alloc_prefer(sizeof(TPMSProtocolDecoderPmv107j), NULL);
+    if(!instance) return NULL;
     instance->base.protocol = &tpms_protocol_pmv107j;
     instance->generic.protocol_name = instance->base.protocol->name;
     return instance;

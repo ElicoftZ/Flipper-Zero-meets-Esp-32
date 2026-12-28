@@ -110,7 +110,7 @@ typedef struct {
     uint8_t type;
     uint32_t last_ms;
 } DetectorRecent;
-static DetectorRecent recent[DETECTOR_RECENT_SLOTS];
+static EXT_RAM_BSS_ATTR DetectorRecent recent[DETECTOR_RECENT_SLOTS];
 
 /* Stack bring-up hooks: the detector only scans, it registers no GATT
  * services. */
@@ -172,11 +172,22 @@ static bool detector_grow(void) {
     unsigned capacity = device_capacity ? device_capacity * 2 : DETECTOR_INITIAL_DEVICES;
     if(capacity > DETECTOR_MAX_DEVICES) capacity = DETECTOR_MAX_DEVICES;
     size_t need = sizeof(DetectorDevice) * capacity;
-    if(furi_hal_memory_sram_free() < need + DETECTOR_GROW_RESERVE) {
+    /* Cardputer keeps the table in internal SRAM, so growth still refuses
+     * when the BLE stack's remaining heap is tight. T-Embed stores the table
+     * in PSRAM and only needs the DMA reserve left in SRAM. */
+    if(!furi_hal_psram_available() &&
+       furi_hal_memory_sram_free() < need + DETECTOR_GROW_RESERVE) {
         limit = DetectorLimitHeap;
         return false;
     }
-    DetectorDevice* grown = realloc(devices, need);
+    DetectorDevice* grown = furi_hal_psram_realloc_gate(
+        devices,
+        sizeof(DetectorDevice) * device_capacity,
+        need,
+        need,
+        NULL,
+        NULL,
+        NULL);
     if(!grown) {
         limit = DetectorLimitHeap;
         return false;
@@ -733,12 +744,15 @@ int32_t ble_detector_app(void* args) {
         FURI_LOG_E("BleDetector", "view order PSRAM alloc failed");
         return -1;
     }
-    DetectorApp* app = calloc(1, sizeof(*app));
-    if(!app) return -1;
+    DetectorApp* app = furi_hal_psram_calloc_prefer(1, sizeof(*app), NULL);
+    if(!app) {
+        dialog_message_show_not_enough_ram("BLE Detector");
+        return -1;
+    }
     if(!table_mutex) {
         table_mutex = xSemaphoreCreateMutexStatic(&table_mutex_storage);
         if(!table_mutex) {
-            free(app);
+            furi_hal_psram_free(app);
             return -1;
         }
     }
@@ -754,8 +768,14 @@ int32_t ble_detector_app(void* args) {
     memset(recent, 0, sizeof(recent));
     /* One initial allocation up front so the first scan report never has to
      * allocate; the table then grows from the callback. */
-    devices = calloc(DETECTOR_INITIAL_DEVICES, sizeof(DetectorDevice));
-    device_capacity = devices ? DETECTOR_INITIAL_DEVICES : 0;
+    devices = furi_hal_psram_calloc_prefer(DETECTOR_INITIAL_DEVICES, sizeof(DetectorDevice), NULL);
+    if(!devices) {
+        xSemaphoreGive(table_mutex);
+        furi_hal_psram_free(app);
+        dialog_message_show_not_enough_ram("BLE Detector");
+        return -1;
+    }
+    device_capacity = DETECTOR_INITIAL_DEVICES;
     grow_retry = furi_get_tick() - DETECTOR_GROW_RETRY_MS;
     table_live = true;
     xSemaphoreGive(table_mutex);
@@ -789,12 +809,12 @@ int32_t ble_detector_app(void* args) {
     furi_record_close(RECORD_GUI);
     xSemaphoreTake(table_mutex, portMAX_DELAY);
     table_live = false;
-    free(devices);
+    furi_hal_psram_free(devices);
     devices = NULL;
     device_count = 0;
     device_capacity = 0;
     xSemaphoreGive(table_mutex);
-    free(app);
+    furi_hal_psram_free(app);
     if(borrowed) {
         Bt* bt = furi_record_open(RECORD_BT);
         bt_start_stack(bt);

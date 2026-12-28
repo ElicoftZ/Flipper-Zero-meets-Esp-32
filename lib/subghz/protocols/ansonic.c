@@ -77,14 +77,19 @@ const SubGhzProtocol subghz_protocol_ansonic = {
 
 void* subghz_protocol_encoder_ansonic_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolEncoderAnsonic* instance = malloc(sizeof(SubGhzProtocolEncoderAnsonic));
+    SubGhzProtocolEncoderAnsonic* instance = furi_hal_memory_alloc_critical(sizeof(SubGhzProtocolEncoderAnsonic));
+    if(!instance) return NULL;
 
     instance->base.protocol = &subghz_protocol_ansonic;
     instance->generic.protocol_name = instance->base.protocol->name;
 
     instance->encoder.repeat = 3;
     instance->encoder.size_upload = 52;
-    instance->encoder.upload = malloc(instance->encoder.size_upload * sizeof(LevelDuration));
+    instance->encoder.upload = furi_hal_memory_alloc_critical(instance->encoder.size_upload * sizeof(LevelDuration));
+    if(!instance->encoder.upload) {
+        free(instance);
+        return NULL;
+    }
     instance->encoder.is_running = false;
     return instance;
 }
@@ -189,7 +194,8 @@ LevelDuration subghz_protocol_encoder_ansonic_yield(void* context) {
 
 void* subghz_protocol_decoder_ansonic_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolDecoderAnsonic* instance = malloc(sizeof(SubGhzProtocolDecoderAnsonic));
+    SubGhzProtocolDecoderAnsonic* instance = furi_hal_psram_alloc_prefer(sizeof(SubGhzProtocolDecoderAnsonic), NULL);
+    if(!instance) return NULL;
     instance->base.protocol = &subghz_protocol_ansonic;
     instance->generic.protocol_name = instance->base.protocol->name;
     return instance;

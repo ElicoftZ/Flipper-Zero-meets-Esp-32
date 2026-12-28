@@ -68,14 +68,19 @@ const SubGhzProtocol subghz_protocol_marantec24 = {
 
 void* subghz_protocol_encoder_marantec24_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolEncoderMarantec24* instance = malloc(sizeof(SubGhzProtocolEncoderMarantec24));
+    SubGhzProtocolEncoderMarantec24* instance = furi_hal_memory_alloc_critical(sizeof(SubGhzProtocolEncoderMarantec24));
+    if(!instance) return NULL;
 
     instance->base.protocol = &subghz_protocol_marantec24;
     instance->generic.protocol_name = instance->base.protocol->name;
 
     instance->encoder.repeat = 3;
     instance->encoder.size_upload = 256;
-    instance->encoder.upload = malloc(instance->encoder.size_upload * sizeof(LevelDuration));
+    instance->encoder.upload = furi_hal_memory_alloc_critical(instance->encoder.size_upload * sizeof(LevelDuration));
+    if(!instance->encoder.upload) {
+        free(instance);
+        return NULL;
+    }
     instance->encoder.is_running = false;
     return instance;
 }
@@ -192,7 +197,8 @@ LevelDuration subghz_protocol_encoder_marantec24_yield(void* context) {
 
 void* subghz_protocol_decoder_marantec24_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolDecoderMarantec24* instance = malloc(sizeof(SubGhzProtocolDecoderMarantec24));
+    SubGhzProtocolDecoderMarantec24* instance = furi_hal_psram_alloc_prefer(sizeof(SubGhzProtocolDecoderMarantec24), NULL);
+    if(!instance) return NULL;
     instance->base.protocol = &subghz_protocol_marantec24;
     instance->generic.protocol_name = instance->base.protocol->name;
     return instance;

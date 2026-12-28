@@ -91,15 +91,19 @@ static void subghz_protocol_alutech_at_4n_remote_controller(
 
 void* subghz_protocol_encoder_alutech_at_4n_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolEncoderAlutech_at_4n* instance =
-        malloc(sizeof(SubGhzProtocolEncoderAlutech_at_4n));
+    SubGhzProtocolEncoderAlutech_at_4n* instance = furi_hal_memory_alloc_critical(sizeof(SubGhzProtocolEncoderAlutech_at_4n));
+    if(!instance) return NULL;
 
     instance->base.protocol = &subghz_protocol_alutech_at_4n;
     instance->generic.protocol_name = instance->base.protocol->name;
 
     instance->encoder.repeat = 3;
     instance->encoder.size_upload = 512;
-    instance->encoder.upload = malloc(instance->encoder.size_upload * sizeof(LevelDuration));
+    instance->encoder.upload = furi_hal_memory_alloc_critical(instance->encoder.size_upload * sizeof(LevelDuration));
+    if(!instance->encoder.upload) {
+        free(instance);
+        return NULL;
+    }
     instance->encoder.is_running = false;
 
     instance->alutech_at_4n_rainbow_table_file_name =
@@ -546,8 +550,8 @@ SubGhzProtocolStatus subghz_protocol_encoder_alutech_at_4n_deserialize(
 }
 
 void* subghz_protocol_decoder_alutech_at_4n_alloc(SubGhzEnvironment* environment) {
-    SubGhzProtocolDecoderAlutech_at_4n* instance =
-        malloc(sizeof(SubGhzProtocolDecoderAlutech_at_4n));
+    SubGhzProtocolDecoderAlutech_at_4n* instance = furi_hal_psram_alloc_prefer(sizeof(SubGhzProtocolDecoderAlutech_at_4n), NULL);
+    if(!instance) return NULL;
     instance->base.protocol = &subghz_protocol_alutech_at_4n;
     instance->generic.protocol_name = instance->base.protocol->name;
     instance->alutech_at_4n_rainbow_table_file_name =

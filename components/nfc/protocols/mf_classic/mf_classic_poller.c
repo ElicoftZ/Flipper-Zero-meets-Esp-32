@@ -3,6 +3,7 @@
 #include <protocols/nfc_poller_base.h>
 
 #include <furi.h>
+#include <furi_hal_memory.h>
 
 #define TAG "MfClassicPoller"
 
@@ -30,6 +31,7 @@ MfClassicPoller* mf_classic_poller_alloc(Iso14443_3aPoller* iso14443_3a_poller) 
     furi_assert(iso14443_3a_poller);
 
     MfClassicPoller* instance = malloc(sizeof(MfClassicPoller));
+    if(!instance) return NULL;
     instance->iso14443_3a_poller = iso14443_3a_poller;
     instance->data = mf_classic_alloc();
     instance->crypto = crypto1_alloc();
@@ -37,6 +39,18 @@ MfClassicPoller* mf_classic_poller_alloc(Iso14443_3aPoller* iso14443_3a_poller) 
     instance->tx_encrypted_buffer = bit_buffer_alloc(MF_CLASSIC_MAX_BUFF_SIZE);
     instance->rx_plain_buffer = bit_buffer_alloc(MF_CLASSIC_MAX_BUFF_SIZE);
     instance->rx_encrypted_buffer = bit_buffer_alloc(MF_CLASSIC_MAX_BUFF_SIZE);
+    if(!instance->data || !instance->crypto || !instance->tx_plain_buffer ||
+       !instance->tx_encrypted_buffer || !instance->rx_plain_buffer ||
+       !instance->rx_encrypted_buffer) {
+        if(instance->data) mf_classic_free(instance->data);
+        if(instance->crypto) crypto1_free(instance->crypto);
+        if(instance->tx_plain_buffer) bit_buffer_free(instance->tx_plain_buffer);
+        if(instance->tx_encrypted_buffer) bit_buffer_free(instance->tx_encrypted_buffer);
+        if(instance->rx_plain_buffer) bit_buffer_free(instance->rx_plain_buffer);
+        if(instance->rx_encrypted_buffer) bit_buffer_free(instance->rx_encrypted_buffer);
+        free(instance);
+        return NULL;
+    }
     instance->current_type_check = MfClassicType4k;
     instance->card_state = MfClassicCardStateLost;
     /* A dirty malloc would start the wake budget half spent and a card that is

@@ -128,8 +128,8 @@ static void subghz_spectrum_worker_callback(
 }
 
 SubGhzSpectrum* subghz_spectrum_alloc(void) {
-    SubGhzSpectrum* instance = malloc(sizeof(SubGhzSpectrum));
-    furi_check(instance);
+    SubGhzSpectrum* instance = furi_hal_psram_calloc_prefer(1, sizeof(SubGhzSpectrum), NULL);
+    if(!instance) return NULL;
     memset(instance, 0, sizeof(SubGhzSpectrum));
 
     instance->view = subghz_spectrum_view_alloc();
@@ -165,7 +165,7 @@ void subghz_spectrum_free(SubGhzSpectrum* instance) {
 
     subghz_spectrum_stop(instance);
     subghz_spectrum_view_free(instance->view);
-    free(instance);
+    furi_hal_psram_free(instance);
 }
 
 void subghz_spectrum_start(SubGhzSpectrum* instance) {
@@ -213,8 +213,8 @@ void subghz_spectrum_start(SubGhzSpectrum* instance) {
             model->paused = false;
             model->radio_ok = true;
             model->notice[0] = '\0';
-            model->rssi = malloc(SUBGHZ_SPECTRUM_MAX_BINS * sizeof(float));
-            model->peak = malloc(SUBGHZ_SPECTRUM_MAX_BINS * sizeof(float));
+            model->rssi = furi_hal_psram_alloc_prefer(SUBGHZ_SPECTRUM_MAX_BINS * sizeof(float), NULL);
+            model->peak = furi_hal_psram_alloc_prefer(SUBGHZ_SPECTRUM_MAX_BINS * sizeof(float), NULL);
             if(model->rssi && model->peak) {
                 for(uint8_t i = 0; i < SUBGHZ_SPECTRUM_MAX_BINS; i++) {
                     model->rssi[i] = SUBGHZ_SPECTRUM_RSSI_FLOOR;
@@ -223,8 +223,8 @@ void subghz_spectrum_start(SubGhzSpectrum* instance) {
                 model->ram_ok = true;
                 ram_ok = true;
             } else {
-                free(model->rssi);
-                free(model->peak);
+                furi_hal_psram_free(model->rssi);
+                furi_hal_psram_free(model->peak);
                 model->rssi = NULL;
                 model->peak = NULL;
                 subghz_spectrum_copy_notice(model, "Close apps, reopen");
@@ -241,8 +241,8 @@ void subghz_spectrum_start(SubGhzSpectrum* instance) {
             instance->view,
             SubGhzSpectrumModel * model,
             {
-                free(model->rssi);
-                free(model->peak);
+                furi_hal_psram_free(model->rssi);
+                furi_hal_psram_free(model->peak);
                 model->rssi = NULL;
                 model->peak = NULL;
                 model->ram_ok = false;
@@ -293,8 +293,8 @@ void subghz_spectrum_stop(SubGhzSpectrum* instance) {
         instance->view,
         SubGhzSpectrumModel * model,
         {
-            free(model->rssi);
-            free(model->peak);
+            furi_hal_psram_free(model->rssi);
+            furi_hal_psram_free(model->peak);
             model->rssi = NULL;
             model->peak = NULL;
             model->ram_ok = false;

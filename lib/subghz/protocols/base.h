@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../types.h"
+#include <furi_hal_memory.h>
 
 #ifdef __cplusplus
 extern "C" {

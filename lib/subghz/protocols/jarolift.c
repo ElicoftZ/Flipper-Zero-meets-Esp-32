@@ -94,7 +94,8 @@ static void subghz_protocol_jarolift_remote_controller(
 static uint8_t subghz_protocol_jarolift_get_btn_code(void);
 
 void* subghz_protocol_encoder_jarolift_alloc(SubGhzEnvironment* environment) {
-    SubGhzProtocolEncoderJarolift* instance = malloc(sizeof(SubGhzProtocolEncoderJarolift));
+    SubGhzProtocolEncoderJarolift* instance = furi_hal_memory_alloc_critical(sizeof(SubGhzProtocolEncoderJarolift));
+    if(!instance) return NULL;
 
     instance->base.protocol = &subghz_protocol_jarolift;
     instance->generic.protocol_name = instance->base.protocol->name;
@@ -102,7 +103,11 @@ void* subghz_protocol_encoder_jarolift_alloc(SubGhzEnvironment* environment) {
 
     instance->encoder.repeat = 3;
     instance->encoder.size_upload = 256;
-    instance->encoder.upload = malloc(instance->encoder.size_upload * sizeof(LevelDuration));
+    instance->encoder.upload = furi_hal_memory_alloc_critical(instance->encoder.size_upload * sizeof(LevelDuration));
+    if(!instance->encoder.upload) {
+        free(instance);
+        return NULL;
+    }
     instance->encoder.is_running = false;
 
     return instance;
@@ -419,7 +424,8 @@ SubGhzProtocolStatus
 // Decoder
 //
 void* subghz_protocol_decoder_jarolift_alloc(SubGhzEnvironment* environment) {
-    SubGhzProtocolDecoderJarolift* instance = malloc(sizeof(SubGhzProtocolDecoderJarolift));
+    SubGhzProtocolDecoderJarolift* instance = furi_hal_psram_alloc_prefer(sizeof(SubGhzProtocolDecoderJarolift), NULL);
+    if(!instance) return NULL;
     instance->base.protocol = &subghz_protocol_jarolift;
     instance->generic.protocol_name = instance->base.protocol->name;
     instance->keystore = subghz_environment_get_keystore(environment);

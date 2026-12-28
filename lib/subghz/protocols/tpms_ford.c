@@ -76,7 +76,8 @@ const SubGhzProtocol tpms_protocol_ford = {
 
 void* tpms_protocol_decoder_ford_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    TPMSProtocolDecoderFord* instance = malloc(sizeof(TPMSProtocolDecoderFord));
+    TPMSProtocolDecoderFord* instance = furi_hal_psram_alloc_prefer(sizeof(TPMSProtocolDecoderFord), NULL);
+    if(!instance) return NULL;
     instance->base.protocol = &tpms_protocol_ford;
     instance->generic.protocol_name = instance->base.protocol->name;
     return instance;

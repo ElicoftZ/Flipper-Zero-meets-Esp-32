@@ -3,6 +3,7 @@
 #include "registry.h"
 
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <m-array.h>
 
 #define TAG "SubGhzReceiver"
@@ -23,7 +24,8 @@ struct SubGhzReceiver {
 };
 
 SubGhzReceiver* subghz_receiver_alloc_init(SubGhzEnvironment* environment) {
-    SubGhzReceiver* instance = malloc(sizeof(SubGhzReceiver));
+    SubGhzReceiver* instance = furi_hal_psram_calloc_prefer(1, sizeof(SubGhzReceiver), NULL);
+    if(!instance) return NULL;
     SubGhzReceiverSlotArray_init(instance->slots);
     const SubGhzProtocolRegistry* protocol_registry_items =
         subghz_environment_get_protocol_registry(environment);
@@ -37,8 +39,10 @@ SubGhzReceiver* subghz_receiver_alloc_init(SubGhzEnvironment* environment) {
             subghz_protocol_registry_get_by_index(protocol_registry_items, i);
 
         if(protocol->decoder && protocol->decoder->alloc) {
+            SubGhzProtocolDecoderBase* decoder = protocol->decoder->alloc(environment);
+            if(!decoder) continue;
             SubGhzReceiverSlot* slot = SubGhzReceiverSlotArray_push_new(instance->slots);
-            slot->base = protocol->decoder->alloc(environment);
+            slot->base = decoder;
             loaded_decoders++;
         }
     }
@@ -58,12 +62,12 @@ void subghz_receiver_free(SubGhzReceiver* instance) {
     // Release allocated slots
     for
         M_EACH(slot, instance->slots, SubGhzReceiverSlotArray_t) {
-            slot->base->protocol->decoder->free(slot->base);
+            if(slot->base) slot->base->protocol->decoder->free(slot->base);
             slot->base = NULL;
         }
     SubGhzReceiverSlotArray_clear(instance->slots);
 
-    free(instance);
+    furi_hal_psram_free(instance);
 }
 
 void subghz_receiver_decode(SubGhzReceiver* instance, bool level, uint32_t duration) {
@@ -72,7 +76,7 @@ void subghz_receiver_decode(SubGhzReceiver* instance, bool level, uint32_t durat
 
     for
         M_EACH(slot, instance->slots, SubGhzReceiverSlotArray_t) {
-            if((slot->base->protocol->flag & instance->filter) != 0) {
+            if(slot->base && (slot->base->protocol->flag & instance->filter) != 0) {
                 slot->base->protocol->decoder->feed(slot->base, level, duration);
             }
         }
@@ -84,7 +88,7 @@ void subghz_receiver_reset(SubGhzReceiver* instance) {
 
     for
         M_EACH(slot, instance->slots, SubGhzReceiverSlotArray_t) {
-            slot->base->protocol->decoder->reset(slot->base);
+            if(slot->base) slot->base->protocol->decoder->reset(slot->base);
         }
 }
 
@@ -110,6 +114,7 @@ void subghz_receiver_set_rx_callback(
 
     for
         M_EACH(slot, instance->slots, SubGhzReceiverSlotArray_t) {
+            if(!slot->base) continue;
             subghz_protocol_decoder_base_set_decoder_callback(
                 (SubGhzProtocolDecoderBase*)slot->base, subghz_receiver_rx_callback, instance);
         }
@@ -132,7 +137,7 @@ SubGhzProtocolDecoderBase* subghz_receiver_search_decoder_base_by_name(
 
     for
         M_EACH(slot, instance->slots, SubGhzReceiverSlotArray_t) {
-            if(strcmp(slot->base->protocol->name, decoder_name) == 0) {
+            if(slot->base && strcmp(slot->base->protocol->name, decoder_name) == 0) {
                 result = (SubGhzProtocolDecoderBase*)slot->base;
                 break;
             }

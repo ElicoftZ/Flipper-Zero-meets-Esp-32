@@ -37,7 +37,7 @@ static BleSpamApp* ble_spam_app_alloc(void) {
     /* On this ESP32 port malloc() returns NULL on OOM (mainline Flipper aborts),
      * so bail cleanly here instead of NULL-dereferencing on the next line when
      * the heap floor is too low to open this (view-heavy) app. */
-    BleSpamApp* app = malloc(sizeof(BleSpamApp));
+    BleSpamApp* app = furi_hal_psram_calloc_prefer(1, sizeof(BleSpamApp), NULL);
     if(!app) return NULL;
 
     app->gui = furi_record_open(RECORD_GUI);
@@ -149,7 +149,7 @@ static void ble_spam_app_free(BleSpamApp* app) {
     furi_record_close(RECORD_GUI);
     app->gui = NULL;
 
-    free(app);
+    furi_hal_psram_free(app);
 }
 
 int32_t ble_spam_app(void* args) {
@@ -159,6 +159,7 @@ int32_t ble_spam_app(void* args) {
     BleSpamApp* app = ble_spam_app_alloc();
     if(!app) {
         FURI_LOG_E("BleSpam", "Out of memory: cannot open BLE Spam");
+        dialog_message_show_not_enough_ram("BLE Spam");
         ble_uuid_db_deinit();
         return -1;
     }

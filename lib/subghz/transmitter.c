@@ -2,6 +2,7 @@
 
 #include "protocols/base.h"
 #include "registry.h"
+#include <furi_hal_memory.h>
 
 struct SubGhzTransmitter {
     const SubGhzProtocol* protocol;
@@ -18,9 +19,16 @@ SubGhzTransmitter*
         subghz_protocol_registry_get_by_name(protocol_registry_items, protocol_name);
 
     if(protocol && protocol->encoder && protocol->encoder->alloc) {
-        instance = malloc(sizeof(SubGhzTransmitter));
+        /* TX yield runs from the RMT ISR, so the transmitter object stays in
+         * internal SRAM on every board. */
+        instance = furi_hal_memory_alloc_critical(sizeof(SubGhzTransmitter));
+        if(!instance) return NULL;
         instance->protocol = protocol;
         instance->protocol_instance = instance->protocol->encoder->alloc(environment);
+        if(!instance->protocol_instance) {
+            free(instance);
+            return NULL;
+        }
     }
     return instance;
 }

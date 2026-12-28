@@ -1,7 +1,9 @@
 #include "infrared_worker.h"
 
 #include <furi_hal_infrared.h>
+#include <furi_hal_memory.h>
 #include <float_tools.h>
+#include <string.h>
 
 #include <core/check.h>
 #include <core/common_defines.h>
@@ -41,8 +43,9 @@ struct InfraredWorkerSignal {
     union {
         InfraredMessage message;
         struct {
-            /* +1 is for pause we add at the beginning */
-            uint32_t timings[MAX_TIMINGS_AMOUNT + 1];
+            /* +1 is for pause we add at the beginning. Heap buffer: PSRAM on
+             * T-Embed, internal RAM on Cardputer. Filled on the worker thread. */
+            uint32_t* timings;
             uint32_t frequency;
             float duty_cycle;
         } raw;
@@ -232,14 +235,35 @@ void infrared_worker_rx_set_received_signal_callback(
 }
 
 InfraredWorker* infrared_worker_alloc(void) {
-    InfraredWorker* instance = malloc(sizeof(InfraredWorker));
+    /* RX/TX HAL callbacks run from ISR/RMT context and read stream/thread. */
+    InfraredWorker* instance = furi_hal_memory_alloc_critical(sizeof(InfraredWorker));
+    if(!instance) return NULL;
+    memset(instance, 0, sizeof(InfraredWorker));
+
+    instance->signal.raw.timings = furi_hal_psram_calloc_prefer(
+        MAX_TIMINGS_AMOUNT + 1, sizeof(uint32_t), NULL);
+    if(!instance->signal.raw.timings) {
+        free(instance);
+        return NULL;
+    }
 
     instance->thread = furi_thread_alloc_ex("InfraredWorker", 4096, NULL, instance);
+    if(!instance->thread) {
+        furi_hal_psram_free(instance->signal.raw.timings);
+        free(instance);
+        return NULL;
+    }
 
     size_t buffer_size =
         MAX(sizeof(InfraredWorkerTiming) * (MAX_TIMINGS_AMOUNT + 1),
             sizeof(LevelDuration) * MAX_TIMINGS_AMOUNT);
     instance->stream = furi_stream_buffer_alloc(buffer_size, sizeof(InfraredWorkerTiming));
+    if(!instance->stream) {
+        furi_thread_free(instance->thread);
+        furi_hal_psram_free(instance->signal.raw.timings);
+        free(instance);
+        return NULL;
+    }
     instance->infrared_decoder = infrared_alloc_decoder();
     instance->infrared_encoder = infrared_alloc_encoder();
     instance->blink_enable = false;
@@ -259,6 +283,7 @@ void infrared_worker_free(InfraredWorker* instance) {
     infrared_free_encoder(instance->infrared_encoder);
     furi_stream_buffer_free(instance->stream);
     furi_thread_free(instance->thread);
+    furi_hal_psram_free(instance->signal.raw.timings);
 
     free(instance);
 }
@@ -628,7 +653,7 @@ void infrared_worker_set_raw_signal(
     furi_check((frequency <= INFRARED_MAX_FREQUENCY) && (frequency >= INFRARED_MIN_FREQUENCY));
     furi_check((duty_cycle <= 1.0f) && (duty_cycle > 0.0f));
 
-    size_t max_copy_num = COUNT_OF(instance->signal.raw.timings) - 1;
+    size_t max_copy_num = MAX_TIMINGS_AMOUNT;
     furi_check(timings_cnt <= max_copy_num);
 
     instance->signal.raw.frequency = frequency;

@@ -141,15 +141,25 @@ static uint16_t subghz_protocol_bin_raw_get_full_byte(uint16_t bit_count) {
 
 void* subghz_protocol_encoder_bin_raw_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolEncoderBinRAW* instance = malloc(sizeof(SubGhzProtocolEncoderBinRAW));
+    SubGhzProtocolEncoderBinRAW* instance = furi_hal_memory_alloc_critical(sizeof(SubGhzProtocolEncoderBinRAW));
+    if(!instance) return NULL;
 
     instance->base.protocol = &subghz_protocol_bin_raw;
     instance->generic.protocol_name = instance->base.protocol->name;
 
     instance->encoder.repeat = 3;
     instance->encoder.size_upload = BIN_RAW_BUF_DATA_SIZE * 5;
-    instance->encoder.upload = malloc(instance->encoder.size_upload * sizeof(LevelDuration));
-    instance->data = malloc(instance->encoder.size_upload * sizeof(uint8_t));
+    instance->encoder.upload = furi_hal_memory_alloc_critical(instance->encoder.size_upload * sizeof(LevelDuration));
+    if(!instance->encoder.upload) {
+        free(instance);
+        return NULL;
+    }
+    instance->data = furi_hal_memory_alloc_critical(instance->encoder.size_upload * sizeof(uint8_t));
+    if(!instance->data) {
+        free(instance->encoder.upload);
+        free(instance);
+        return NULL;
+    }
     memset(instance->data_markup, 0x00, BIN_RAW_MAX_MARKUP_COUNT * sizeof(BinRAW_Markup));
     instance->encoder.is_running = false;
     return instance;
@@ -355,12 +365,19 @@ LevelDuration subghz_protocol_encoder_bin_raw_yield(void* context) {
 
 void* subghz_protocol_decoder_bin_raw_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolDecoderBinRAW* instance = malloc(sizeof(SubGhzProtocolDecoderBinRAW));
+    SubGhzProtocolDecoderBinRAW* instance = furi_hal_psram_alloc_prefer(sizeof(SubGhzProtocolDecoderBinRAW), NULL);
+    if(!instance) return NULL;
     instance->base.protocol = &subghz_protocol_bin_raw;
     instance->generic.protocol_name = instance->base.protocol->name;
     instance->data_raw_ind = 0;
-    instance->data_raw = malloc(BIN_RAW_BUF_RAW_SIZE * sizeof(int32_t));
-    instance->data = malloc(BIN_RAW_BUF_RAW_SIZE * sizeof(uint8_t));
+    instance->data_raw = furi_hal_psram_alloc_prefer(BIN_RAW_BUF_RAW_SIZE * sizeof(int32_t), NULL);
+    instance->data = furi_hal_psram_alloc_prefer(BIN_RAW_BUF_RAW_SIZE * sizeof(uint8_t), NULL);
+    if(!instance->data_raw || !instance->data) {
+        free(instance->data_raw);
+        free(instance->data);
+        free(instance);
+        return NULL;
+    }
     memset(instance->data_markup, 0x00, BIN_RAW_MAX_MARKUP_COUNT * sizeof(BinRAW_Markup));
     instance->adaptive_threshold_rssi = BIN_RAW_THRESHOLD_RSSI;
     return instance;

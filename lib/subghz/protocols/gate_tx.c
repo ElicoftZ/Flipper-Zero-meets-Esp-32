@@ -70,14 +70,19 @@ const SubGhzProtocol subghz_protocol_gate_tx = {
 
 void* subghz_protocol_encoder_gate_tx_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolEncoderGateTx* instance = malloc(sizeof(SubGhzProtocolEncoderGateTx));
+    SubGhzProtocolEncoderGateTx* instance = furi_hal_memory_alloc_critical(sizeof(SubGhzProtocolEncoderGateTx));
+    if(!instance) return NULL;
 
     instance->base.protocol = &subghz_protocol_gate_tx;
     instance->generic.protocol_name = instance->base.protocol->name;
 
     instance->encoder.repeat = 3;
     instance->encoder.size_upload = 52; //max 24bit*2 + 2 (start, stop)
-    instance->encoder.upload = malloc(instance->encoder.size_upload * sizeof(LevelDuration));
+    instance->encoder.upload = furi_hal_memory_alloc_critical(instance->encoder.size_upload * sizeof(LevelDuration));
+    if(!instance->encoder.upload) {
+        free(instance);
+        return NULL;
+    }
     instance->encoder.is_running = false;
     return instance;
 }
@@ -181,7 +186,8 @@ LevelDuration subghz_protocol_encoder_gate_tx_yield(void* context) {
 
 void* subghz_protocol_decoder_gate_tx_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolDecoderGateTx* instance = malloc(sizeof(SubGhzProtocolDecoderGateTx));
+    SubGhzProtocolDecoderGateTx* instance = furi_hal_psram_alloc_prefer(sizeof(SubGhzProtocolDecoderGateTx), NULL);
+    if(!instance) return NULL;
     instance->base.protocol = &subghz_protocol_gate_tx;
     instance->generic.protocol_name = instance->base.protocol->name;
     return instance;

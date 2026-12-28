@@ -70,7 +70,8 @@ const SubGhzProtocol subghz_protocol_ido = {
 
 void* subghz_protocol_decoder_ido_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolDecoderIDo* instance = malloc(sizeof(SubGhzProtocolDecoderIDo));
+    SubGhzProtocolDecoderIDo* instance = furi_hal_psram_alloc_prefer(sizeof(SubGhzProtocolDecoderIDo), NULL);
+    if(!instance) return NULL;
     instance->base.protocol = &subghz_protocol_ido;
     instance->generic.protocol_name = instance->base.protocol->name;
 

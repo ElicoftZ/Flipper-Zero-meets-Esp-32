@@ -103,7 +103,8 @@ static void subghz_protocol_faac_slh_check_remote_controller(
     const char** manufacture_name);
 
 void* subghz_protocol_encoder_faac_slh_alloc(SubGhzEnvironment* environment) {
-    SubGhzProtocolEncoderFaacSLH* instance = malloc(sizeof(SubGhzProtocolEncoderFaacSLH));
+    SubGhzProtocolEncoderFaacSLH* instance = furi_hal_memory_alloc_critical(sizeof(SubGhzProtocolEncoderFaacSLH));
+    if(!instance) return NULL;
 
     instance->base.protocol = &subghz_protocol_faac_slh;
     instance->generic.protocol_name = instance->base.protocol->name;
@@ -111,7 +112,11 @@ void* subghz_protocol_encoder_faac_slh_alloc(SubGhzEnvironment* environment) {
 
     instance->encoder.repeat = 3;
     instance->encoder.size_upload = 256;
-    instance->encoder.upload = malloc(instance->encoder.size_upload * sizeof(LevelDuration));
+    instance->encoder.upload = furi_hal_memory_alloc_critical(instance->encoder.size_upload * sizeof(LevelDuration));
+    if(!instance->encoder.upload) {
+        free(instance);
+        return NULL;
+    }
     instance->encoder.is_running = false;
     return instance;
 }
@@ -457,7 +462,8 @@ LevelDuration subghz_protocol_encoder_faac_slh_yield(void* context) {
 
 void* subghz_protocol_decoder_faac_slh_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolDecoderFaacSLH* instance = malloc(sizeof(SubGhzProtocolDecoderFaacSLH));
+    SubGhzProtocolDecoderFaacSLH* instance = furi_hal_psram_alloc_prefer(sizeof(SubGhzProtocolDecoderFaacSLH), NULL);
+    if(!instance) return NULL;
     instance->base.protocol = &subghz_protocol_faac_slh;
     instance->generic.protocol_name = instance->base.protocol->name;
     instance->keystore = subghz_environment_get_keystore(environment);

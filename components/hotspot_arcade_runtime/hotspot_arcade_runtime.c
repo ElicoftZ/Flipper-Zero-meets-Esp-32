@@ -1273,13 +1273,16 @@ HotspotArcadeRuntimeResult
     portEXIT_CRITICAL(&runtime_lock);
 
     TaskHandle_t worker = NULL;
-    if(xTaskCreate(
+    /* Worker does SD I/O while flash cache can be down, so its stack stays
+     * in internal SRAM on every board. */
+    if(xTaskCreateWithCaps(
            runtime_worker,
            "HotArcWorker",
            HOTSPOT_ARCADE_WORKER_STACK,
            NULL,
            5,
-           &worker) != pdPASS) {
+           &worker,
+           MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) != pdPASS) {
         portENTER_CRITICAL(&runtime_lock);
         runtime.state = RuntimeStateStopped;
         runtime.start_done = NULL;
@@ -1308,7 +1311,7 @@ HotspotArcadeRuntimeResult
 
     if(result != HotspotArcadeRuntimeResultOk) {
         xSemaphoreTake(stop_done, portMAX_DELAY);
-        vTaskDelete(worker);
+        vTaskDeleteWithCaps(worker);
         portENTER_CRITICAL(&runtime_lock);
         runtime.worker_task = NULL;
         runtime.stop_done = NULL;
@@ -1343,7 +1346,7 @@ HotspotArcadeRuntimeResult hotspot_arcade_runtime_stop(void) {
 
     xTaskNotifyGive(worker);
     xSemaphoreTake(stop_done, portMAX_DELAY);
-    vTaskDelete(worker);
+    vTaskDeleteWithCaps(worker);
 
     portENTER_CRITICAL(&runtime_lock);
     runtime.worker_task = NULL;

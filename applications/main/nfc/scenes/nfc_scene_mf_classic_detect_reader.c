@@ -56,6 +56,7 @@ void nfc_scene_mf_classic_detect_reader_on_enter(void* context) {
         iso3_data.uid[0] = NXP_MANUFACTURER_ID;
         furi_hal_random_fill_buf(&iso3_data.uid[1], iso3_data.uid_len - 1);
         MfClassicData* mfc_data = mf_classic_alloc();
+        if(!mfc_data) return;
 
         mfc_data->type = MfClassicType4k;
         iso14443_3a_copy(mfc_data->iso14443_3a_data, &iso3_data);

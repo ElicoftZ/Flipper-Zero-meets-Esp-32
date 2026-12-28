@@ -82,15 +82,19 @@ const SubGhzProtocol subghz_protocol_honeywell_wdb = {
 
 void* subghz_protocol_encoder_honeywell_wdb_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolEncoderHoneywell_WDB* instance =
-        malloc(sizeof(SubGhzProtocolEncoderHoneywell_WDB));
+    SubGhzProtocolEncoderHoneywell_WDB* instance = furi_hal_memory_alloc_critical(sizeof(SubGhzProtocolEncoderHoneywell_WDB));
+    if(!instance) return NULL;
 
     instance->base.protocol = &subghz_protocol_honeywell_wdb;
     instance->generic.protocol_name = instance->base.protocol->name;
 
     instance->encoder.repeat = 3;
     instance->encoder.size_upload = 128;
-    instance->encoder.upload = malloc(instance->encoder.size_upload * sizeof(LevelDuration));
+    instance->encoder.upload = furi_hal_memory_alloc_critical(instance->encoder.size_upload * sizeof(LevelDuration));
+    if(!instance->encoder.upload) {
+        free(instance);
+        return NULL;
+    }
     instance->encoder.is_running = false;
     return instance;
 }
@@ -195,8 +199,8 @@ LevelDuration subghz_protocol_encoder_honeywell_wdb_yield(void* context) {
 
 void* subghz_protocol_decoder_honeywell_wdb_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolDecoderHoneywell_WDB* instance =
-        malloc(sizeof(SubGhzProtocolDecoderHoneywell_WDB));
+    SubGhzProtocolDecoderHoneywell_WDB* instance = furi_hal_psram_alloc_prefer(sizeof(SubGhzProtocolDecoderHoneywell_WDB), NULL);
+    if(!instance) return NULL;
     instance->base.protocol = &subghz_protocol_honeywell_wdb;
     instance->generic.protocol_name = instance->base.protocol->name;
     return instance;

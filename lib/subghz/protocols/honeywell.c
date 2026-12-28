@@ -85,7 +85,8 @@ static void subghz_protocol_decoder_honeywell_addbit(void* context, bool data);
 
 void* subghz_protocol_decoder_honeywell_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolDecoderHoneywell* instance = malloc(sizeof(SubGhzProtocolDecoderHoneywell));
+    SubGhzProtocolDecoderHoneywell* instance = furi_hal_psram_alloc_prefer(sizeof(SubGhzProtocolDecoderHoneywell), NULL);
+    if(!instance) return NULL;
     instance->base.protocol = &subghz_protocol_honeywell;
     instance->generic.protocol_name = instance->base.protocol->name;
     return instance;
@@ -93,14 +94,19 @@ void* subghz_protocol_decoder_honeywell_alloc(SubGhzEnvironment* environment) {
 
 void* subghz_protocol_encoder_honeywell_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolEncoderHoneywell* instance = malloc(sizeof(SubGhzProtocolEncoderHoneywell));
+    SubGhzProtocolEncoderHoneywell* instance = furi_hal_memory_alloc_critical(sizeof(SubGhzProtocolEncoderHoneywell));
+    if(!instance) return NULL;
 
     instance->base.protocol = &subghz_protocol_honeywell;
     instance->generic.protocol_name = instance->base.protocol->name;
 
     instance->encoder.repeat = 4;
     instance->encoder.size_upload = 64 * 2 + 10;
-    instance->encoder.upload = malloc(instance->encoder.size_upload * sizeof(LevelDuration));
+    instance->encoder.upload = furi_hal_memory_alloc_critical(instance->encoder.size_upload * sizeof(LevelDuration));
+    if(!instance->encoder.upload) {
+        free(instance);
+        return NULL;
+    }
     instance->encoder.is_running = false;
     return instance;
 }

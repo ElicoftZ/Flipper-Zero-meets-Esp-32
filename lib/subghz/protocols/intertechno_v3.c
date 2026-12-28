@@ -80,15 +80,19 @@ const SubGhzProtocol subghz_protocol_intertechno_v3 = {
 
 void* subghz_protocol_encoder_intertechno_v3_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolEncoderIntertechno_V3* instance =
-        malloc(sizeof(SubGhzProtocolEncoderIntertechno_V3));
+    SubGhzProtocolEncoderIntertechno_V3* instance = furi_hal_memory_alloc_critical(sizeof(SubGhzProtocolEncoderIntertechno_V3));
+    if(!instance) return NULL;
 
     instance->base.protocol = &subghz_protocol_intertechno_v3;
     instance->generic.protocol_name = instance->base.protocol->name;
 
     instance->encoder.repeat = 3;
     instance->encoder.size_upload = 256;
-    instance->encoder.upload = malloc(instance->encoder.size_upload * sizeof(LevelDuration));
+    instance->encoder.upload = furi_hal_memory_alloc_critical(instance->encoder.size_upload * sizeof(LevelDuration));
+    if(!instance->encoder.upload) {
+        free(instance);
+        return NULL;
+    }
     instance->encoder.is_running = false;
     return instance;
 }
@@ -216,8 +220,8 @@ LevelDuration subghz_protocol_encoder_intertechno_v3_yield(void* context) {
 
 void* subghz_protocol_decoder_intertechno_v3_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolDecoderIntertechno_V3* instance =
-        malloc(sizeof(SubGhzProtocolDecoderIntertechno_V3));
+    SubGhzProtocolDecoderIntertechno_V3* instance = furi_hal_psram_alloc_prefer(sizeof(SubGhzProtocolDecoderIntertechno_V3), NULL);
+    if(!instance) return NULL;
     instance->base.protocol = &subghz_protocol_intertechno_v3;
     instance->generic.protocol_name = instance->base.protocol->name;
     return instance;

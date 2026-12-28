@@ -10,6 +10,7 @@
 
 #include <lib/infrared/signal/infrared_signal.h>
 #include <lib/infrared/signal/infrared_brute_force.h>
+#include <furi_hal_memory.h>
 
 #define INFRARED_CLI_BUF_SIZE            (10U)
 #define INFRARED_CLI_FILE_NAME_SIZE      (256U)
@@ -184,7 +185,8 @@ static bool infrared_cli_parse_raw(const char* str, InfraredSignal* signal) {
 
     str += strlen(frequency_str) + strlen(duty_cycle_str) + INFRARED_CLI_BUF_SIZE;
 
-    uint32_t* timings = malloc(sizeof(uint32_t) * MAX_TIMINGS_AMOUNT);
+    uint32_t* timings = furi_hal_psram_alloc_prefer(sizeof(uint32_t) * MAX_TIMINGS_AMOUNT, NULL);
+    if(!timings) return false;
     size_t timings_size = 0;
     while(1) {
         while(*str == ' ') {
@@ -207,7 +209,7 @@ static bool infrared_cli_parse_raw(const char* str, InfraredSignal* signal) {
     }
 
     infrared_signal_set_raw_signal(signal, timings, timings_size, frequency, duty_cycle);
-    free(timings);
+    furi_hal_psram_free(timings);
 
     return infrared_signal_is_valid(signal);
 }
@@ -458,6 +460,7 @@ static void infrared_cli_brute_force_signals(
     FuriString* remote_name,
     FuriString* signal_name) {
     InfraredBruteForce* brute_force = infrared_brute_force_alloc();
+    if(!brute_force) return;
     FuriString* remote_path = furi_string_alloc_printf(
         "%s/%s.ir", INFRARED_ASSETS_FOLDER, furi_string_get_cstr(remote_name));
 

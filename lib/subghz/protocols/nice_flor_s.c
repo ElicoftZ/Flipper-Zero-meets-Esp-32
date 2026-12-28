@@ -97,7 +97,8 @@ static void subghz_protocol_nice_flor_s_remote_controller(
     const char* file_name);
 
 void* subghz_protocol_encoder_nice_flor_s_alloc(SubGhzEnvironment* environment) {
-    SubGhzProtocolEncoderNiceFlorS* instance = malloc(sizeof(SubGhzProtocolEncoderNiceFlorS));
+    SubGhzProtocolEncoderNiceFlorS* instance = furi_hal_memory_alloc_critical(sizeof(SubGhzProtocolEncoderNiceFlorS));
+    if(!instance) return NULL;
 
     instance->base.protocol = &subghz_protocol_nice_flor_s;
     instance->generic.protocol_name = instance->base.protocol->name;
@@ -109,7 +110,11 @@ void* subghz_protocol_encoder_nice_flor_s_alloc(SubGhzEnvironment* environment) 
     }
     instance->encoder.repeat = 1;
     instance->encoder.size_upload = 2400; // 2368 for Nice ONE
-    instance->encoder.upload = malloc(instance->encoder.size_upload * sizeof(LevelDuration));
+    instance->encoder.upload = furi_hal_memory_alloc_critical(instance->encoder.size_upload * sizeof(LevelDuration));
+    if(!instance->encoder.upload) {
+        free(instance);
+        return NULL;
+    }
     instance->encoder.is_running = false;
     return instance;
 }
@@ -585,7 +590,8 @@ bool subghz_protocol_nice_flor_s_create_data(
 }
 
 void* subghz_protocol_decoder_nice_flor_s_alloc(SubGhzEnvironment* environment) {
-    SubGhzProtocolDecoderNiceFlorS* instance = malloc(sizeof(SubGhzProtocolDecoderNiceFlorS));
+    SubGhzProtocolDecoderNiceFlorS* instance = furi_hal_psram_alloc_prefer(sizeof(SubGhzProtocolDecoderNiceFlorS), NULL);
+    if(!instance) return NULL;
     instance->base.protocol = &subghz_protocol_nice_flor_s;
     instance->generic.protocol_name = instance->base.protocol->name;
     instance->nice_flor_s_rainbow_table_file_name =

@@ -96,7 +96,8 @@ const SubGhzProtocol subghz_protocol_x10 = {
 
 void* subghz_protocol_decoder_x10_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolDecoderX10* instance = malloc(sizeof(SubGhzProtocolDecoderX10));
+    SubGhzProtocolDecoderX10* instance = furi_hal_psram_alloc_prefer(sizeof(SubGhzProtocolDecoderX10), NULL);
+    if(!instance) return NULL;
     instance->base.protocol = &subghz_protocol_x10;
     instance->generic.protocol_name = instance->base.protocol->name;
     return instance;

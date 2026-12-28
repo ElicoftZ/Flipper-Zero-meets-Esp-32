@@ -5,6 +5,7 @@
 #include <core/check.h>
 #include <infrared_worker.h>
 #include <infrared_transmit.h>
+#include <furi_hal_memory.h>
 
 #define TAG "InfraredSignal"
 
@@ -36,7 +37,7 @@ struct InfraredSignal {
 
 static void infrared_signal_clear_timings(InfraredSignal* signal) {
     if(signal->is_raw) {
-        free(signal->payload.raw.timings);
+        furi_hal_psram_free(signal->payload.raw.timings);
         signal->payload.raw.timings_size = 0;
         signal->payload.raw.timings = NULL;
     }
@@ -231,15 +232,19 @@ static inline InfraredErrorCode
             break;
         }
 
-        uint32_t* timings = malloc(sizeof(uint32_t) * timings_size);
+        uint32_t* timings = furi_hal_psram_alloc_prefer(sizeof(uint32_t) * timings_size, NULL);
+        if(!timings) {
+            error = InfraredErrorCodeSignalRawUnableToReadData;
+            break;
+        }
         if(!flipper_format_read_uint32(ff, INFRARED_SIGNAL_DATA_KEY, timings, timings_size)) {
             error = InfraredErrorCodeSignalRawUnableToReadData;
-            free(timings);
+            furi_hal_psram_free(timings);
             break;
         }
 
         infrared_signal_set_raw_signal(signal, timings, timings_size, frequency, duty_cycle);
-        free(timings);
+        furi_hal_psram_free(timings);
 
         error = InfraredErrorCodeNone;
     } while(false);
@@ -275,7 +280,8 @@ InfraredErrorCode infrared_signal_read_body(InfraredSignal* signal, FlipperForma
 }
 
 InfraredSignal* infrared_signal_alloc(void) {
-    InfraredSignal* signal = malloc(sizeof(InfraredSignal));
+    InfraredSignal* signal = furi_hal_psram_alloc_prefer(sizeof(InfraredSignal), NULL);
+    if(!signal) return NULL;
 
     signal->is_raw = false;
     signal->payload.message.protocol = InfraredProtocolUnknown;
@@ -285,7 +291,7 @@ InfraredSignal* infrared_signal_alloc(void) {
 
 void infrared_signal_free(InfraredSignal* signal) {
     infrared_signal_clear_timings(signal);
-    free(signal);
+    furi_hal_psram_free(signal);
 }
 
 bool infrared_signal_is_raw(const InfraredSignal* signal) {
@@ -337,7 +343,12 @@ void infrared_signal_set_raw_signal(
     signal->payload.raw.frequency = frequency;
     signal->payload.raw.duty_cycle = duty_cycle;
 
-    signal->payload.raw.timings = malloc(timings_size * sizeof(uint32_t));
+    signal->payload.raw.timings = furi_hal_psram_alloc_prefer(timings_size * sizeof(uint32_t), NULL);
+    if(!signal->payload.raw.timings) {
+        signal->is_raw = false;
+        signal->payload.raw.timings_size = 0;
+        return;
+    }
     memcpy(signal->payload.raw.timings, timings, timings_size * sizeof(uint32_t));
 }
 

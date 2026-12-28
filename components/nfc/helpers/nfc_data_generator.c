@@ -382,6 +382,7 @@ static void nfc_generate_mf_classic_block_0(
 
 static void nfc_generate_mf_classic(NfcDevice* nfc_device, uint8_t uid_len, MfClassicType type) {
     MfClassicData* mfc_data = mf_classic_alloc();
+    if(!mfc_data) return;
 
     uint8_t uid[ISO14443_3A_MAX_UID_SIZE];
 

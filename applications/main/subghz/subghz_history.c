@@ -34,9 +34,16 @@ struct SubGhzHistory {
 };
 
 SubGhzHistory* subghz_history_alloc(void) {
-    SubGhzHistory* instance = malloc(sizeof(SubGhzHistory));
+    SubGhzHistory* instance = furi_hal_psram_calloc_prefer(1, sizeof(SubGhzHistory), NULL);
+    if(!instance) return NULL;
     instance->tmp_string = furi_string_alloc();
-    instance->history = malloc(sizeof(SubGhzHistoryStruct));
+    instance->history = furi_hal_psram_calloc_prefer(1, sizeof(SubGhzHistoryStruct), NULL);
+    if(!instance->tmp_string || !instance->history) {
+        if(instance->tmp_string) furi_string_free(instance->tmp_string);
+        furi_hal_psram_free(instance->history);
+        furi_hal_psram_free(instance);
+        return NULL;
+    }
     SubGhzHistoryItemArray_init(instance->history->data);
     return instance;
 }
@@ -48,13 +55,13 @@ void subghz_history_free(SubGhzHistory* instance) {
         M_EACH(item, instance->history->data, SubGhzHistoryItemArray_t) {
             furi_string_free(item->item_str);
             furi_string_free(item->preset->name);
-            free(item->preset);
+            furi_hal_psram_free(item->preset);
             flipper_format_free(item->flipper_string);
             item->type = 0;
         }
     SubGhzHistoryItemArray_clear(instance->history->data);
-    free(instance->history);
-    free(instance);
+    furi_hal_psram_free(instance->history);
+    furi_hal_psram_free(instance);
 }
 
 uint32_t subghz_history_get_frequency(SubGhzHistory* instance, uint16_t idx) {
@@ -82,7 +89,7 @@ void subghz_history_reset(SubGhzHistory* instance) {
         M_EACH(item, instance->history->data, SubGhzHistoryItemArray_t) {
             furi_string_free(item->item_str);
             furi_string_free(item->preset->name);
-            free(item->preset);
+            furi_hal_psram_free(item->preset);
             flipper_format_free(item->flipper_string);
             item->type = 0;
         }
@@ -98,7 +105,7 @@ void subghz_history_delete_item(SubGhzHistory* instance, uint16_t idx) {
         SubGhzHistoryItem* item = SubGhzHistoryItemArray_get(instance->history->data, idx);
         furi_string_free(item->item_str);
         furi_string_free(item->preset->name);
-        free(item->preset);
+        furi_hal_psram_free(item->preset);
         flipper_format_free(item->flipper_string);
         item->type = 0;
         SubGhzHistoryItemArray_remove_v(instance->history->data, idx, idx + 1);
@@ -219,7 +226,8 @@ bool subghz_history_add_to_history(
 
     FuriString* text = furi_string_alloc();
     SubGhzHistoryItem* item = SubGhzHistoryItemArray_push_raw(instance->history->data);
-    item->preset = malloc(sizeof(SubGhzRadioPreset));
+    item->preset = furi_hal_psram_calloc_prefer(1, sizeof(SubGhzRadioPreset), NULL);
+    if(!item->preset) return false;
     item->type = decoder_base->protocol->type;
     item->preset->frequency = preset->frequency;
     item->preset->name = furi_string_alloc();

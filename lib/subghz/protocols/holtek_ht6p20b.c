@@ -74,15 +74,19 @@ const SubGhzProtocol subghz_protocol_holtek_ht6p20b = {
 
 void* subghz_protocol_encoder_holtek_ht6p20b_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolEncoderHoltek_HT6P20B* instance =
-        malloc(sizeof(SubGhzProtocolEncoderHoltek_HT6P20B));
+    SubGhzProtocolEncoderHoltek_HT6P20B* instance = furi_hal_memory_alloc_critical(sizeof(SubGhzProtocolEncoderHoltek_HT6P20B));
+    if(!instance) return NULL;
 
     instance->base.protocol = &subghz_protocol_holtek_ht6p20b;
     instance->generic.protocol_name = instance->base.protocol->name;
 
     instance->encoder.repeat = 3;
     instance->encoder.size_upload = 58;
-    instance->encoder.upload = malloc(instance->encoder.size_upload * sizeof(LevelDuration));
+    instance->encoder.upload = furi_hal_memory_alloc_critical(instance->encoder.size_upload * sizeof(LevelDuration));
+    if(!instance->encoder.upload) {
+        free(instance);
+        return NULL;
+    }
     instance->encoder.is_running = false;
     return instance;
 }
@@ -195,8 +199,8 @@ LevelDuration subghz_protocol_encoder_holtek_ht6p20b_yield(void* context) {
 
 void* subghz_protocol_decoder_holtek_ht6p20b_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolDecoderHoltek_HT6P20B* instance =
-        malloc(sizeof(SubGhzProtocolDecoderHoltek_HT6P20B));
+    SubGhzProtocolDecoderHoltek_HT6P20B* instance = furi_hal_psram_alloc_prefer(sizeof(SubGhzProtocolDecoderHoltek_HT6P20B), NULL);
+    if(!instance) return NULL;
     instance->base.protocol = &subghz_protocol_holtek_ht6p20b;
     instance->generic.protocol_name = instance->base.protocol->name;
     return instance;
