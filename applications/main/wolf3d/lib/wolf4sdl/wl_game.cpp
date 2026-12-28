@@ -3,6 +3,7 @@
 #include <math.h>
 #include "wl_def.h"
 #include <SDL_mixer.h>
+#include <furi_hal_memory.h>
 
 #ifdef MYPROFILE
 #include <TIME.H>
@@ -1007,7 +1008,7 @@ char    demoname[13] = "DEMO?.";
 
 void StartDemoRecord (int levelnumber)
 {
-    demobuffer=malloc(MAXDEMOSIZE);
+    demobuffer=furi_hal_psram_alloc_prefer(MAXDEMOSIZE, nullptr);
     CHECKMALLOCRESULT(demobuffer);
     demoptr = (int8_t *) demobuffer;
     lastdemoptr = demoptr+MAXDEMOSIZE;
@@ -1057,7 +1058,7 @@ void FinishDemoRecord (void)
         }
     }
 
-    free(demobuffer);
+    furi_hal_psram_free(demobuffer);
 }
 
 //==========================================================================

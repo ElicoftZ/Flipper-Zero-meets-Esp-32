@@ -3,7 +3,7 @@
 #include <math.h>
 
 bool geometry_dash_check_collision(GeometryDashApp* app, float scroll_offset) {
-    if (!app) return false;
+    if (!app || !app->current_level.obstacles) return false;
 
     // Get player dimensions based on mode
     int player_width, player_height;

@@ -44,21 +44,23 @@ void PM_Startup()
         return;
     }
 
-    uint32_t* pageOffsets = (uint32_t *) malloc((ChunksInFile + 1) * sizeof(int32_t));
+    uint32_t* pageOffsets = (uint32_t *) furi_hal_psram_alloc_prefer(
+        (ChunksInFile + 1) * sizeof(int32_t), nullptr);
     CHECKMALLOCRESULT(pageOffsets);
     if (!fread(pageOffsets, sizeof(uint32_t), ChunksInFile, file))
     {
-        free(pageOffsets);
+        furi_hal_psram_free(pageOffsets);
         fclose(file);
         return;
     }
 
-    word *pageLengths = (word *) malloc(ChunksInFile * sizeof(word));
+    word *pageLengths = (word *) furi_hal_psram_alloc_prefer(
+        ChunksInFile * sizeof(word), nullptr);
     CHECKMALLOCRESULT(pageLengths);
     if (!fread(pageLengths, sizeof(word), ChunksInFile, file))
     {
-        free(pageLengths);
-        free(pageOffsets);
+        furi_hal_psram_free(pageLengths);
+        furi_hal_psram_free(pageOffsets);
         fclose(file);
         return;
     }
@@ -100,14 +102,15 @@ void PM_Startup()
     PMPageData = (uint32_t *) furi_hal_psram_alloc_prefer(PMPageDataSize, nullptr);
     if(!PMPageData)
     {
-        free(pageLengths);
-        free(pageOffsets);
+        furi_hal_psram_free(pageLengths);
+        furi_hal_psram_free(pageOffsets);
         fclose(file);
         Quit("Not enough RAM for Wolf3D data (%u bytes)", (unsigned)PMPageDataSize);
         return;
     }
 
-    PMPages = (uint8_t **) malloc((ChunksInFile + 1) * sizeof(uint8_t *));
+    PMPages = (uint8_t **) furi_hal_psram_calloc_prefer(
+        (size_t)ChunksInFile + 1, sizeof(uint8_t *), nullptr);
     CHECKMALLOCRESULT(PMPages);
 
     // Load pages and initialize PMPages pointers
@@ -140,8 +143,8 @@ void PM_Startup()
         fseek(file, pageOffsets[i], SEEK_SET);
         if (!fread(ptr, 1, size, file))
         {
-            free(pageLengths);
-            free(pageOffsets);
+            furi_hal_psram_free(pageLengths);
+            furi_hal_psram_free(pageOffsets);
             fclose(file);
             return;
         }
@@ -151,14 +154,14 @@ void PM_Startup()
     // last page points after page buffer
     PMPages[ChunksInFile] = ptr;
 
-    free(pageLengths);
-    free(pageOffsets);
+    furi_hal_psram_free(pageLengths);
+    furi_hal_psram_free(pageOffsets);
     fclose(file);
 }
 
 void PM_Shutdown()
 {
-    free(PMPages);
+    furi_hal_psram_free(PMPages);
     furi_hal_psram_free(PMPageData);
     PMPageData = nullptr;
 }

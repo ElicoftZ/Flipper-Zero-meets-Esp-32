@@ -48,7 +48,14 @@
 //#include "hlxclib/stdlib.h"		/* for malloc, free */
 #include <stdlib.h>
 #include <string.h>
+#include <furi_hal_memory.h>
 #include "coder.h"
+
+/* Helix state is CPU-only (Huffman/IMDCT/subband work buffers). Prefer PSRAM
+ * on T-Embed; fall back to internal SRAM on the no-PSRAM Cardputer. */
+static void* helix_alloc(size_t bytes) {
+    return furi_hal_psram_calloc_prefer(1, bytes, NULL);
+}
 
 /**************************************************************************************
     Function:    ClearBuffer
@@ -106,19 +113,18 @@ MP3DecInfo *AllocateBuffers(void) {
     IMDCTInfo *mi;
     SubbandInfo *sbi;
 
-    mp3DecInfo = (MP3DecInfo *)malloc(sizeof(MP3DecInfo));
+    mp3DecInfo = (MP3DecInfo *)helix_alloc(sizeof(MP3DecInfo));
     if (!mp3DecInfo) {
         return 0;
     }
-    ClearBuffer(mp3DecInfo, sizeof(MP3DecInfo));
 
-    fh = (FrameHeader *)     malloc(sizeof(FrameHeader));
-    si = (SideInfo *)        malloc(sizeof(SideInfo));
-    sfi = (ScaleFactorInfo *) malloc(sizeof(ScaleFactorInfo));
-    hi = (HuffmanInfo *)     malloc(sizeof(HuffmanInfo));
-    di = (DequantInfo *)     malloc(sizeof(DequantInfo));
-    mi = (IMDCTInfo *)       malloc(sizeof(IMDCTInfo));
-    sbi = (SubbandInfo *)     malloc(sizeof(SubbandInfo));
+    fh = (FrameHeader *)     helix_alloc(sizeof(FrameHeader));
+    si = (SideInfo *)        helix_alloc(sizeof(SideInfo));
+    sfi = (ScaleFactorInfo *) helix_alloc(sizeof(ScaleFactorInfo));
+    hi = (HuffmanInfo *)     helix_alloc(sizeof(HuffmanInfo));
+    di = (DequantInfo *)     helix_alloc(sizeof(DequantInfo));
+    mi = (IMDCTInfo *)       helix_alloc(sizeof(IMDCTInfo));
+    sbi = (SubbandInfo *)     helix_alloc(sizeof(SubbandInfo));
 
     mp3DecInfo->FrameHeaderPS = (void *)fh;
     mp3DecInfo->SideInfoPS = (void *)si;
@@ -133,19 +139,10 @@ MP3DecInfo *AllocateBuffers(void) {
         return 0;
     }
 
-    /* important to do this - DSP primitives assume a bunch of state variables are 0 on first use */
-    ClearBuffer(fh,  sizeof(FrameHeader));
-    ClearBuffer(si,  sizeof(SideInfo));
-    ClearBuffer(sfi, sizeof(ScaleFactorInfo));
-    ClearBuffer(hi,  sizeof(HuffmanInfo));
-    ClearBuffer(di,  sizeof(DequantInfo));
-    ClearBuffer(mi,  sizeof(IMDCTInfo));
-    ClearBuffer(sbi, sizeof(SubbandInfo));
-
     return mp3DecInfo;
 }
 
-#define SAFE_FREE(x)	{if (x)	free(x);	(x) = 0;}	/* helper macro */
+#define SAFE_FREE(x)	{if (x)	furi_hal_psram_free(x);	(x) = 0;}	/* helper macro */
 
 /**************************************************************************************
     Function:    FreeBuffers

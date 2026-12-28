@@ -1,5 +1,6 @@
 #include "constants.h"
 #include <furi_hal_memory.h>
+#include <dialogs/dialogs.h>
 #include "player.h"
 #include "render.h"
 #include "game_logic.h"
@@ -25,12 +26,32 @@ static void input_callback(InputEvent* input_event, void* ctx) {
     }
 }
 
+static bool geometry_dash_have_ram(void) {
+    FuriHalMemoryFootprint footprint = {
+        .name = "geometry-dash",
+        .sram_bytes = furi_hal_internal_budget(16U * 1024U, 8U * 1024U),
+        .sram_largest = 4U * 1024U,
+    };
+    if(furi_hal_psram_available()) {
+        footprint.psram_bytes = 16U * 1024U;
+        footprint.psram_largest = 8U * 1024U;
+    }
+    return furi_hal_memory_footprint_check(&footprint, NULL);
+}
+
 int32_t geometry_dash_app(void* p) {
     UNUSED(p);
+
+    if(!geometry_dash_have_ram()) {
+        dialog_message_show_not_enough_ram("Geometry Dash");
+        return 0;
+    }
+
     FuriMessageQueue* event_queue = furi_message_queue_alloc(8, sizeof(InputEvent));
     if (!event_queue) { // Добавлена проверка на NULL
         FURI_LOG_E(TAG, "Failed to allocate event queue");
-        return -1; // Возвращаем код ошибки
+        dialog_message_show_not_enough_ram("Geometry Dash");
+        return 0;
     }
 
     GeometryDashApp* app =
@@ -38,9 +59,23 @@ int32_t geometry_dash_app(void* p) {
     if (!app) { // Добавлена проверка на NULL
         FURI_LOG_E(TAG, "Failed to allocate app memory");
         furi_message_queue_free(event_queue);
-        return -1;
+        dialog_message_show_not_enough_ram("Geometry Dash");
+        return 0;
     }
     memset(app, 0, sizeof(GeometryDashApp));
+
+    const size_t obstacle_cap = furi_hal_psram_available() ? MAX_LEVEL_OBSTACLES_PSRAM :
+                                                             MAX_LEVEL_OBSTACLES_SRAM;
+    app->current_level.obstacles = furi_hal_psram_calloc_prefer(
+        obstacle_cap, sizeof(Obstacle), NULL);
+    if(!app->current_level.obstacles) {
+        FURI_LOG_E(TAG, "Failed to allocate obstacle table");
+        furi_hal_psram_free(app);
+        furi_message_queue_free(event_queue);
+        dialog_message_show_not_enough_ram("Geometry Dash");
+        return 0;
+    }
+    app->current_level.obstacle_cap = (int)obstacle_cap;
 
     // Инициализируем начальное состояние приложения
     app->state = GameStateMenu;
@@ -58,9 +93,11 @@ int32_t geometry_dash_app(void* p) {
         FURI_LOG_E(TAG, "Failed to allocate view port");
         geometry_dash_free_level_files(&app->level_files);
         LevelFileArray_clear(app->level_files);
+        furi_hal_psram_free(app->current_level.obstacles);
         furi_hal_psram_free(app);
         furi_message_queue_free(event_queue);
-        return -1;
+        dialog_message_show_not_enough_ram("Geometry Dash");
+        return 0;
     }
 
     view_port_draw_callback_set(view_port, geometry_dash_render_callback, app);
@@ -72,9 +109,11 @@ int32_t geometry_dash_app(void* p) {
         view_port_free(view_port);
         geometry_dash_free_level_files(&app->level_files);
         LevelFileArray_clear(app->level_files);
+        furi_hal_psram_free(app->current_level.obstacles);
         furi_hal_psram_free(app);
         furi_message_queue_free(event_queue);
-        return -1;
+        dialog_message_show_not_enough_ram("Geometry Dash");
+        return 0;
     }
 
     gui_add_view_port(gui, view_port, GuiLayerFullscreen);
@@ -202,6 +241,7 @@ int32_t geometry_dash_app(void* p) {
     // Закрываем запись в GUI
     furi_record_close(RECORD_GUI);
     // Освобождаем память, выделенную под структуру приложения
+    furi_hal_psram_free(app->current_level.obstacles);
     furi_hal_psram_free(app);
     // Возвращаем код завершения (0 - успех)
     return 0;
