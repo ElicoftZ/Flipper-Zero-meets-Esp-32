@@ -66,11 +66,17 @@ static void momentum_boot_screen_show(void) {
 
 /* Event/render services that never initiate flash or NVS writes from their
  * own tasks. Keeping their stacks in PSRAM preserves scarce internal DRAM for
- * BLE, Wi-Fi SoftAP and foreground apps. */
+ * BLE, Wi-Fi SoftAP and foreground apps. On T-Embed those stacks stay internal:
+ * GUI 320x170 scaling and input/dialog waits can overlap a flash/NVS
+ * cache-disable window. Cardputer has no PSRAM, so this helper is unused there. */
 static bool service_stack_is_psram_safe(const char* appid) {
     if(!appid) return false;
+#if BOARD_HAS_PSRAM
+    return false;
+#else
     return strcmp(appid, "input") == 0 || strcmp(appid, "gui") == 0 ||
            strcmp(appid, "dialogs") == 0;
+#endif
 }
 
 static void log_internal_registry(
@@ -356,6 +362,11 @@ static void boot_time_sync_task(void* arg) {
      * T-Embed, compact internal profile on the no-PSRAM Cardputers). */
     wifi_core_session = furi_hal_memory_wifi_core_enter("boot-sync");
 
+    if(!furi_hal_memory_wifi_core_fits()) {
+        ESP_LOGW(TAG, "BootTimeSync: low internal DRAM, skipping");
+        goto cleanup_eg;
+    }
+
     esp_err_t err = esp_netif_init();
     if(err != ESP_OK && err != ESP_ERR_INVALID_STATE) goto cleanup_eg;
 
@@ -373,15 +384,13 @@ static void boot_time_sync_task(void* arg) {
     }
 
     if(furi_hal_rtc_boot_sync_is_cancelled()) goto cleanup_netif;
-    if(!furi_hal_memory_wifi_core_fits()) {
-        ESP_LOGW(TAG, "BootTimeSync: low internal DRAM, skipping");
-        goto cleanup_netif;
-    }
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     cfg.static_rx_buf_num = 2;
     cfg.dynamic_rx_buf_num = 4;
+#if !BOARD_HAS_PSRAM
     cfg.dynamic_tx_buf_num = 4;
+#endif
     err = esp_wifi_init(&cfg);
     if(err != ESP_OK) {
         ESP_LOGW(TAG, "BootTimeSync: wifi_init skipped (%s)", esp_err_to_name(err));
@@ -571,17 +580,27 @@ void app_main(void) {
             momentum_boot_screen_show();
         }
 
+        uint32_t stack_size = FLIPPER_SERVICES[i].stack_size;
+#if BOARD_HAS_PSRAM
+        /* 128x64 -> 320x170 stripe scaling runs on the GUI thread. FAM clamps
+         * the service to 4 KB, which is tight for that path plus SPI/ISR waits. */
+        if(FLIPPER_SERVICES[i].appid && strcmp(FLIPPER_SERVICES[i].appid, "gui") == 0 &&
+           stack_size < (8U * 1024U)) {
+            stack_size = 8U * 1024U;
+        }
+#endif
+
         FuriThread* thread;
         if(service_stack_is_psram_safe(FLIPPER_SERVICES[i].appid)) {
             thread = furi_thread_alloc_service_psram(
                 FLIPPER_SERVICES[i].name,
-                FLIPPER_SERVICES[i].stack_size,
+                stack_size,
                 FLIPPER_SERVICES[i].app,
                 NULL);
         } else {
             thread = furi_thread_alloc_service(
                 FLIPPER_SERVICES[i].name,
-                FLIPPER_SERVICES[i].stack_size,
+                stack_size,
                 FLIPPER_SERVICES[i].app,
                 NULL);
         }

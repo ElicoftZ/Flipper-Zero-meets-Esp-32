@@ -634,8 +634,10 @@ static HotspotArcadeRuntimeResult runtime_start_wifi(void) {
 
 static bool runtime_suspend_bt(void) {
     Bt* bt = furi_record_open(RECORD_BT);
-    const BtStatus st = bt_get_status(bt);
-    const bool was_on = st == BtStatusAdvertising || st == BtStatusConnected;
+    /* Stop BLE whenever the stack is enabled, not only while advertising or
+     * connected. An idle-but-up NimBLE host still holds the controller and
+     * internal SRAM that SoftAP needs. */
+    const bool was_on = bt && bt_is_enabled(bt);
     if(was_on) bt_stop_stack(bt);
     furi_record_close(RECORD_BT);
     if(was_on) bt_wait_radio_idle(500);

@@ -65,11 +65,13 @@ extern "C" {
  * dynamic_tx=4) lives in SRAM. On PSRAM boards with
  * CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP only the controller/DMA pools stay
  * internal while dynamic RX, lwIP pools and the TX cache queue use PSRAM, so
- * a much smaller internal floor is enough. */
+ * a smaller internal floor is enough. 24/12 KB is too low once controller
+ * BSS, static RX/TX DMA pools and the WiFi task are counted; 32/16 KB stays
+ * below the Cardputer 56/28 KB no-PSRAM gate. */
 #define FURI_HAL_MEMORY_WIFI_CORE_MIN_FREE_INTERNAL_SRAM  (56U * 1024U)
 #define FURI_HAL_MEMORY_WIFI_CORE_MIN_LARGEST_INTERNAL_SRAM (28U * 1024U)
-#define FURI_HAL_MEMORY_WIFI_CORE_MIN_FREE_INTERNAL_PSRAM  (24U * 1024U)
-#define FURI_HAL_MEMORY_WIFI_CORE_MIN_LARGEST_INTERNAL_PSRAM (12U * 1024U)
+#define FURI_HAL_MEMORY_WIFI_CORE_MIN_FREE_INTERNAL_PSRAM  (32U * 1024U)
+#define FURI_HAL_MEMORY_WIFI_CORE_MIN_LARGEST_INTERNAL_PSRAM (16U * 1024U)
 
 typedef struct {
     size_t min_free_internal;
