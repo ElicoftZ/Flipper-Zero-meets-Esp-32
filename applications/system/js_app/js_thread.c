@@ -6,6 +6,7 @@
 #include <flipper_application/api_hashtable/api_hashtable.h>
 #include <flipper_application/plugins/composite_resolver.h>
 #include <furi_hal.h>
+#include <furi_hal_memory.h>
 #include "plugin_api/app_api_interface.h"
 #include "js_thread.h"
 #include "js_thread_i.h"
@@ -339,9 +340,16 @@ static int32_t js_thread(void* arg) {
 }
 
 JsThread* js_thread_run(const char* script_path, JsThreadCallback callback, void* context) {
-    JsThread* worker = malloc(sizeof(JsThread)); //-V799
+    JsThread* worker = furi_hal_psram_calloc_prefer(1, sizeof(JsThread), NULL);
+    if(!worker) return NULL;
     worker->path = furi_string_alloc_set(script_path);
     worker->thread = furi_thread_alloc_ex("JsThread", 8 * 1024, js_thread, worker);
+    if(!worker->path || !worker->thread) {
+        if(worker->thread) furi_thread_free(worker->thread);
+        if(worker->path) furi_string_free(worker->path);
+        furi_hal_psram_free(worker);
+        return NULL;
+    }
     worker->app_callback = callback;
     worker->context = context;
     furi_thread_start(worker->thread);
@@ -349,9 +357,10 @@ JsThread* js_thread_run(const char* script_path, JsThreadCallback callback, void
 }
 
 void js_thread_stop(JsThread* worker) {
+    if(!worker) return;
     furi_thread_flags_set(furi_thread_get_id(worker->thread), ThreadEventStop);
     furi_thread_join(worker->thread);
     furi_thread_free(worker->thread);
     furi_string_free(worker->path);
-    free(worker);
+    furi_hal_psram_free(worker);
 }

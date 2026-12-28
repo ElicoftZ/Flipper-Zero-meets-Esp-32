@@ -24,6 +24,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <furi_hal_memory.h>
+
 #include "doomtype.h"
 
 #include "config.h"
@@ -89,7 +91,7 @@ static void ExtendLumpInfo(int newnumlumps)
     lumpinfo_t *newlumpinfo;
     unsigned int i;
 
-    newlumpinfo = calloc(newnumlumps, sizeof(lumpinfo_t));
+    newlumpinfo = furi_hal_psram_calloc_prefer(newnumlumps, sizeof(lumpinfo_t), NULL);
 
     if (newlumpinfo == NULL)
     {
@@ -118,7 +120,7 @@ static void ExtendLumpInfo(int newnumlumps)
     }
 
     // All done.
-    free(lumpinfo);
+    furi_hal_psram_free(lumpinfo);
     lumpinfo = newlumpinfo;
     numlumps = newnumlumps;
 }

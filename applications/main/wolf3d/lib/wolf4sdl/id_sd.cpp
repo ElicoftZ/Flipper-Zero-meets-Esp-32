@@ -17,6 +17,7 @@
 
 #include <furi.h>
 #include <esp_attr.h>
+#include <furi_hal_memory.h>
 
 #define TAG "Wolf3D-SD"
 
@@ -67,8 +68,9 @@ static void SetupDigiList() {
     word* soundInfoPage = (word*)(void*)PM_GetPage(ChunksInFile - 1);
     s_num_digi = (int)PM_GetPageSize(ChunksInFile - 1) / 4;
 
-    s_digi_list = (DigiInfo*)heap_caps_calloc(
-        s_num_digi, sizeof(DigiInfo), MALLOC_CAP_INTERNAL);
+    /* CPU-only lookup table; the I2S writer reads PCM from PMPages, not this. */
+    s_digi_list = (DigiInfo*)furi_hal_psram_calloc_prefer(
+        (size_t)s_num_digi, sizeof(DigiInfo), nullptr);
     if(!s_digi_list) { s_num_digi = 0; return; }
 
     for(int i = 0; i < s_num_digi; i++) {

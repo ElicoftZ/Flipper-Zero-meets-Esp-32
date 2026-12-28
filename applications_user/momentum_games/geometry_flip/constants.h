@@ -75,7 +75,11 @@ typedef enum {
     ObstacleTypeCount
 } ObstacleType;
 
-#define MAX_LEVEL_OBSTACLES 2000
+/* T-Embed keeps the full table in PSRAM. No-PSRAM boards use a smaller cap
+ * so a Cardputer launch fails or truncates cleanly instead of exhausting SRAM. */
+#define MAX_LEVEL_OBSTACLES_PSRAM 2000
+#define MAX_LEVEL_OBSTACLES_SRAM 256
+#define MAX_LEVEL_OBSTACLES MAX_LEVEL_OBSTACLES_PSRAM
 
 typedef struct {
     ObstacleType type;
@@ -85,7 +89,8 @@ typedef struct {
 } Obstacle;
 
 typedef struct {
-    Obstacle obstacles[MAX_LEVEL_OBSTACLES];
+    Obstacle* obstacles;
+    int obstacle_cap;
     int length;
     char name[32];
     int max_grid_x;

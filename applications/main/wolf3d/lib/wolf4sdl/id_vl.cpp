@@ -2,6 +2,7 @@
 
 #include <string.h>
 #include "wl_def.h"
+#include <furi_hal_memory.h>
 
 // Uncomment the following line, if you get destination out of bounds
 // assertion errors and want to ignore them during debugging
@@ -195,9 +196,9 @@ void	VL_SetVGAPlaneMode (void)
     scaleFactor = screenWidth/320;
     if(screenHeight/200 < scaleFactor) scaleFactor = screenHeight/200;
 
-    pixelangle = (short *) malloc(screenWidth * sizeof(short));
+    pixelangle = (short *) furi_hal_psram_alloc_prefer(screenWidth * sizeof(short), nullptr);
     CHECKMALLOCRESULT(pixelangle);
-    wallheight = (int *) malloc(screenWidth * sizeof(int));
+    wallheight = (int *) furi_hal_psram_alloc_prefer(screenWidth * sizeof(int), nullptr);
     CHECKMALLOCRESULT(wallheight);
 }
 

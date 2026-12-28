@@ -7,8 +7,33 @@
 #include <toolbox/cli/cli_command.h>
 #include <cli/cli_main_commands.h>
 #include <toolbox/pipe.h>
+#include <furi_hal_memory.h>
 
 #define TAG "JS app"
+
+/* JS worker stack is 8 KB plus mJS arenas. Cardputer keeps that in SRAM;
+ * T-Embed parks large script buffers in PSRAM and only needs a small SRAM floor. */
+#define JS_APP_MIN_FREE_INTERNAL (28 * 1024)
+#define JS_APP_MIN_LARGEST_INTERNAL (10 * 1024)
+#define JS_APP_PSRAM_MIN_FREE_INTERNAL (12 * 1024)
+#define JS_APP_PSRAM_MIN_LARGEST_INTERNAL (6 * 1024)
+#define JS_APP_PSRAM_MIN_FREE (64 * 1024)
+#define JS_APP_PSRAM_MIN_LARGEST (16 * 1024)
+
+static bool js_app_have_ram(void) {
+    FuriHalMemoryFootprint footprint = {
+        .name = "js-app",
+        .sram_bytes = furi_hal_internal_budget(
+            JS_APP_MIN_FREE_INTERNAL, JS_APP_PSRAM_MIN_FREE_INTERNAL),
+        .sram_largest = furi_hal_internal_budget(
+            JS_APP_MIN_LARGEST_INTERNAL, JS_APP_PSRAM_MIN_LARGEST_INTERNAL),
+    };
+    if(furi_hal_psram_available()) {
+        footprint.psram_bytes = JS_APP_PSRAM_MIN_FREE;
+        footprint.psram_largest = JS_APP_PSRAM_MIN_LARGEST;
+    }
+    return furi_hal_memory_footprint_check(&footprint, NULL);
+}
 
 typedef struct {
     JsThread* js_thread;
@@ -65,7 +90,8 @@ static void js_callback(JsThreadEvent event, const char* msg, void* context) {
 }
 
 static JsApp* js_app_alloc(void) {
-    JsApp* app = malloc(sizeof(JsApp));
+    JsApp* app = furi_hal_psram_calloc_prefer(1, sizeof(JsApp), NULL);
+    if(!app) return NULL;
 
     app->view_dispatcher = view_dispatcher_alloc();
     app->loading = loading_alloc();
@@ -93,11 +119,20 @@ static void js_app_free(JsApp* app) {
     view_dispatcher_free(app->view_dispatcher);
     furi_record_close("gui");
 
-    free(app);
+    furi_hal_psram_free(app);
 }
 
 int32_t js_app(void* arg) {
+    if(!js_app_have_ram()) {
+        dialog_message_show_not_enough_ram("JS Runner");
+        return 0;
+    }
+
     JsApp* app = js_app_alloc();
+    if(!app) {
+        dialog_message_show_not_enough_ram("JS Runner");
+        return 0;
+    }
 
     FuriString* script_path = furi_string_alloc_set(EXT_PATH("apps/Scripts"));
     do {
@@ -121,6 +156,11 @@ int32_t js_app(void* arg) {
         furi_string_free(start_text);
 
         app->js_thread = js_thread_run(furi_string_get_cstr(script_path), js_callback, app);
+        if(!app->js_thread) {
+            console_view_print(app->console_view, "Not enough RAM");
+            dialog_message_show_not_enough_ram("JS Runner");
+            break;
+        }
         view_dispatcher_run(app->view_dispatcher);
 
         js_thread_stop(app->js_thread);
@@ -191,11 +231,21 @@ void js_cli_execute(PipeSide* pipe, FuriString* args, void* context) {
             break;
         }
 
+        if(!js_app_have_ram()) {
+            printf("Not enough RAM to run JS\r\n");
+            break;
+        }
+
         JsCliContext ctx = {.pipe = pipe};
         ctx.exit_sem = furi_semaphore_alloc(1, 0);
 
         printf("Running script %s, press CTRL+C to stop\r\n", path);
         JsThread* js_thread = js_thread_run(path, js_cli_callback, &ctx);
+        if(!js_thread) {
+            printf("Not enough RAM to run JS\r\n");
+            furi_semaphore_free(ctx.exit_sem);
+            break;
+        }
 
         while(furi_semaphore_acquire(ctx.exit_sem, 100) != FuriStatusOk) {
             if(cli_is_pipe_broken_or_is_etx_next_char(pipe)) break;

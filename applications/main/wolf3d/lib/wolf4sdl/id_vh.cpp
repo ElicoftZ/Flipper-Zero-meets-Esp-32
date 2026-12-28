@@ -1,5 +1,6 @@
 #include "wl_def.h"
 #include <esp_attr.h>
+#include <furi_hal_memory.h>
 
 
 pictabletype	*pictable;
@@ -74,7 +75,7 @@ void VL_MungePic (byte *source, unsigned width, unsigned height)
 //
 // copy the pic to a temp buffer
 //
-	temp=(byte *) malloc(size);
+	temp=(byte *) furi_hal_psram_alloc_prefer(size, nullptr);
     CHECKMALLOCRESULT(temp);
 	memcpy (temp,source,size);
 
@@ -95,7 +96,7 @@ void VL_MungePic (byte *source, unsigned width, unsigned height)
 		}
 	}
 
-	free(temp);
+	furi_hal_psram_free(temp);
 }
 
 void VWL_MeasureString (const char *string, word *width, word *height, fontstruct *font)

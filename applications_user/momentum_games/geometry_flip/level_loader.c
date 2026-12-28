@@ -16,7 +16,9 @@ static const char* const k_builtin_demo_lines[] = {
 };
 
 static void parse_level_line(GeometryDashApp* app, const char* raw_line, int* index, int* max_x) {
-    if(!raw_line || !index || !max_x || *index >= MAX_LEVEL_OBSTACLES) return;
+    if(!app || !raw_line || !index || !max_x || !app->current_level.obstacles ||
+       *index >= app->current_level.obstacle_cap)
+        return;
     if(raw_line[0] == '\0' || raw_line[0] == '#' || raw_line[0] == '\n' || raw_line[0] == '\r') {
         return;
     }
@@ -143,7 +145,7 @@ bool geometry_dash_load_level_from_file(GeometryDashApp* app, const char* filena
         int index = 0;
         int max_x = 0;
 
-        while(stream_read_line(stream, line) && index < MAX_LEVEL_OBSTACLES) {
+        while(stream_read_line(stream, line) && index < app->current_level.obstacle_cap) {
             parse_level_line(app, furi_string_get_cstr(line), &index, &max_x);
         }
 
