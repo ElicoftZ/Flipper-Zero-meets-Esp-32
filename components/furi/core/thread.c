@@ -222,14 +222,26 @@ static FuriThread* furi_thread_alloc_tcb(void) {
 /* Task stacks must live in internal RAM: an NVS/flash write suspends the whole
  * cache (flash *and* PSRAM), so any stack spill from a PSRAM-resident stack in
  * that window faults inside the exception handler. Prefer internal RAM above
- * the fixed DMA reserve, then the reserve itself, then PSRAM as a loud last
- * resort. */
+ * the fixed DMA reserve, then the reserve itself. On PSRAM boards a failed
+ * internal allocation is a hard error rather than a PSRAM fallback. */
 static StackType_t* furi_thread_alloc_stack(const char* name, uint32_t stack_size) {
     StackType_t* buffer = furi_hal_memory_alloc_internal(stack_size);
     if(!buffer) {
         buffer = furi_hal_memory_alloc_critical(stack_size);
     }
     if(!buffer) {
+#if defined(CONFIG_SPIRAM)
+        /* A PSRAM stack faults if this task later writes flash/NVS. Treat
+         * fallback as a hard error instead of starting a crash-prone thread. */
+        FURI_LOG_E(
+            TAG,
+            "Stack for '%s' (%lu B) cannot be placed in internal RAM (%u B free, "
+            "largest block %u B); refusing PSRAM fallback.",
+            name ? name : "?",
+            (unsigned long)stack_size,
+            (unsigned)furi_hal_memory_sram_free(),
+            (unsigned)furi_hal_memory_sram_largest());
+#else
         buffer = heap_caps_malloc(stack_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if(buffer) {
             FURI_LOG_E(
@@ -241,6 +253,7 @@ static StackType_t* furi_thread_alloc_stack(const char* name, uint32_t stack_siz
                 (unsigned)furi_hal_memory_sram_free(),
                 (unsigned)furi_hal_memory_sram_largest());
         }
+#endif
     }
     return buffer;
 }

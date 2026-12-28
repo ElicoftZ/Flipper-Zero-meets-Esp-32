@@ -22,15 +22,10 @@ static_assert(offsetof(FuriMutex, container) == 0);
 FuriMutex* furi_mutex_alloc(FuriMutexType type) {
     furi_check(!FURI_IS_IRQ_MODE());
 
-    /* Prefer normal internal RAM (not the DMA reserve pool), then PSRAM when
-     * Wi-Fi/SD have fragmented DRAM. */
+    /* Mutex control blocks are read from ISR paths (owner lookup) and while
+     * the flash cache is down, so they must stay in internal RAM. */
     FuriMutex* instance = heap_caps_calloc(
         1, sizeof(FuriMutex), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_DEFAULT);
-#if defined(CONFIG_IDF_TARGET_ESP32S3) || defined(CONFIG_IDF_TARGET_ESP32S2)
-    if(!instance) {
-        instance = heap_caps_calloc(1, sizeof(FuriMutex), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    }
-#endif
     furi_check(instance);
 
     SemaphoreHandle_t hMutex;

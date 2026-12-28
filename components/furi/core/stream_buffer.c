@@ -30,8 +30,10 @@ FuriStreamBuffer* furi_stream_buffer_alloc(size_t size, size_t trigger_level) {
     const size_t buffer_size = size + 1;
 
     size_t allocation_size = sizeof(FuriStreamBuffer) + buffer_size;
-    FuriStreamBuffer* stream_buffer = calloc(1, allocation_size);
-#if defined(CONFIG_IDF_TARGET_ESP32S3) || defined(CONFIG_IDF_TARGET_ESP32S2)
+    /* Prefer internal RAM: stream buffers have FromISR send/receive paths. */
+    FuriStreamBuffer* stream_buffer = heap_caps_calloc(
+        1, allocation_size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_DEFAULT);
+#if defined(CONFIG_SPIRAM)
     if(!stream_buffer) {
         stream_buffer = heap_caps_calloc(1, allocation_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     }
@@ -59,7 +61,7 @@ void furi_stream_buffer_free(FuriStreamBuffer* stream_buffer) {
     furi_check(!stream_buffer->event_loop_link.item_out);
 
     vStreamBufferDelete((StreamBufferHandle_t)stream_buffer);
-    free(stream_buffer);
+    heap_caps_free(stream_buffer);
 }
 
 bool furi_stream_set_trigger_level(FuriStreamBuffer* stream_buffer, size_t trigger_level) {

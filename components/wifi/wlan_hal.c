@@ -890,10 +890,9 @@ bool wlan_hal_start(void) {
         return false;
     }
 
-    /* Keep WiFi/lwIP default allocations in internal SRAM for the whole
-     * session; explicit PSRAM allocations (TLS/socket heaps) still use PSRAM.
-     * On PSRAM boards this stops ALWAYSINTERNAL=0 from pushing the controller
-     * and lwIP into external RAM. */
+    /* Track the Wi-Fi radio-core lease for the whole session. Default malloc
+     * stays on the idle PSRAM policy; DMA, the controller, and RX/TX DMA
+     * buffers remain internal via ESP-IDF and explicit heap_caps. */
     s_wifi_core_session = furi_hal_memory_wifi_core_enter("wlan_hal");
 
     if(!wlan_ensure_worker()) {

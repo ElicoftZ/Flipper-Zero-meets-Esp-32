@@ -66,11 +66,16 @@ static void momentum_boot_screen_show(void) {
 
 /* Event/render services that never initiate flash or NVS writes from their
  * own tasks. Keeping their stacks in PSRAM preserves scarce internal DRAM for
- * BLE, Wi-Fi SoftAP and foreground apps. */
+ * BLE, Wi-Fi SoftAP and foreground apps. On T-Embed those stacks stay internal:
+ * GUI scaling and input/dialog waits can overlap a flash/NVS cache-disable. */
 static bool service_stack_is_psram_safe(const char* appid) {
     if(!appid) return false;
+#if BOARD_HAS_PSRAM
+    return false;
+#else
     return strcmp(appid, "input") == 0 || strcmp(appid, "gui") == 0 ||
            strcmp(appid, "dialogs") == 0;
+#endif
 }
 
 static void log_internal_registry(
@@ -310,6 +315,7 @@ static bool boot_sync_connect_ap(const char* ssid, const char* pswd) {
 static void boot_time_sync_task(void* arg) {
     UNUSED(arg);
     FuriHalMemoryRadioSession wifi_core_session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
+    bool bt_was_on = false;
     if(!has_any_boot_wifi_creds()) {
         ESP_LOGI(TAG, "BootTimeSync: no WiFi creds in /ext/wifi or NVS, skipping");
         vTaskDelete(NULL);
@@ -335,9 +341,30 @@ static void boot_time_sync_task(void* arg) {
     bool wifi_started = false;
     esp_event_handler_instance_t ip_inst = NULL;
 
+#if defined(CONFIG_SPIRAM)
+    /* T-Embed starts BLE at boot. Tear it down before Wi-Fi so the controller
+     * and SoftAP/STA pools are not competing for internal DRAM. Cardputer
+     * already defers BLE at boot, so this path is PSRAM-board only. */
+    {
+        Bt* bt = furi_record_open(RECORD_BT);
+        bt_was_on = bt && bt_is_enabled(bt);
+        if(bt_was_on) {
+            bt_stop_stack(bt);
+        }
+        if(bt) furi_record_close(RECORD_BT);
+    }
+#endif
+
     /* WiFi/lwIP core default allocations stay in internal SRAM on every
      * board; explicit PSRAM TLS/socket buffers are unaffected. */
     wifi_core_session = furi_hal_memory_wifi_core_enter("boot-sync");
+
+#if defined(CONFIG_SPIRAM)
+    if(!furi_hal_memory_wifi_core_fits()) {
+        ESP_LOGW(TAG, "BootTimeSync: low internal DRAM, skipping");
+        goto cleanup_eg;
+    }
+#endif
 
     esp_err_t err = esp_netif_init();
     if(err != ESP_OK && err != ESP_ERR_INVALID_STATE) goto cleanup_eg;
@@ -483,6 +510,15 @@ cleanup_eg:
         furi_hal_memory_wifi_core_leave(wifi_core_session);
         wifi_core_session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
     }
+#if defined(CONFIG_SPIRAM)
+    if(bt_was_on) {
+        Bt* bt = furi_record_open(RECORD_BT);
+        if(bt) {
+            bt_start_stack_async(bt);
+            furi_record_close(RECORD_BT);
+        }
+    }
+#endif
     furi_hal_rtc_boot_sync_set_active(false);
     vEventGroupDelete(s_boot_sync_eg);
     s_boot_sync_eg = NULL;
@@ -545,17 +581,26 @@ void app_main(void) {
             momentum_boot_screen_show();
         }
 
+        uint32_t stack_size = FLIPPER_SERVICES[i].stack_size;
+#if BOARD_HAS_PSRAM
+        /* 128x64 -> 320x170 stripe scaling runs on the GUI thread. */
+        if(FLIPPER_SERVICES[i].appid && strcmp(FLIPPER_SERVICES[i].appid, "gui") == 0 &&
+           stack_size < (8U * 1024U)) {
+            stack_size = 8U * 1024U;
+        }
+#endif
+
         FuriThread* thread;
         if(service_stack_is_psram_safe(FLIPPER_SERVICES[i].appid)) {
             thread = furi_thread_alloc_service_psram(
                 FLIPPER_SERVICES[i].name,
-                FLIPPER_SERVICES[i].stack_size,
+                stack_size,
                 FLIPPER_SERVICES[i].app,
                 NULL);
         } else {
             thread = furi_thread_alloc_service(
                 FLIPPER_SERVICES[i].name,
-                FLIPPER_SERVICES[i].stack_size,
+                stack_size,
                 FLIPPER_SERVICES[i].app,
                 NULL);
         }
