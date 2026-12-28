@@ -76,14 +76,19 @@ const SubGhzProtocol subghz_protocol_legrand = {
 
 void* subghz_protocol_encoder_legrand_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolEncoderLegrand* instance = malloc(sizeof(SubGhzProtocolEncoderLegrand));
+    SubGhzProtocolEncoderLegrand* instance = furi_hal_memory_alloc_critical(sizeof(SubGhzProtocolEncoderLegrand));
+    if(!instance) return NULL;
 
     instance->base.protocol = &subghz_protocol_legrand;
     instance->generic.protocol_name = instance->base.protocol->name;
 
     instance->encoder.repeat = 3;
     instance->encoder.size_upload = subghz_protocol_legrand_const.min_count_bit_for_found * 2 + 1;
-    instance->encoder.upload = malloc(instance->encoder.size_upload * sizeof(LevelDuration));
+    instance->encoder.upload = furi_hal_memory_alloc_critical(instance->encoder.size_upload * sizeof(LevelDuration));
+    if(!instance->encoder.upload) {
+        free(instance);
+        return NULL;
+    }
     instance->encoder.is_running = false;
     return instance;
 }
@@ -194,7 +199,8 @@ LevelDuration subghz_protocol_encoder_legrand_yield(void* context) {
 
 void* subghz_protocol_decoder_legrand_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolDecoderLegrand* instance = malloc(sizeof(SubGhzProtocolDecoderLegrand));
+    SubGhzProtocolDecoderLegrand* instance = furi_hal_psram_alloc_prefer(sizeof(SubGhzProtocolDecoderLegrand), NULL);
+    if(!instance) return NULL;
     instance->base.protocol = &subghz_protocol_legrand;
     instance->generic.protocol_name = instance->base.protocol->name;
     return instance;

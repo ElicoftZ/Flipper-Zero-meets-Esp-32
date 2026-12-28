@@ -81,14 +81,19 @@ const SubGhzProtocol subghz_protocol_holtek = {
 
 void* subghz_protocol_encoder_holtek_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolEncoderHoltek* instance = malloc(sizeof(SubGhzProtocolEncoderHoltek));
+    SubGhzProtocolEncoderHoltek* instance = furi_hal_memory_alloc_critical(sizeof(SubGhzProtocolEncoderHoltek));
+    if(!instance) return NULL;
 
     instance->base.protocol = &subghz_protocol_holtek;
     instance->generic.protocol_name = instance->base.protocol->name;
 
     instance->encoder.repeat = 3;
     instance->encoder.size_upload = 128;
-    instance->encoder.upload = malloc(instance->encoder.size_upload * sizeof(LevelDuration));
+    instance->encoder.upload = furi_hal_memory_alloc_critical(instance->encoder.size_upload * sizeof(LevelDuration));
+    if(!instance->encoder.upload) {
+        free(instance);
+        return NULL;
+    }
     instance->encoder.is_running = false;
     return instance;
 }
@@ -194,7 +199,8 @@ LevelDuration subghz_protocol_encoder_holtek_yield(void* context) {
 
 void* subghz_protocol_decoder_holtek_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolDecoderHoltek* instance = malloc(sizeof(SubGhzProtocolDecoderHoltek));
+    SubGhzProtocolDecoderHoltek* instance = furi_hal_psram_alloc_prefer(sizeof(SubGhzProtocolDecoderHoltek), NULL);
+    if(!instance) return NULL;
     instance->base.protocol = &subghz_protocol_holtek;
     instance->generic.protocol_name = instance->base.protocol->name;
     return instance;

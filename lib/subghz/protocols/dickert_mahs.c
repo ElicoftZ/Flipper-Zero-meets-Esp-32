@@ -127,14 +127,19 @@ static void subghz_protocol_encoder_dickert_mahs_parse_buffer(
 
 void* subghz_protocol_encoder_dickert_mahs_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolEncoderDickertMAHS* instance = malloc(sizeof(SubGhzProtocolEncoderDickertMAHS));
+    SubGhzProtocolEncoderDickertMAHS* instance = furi_hal_memory_alloc_critical(sizeof(SubGhzProtocolEncoderDickertMAHS));
+    if(!instance) return NULL;
 
     instance->base.protocol = &subghz_protocol_dickert_mahs;
     instance->generic.protocol_name = instance->base.protocol->name;
 
     instance->encoder.repeat = 3;
     instance->encoder.size_upload = 128;
-    instance->encoder.upload = malloc(instance->encoder.size_upload * sizeof(LevelDuration));
+    instance->encoder.upload = furi_hal_memory_alloc_critical(instance->encoder.size_upload * sizeof(LevelDuration));
+    if(!instance->encoder.upload) {
+        free(instance);
+        return NULL;
+    }
     instance->encoder.is_running = false;
     return instance;
 }
@@ -246,7 +251,8 @@ LevelDuration subghz_protocol_encoder_dickert_mahs_yield(void* context) {
 
 void* subghz_protocol_decoder_dickert_mahs_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolDecoderDickertMAHS* instance = malloc(sizeof(SubGhzProtocolDecoderDickertMAHS));
+    SubGhzProtocolDecoderDickertMAHS* instance = furi_hal_psram_alloc_prefer(sizeof(SubGhzProtocolDecoderDickertMAHS), NULL);
+    if(!instance) return NULL;
     instance->base.protocol = &subghz_protocol_dickert_mahs;
     instance->generic.protocol_name = instance->base.protocol->name;
     instance->tmp_cnt = 0;

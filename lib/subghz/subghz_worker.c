@@ -1,6 +1,8 @@
 #include "subghz_worker.h"
 
 #include <furi.h>
+#include <furi_hal_memory.h>
+#include <string.h>
 
 #define TAG "SubGhzWorker"
 
@@ -80,7 +82,10 @@ static int32_t subghz_worker_thread_callback(void* context) {
 }
 
 SubGhzWorker* subghz_worker_alloc(void) {
-    SubGhzWorker* instance = calloc(1, sizeof(SubGhzWorker));
+    /* RX capture runs in the CC1101 GPIO ISR and reads this object. */
+    SubGhzWorker* instance = furi_hal_memory_alloc_critical(sizeof(SubGhzWorker));
+    if(!instance) return NULL;
+    memset(instance, 0, sizeof(SubGhzWorker));
 
     instance->thread =
         furi_thread_alloc_ex("SubGhzWorker", 3072, subghz_worker_thread_callback, instance);

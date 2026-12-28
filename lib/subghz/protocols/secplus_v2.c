@@ -87,14 +87,19 @@ const SubGhzProtocol subghz_protocol_secplus_v2 = {
 
 void* subghz_protocol_encoder_secplus_v2_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolEncoderSecPlus_v2* instance = malloc(sizeof(SubGhzProtocolEncoderSecPlus_v2));
+    SubGhzProtocolEncoderSecPlus_v2* instance = furi_hal_memory_alloc_critical(sizeof(SubGhzProtocolEncoderSecPlus_v2));
+    if(!instance) return NULL;
 
     instance->base.protocol = &subghz_protocol_secplus_v2;
     instance->generic.protocol_name = instance->base.protocol->name;
 
     instance->encoder.repeat = 3;
     instance->encoder.size_upload = 256;
-    instance->encoder.upload = malloc(instance->encoder.size_upload * sizeof(LevelDuration));
+    instance->encoder.upload = furi_hal_memory_alloc_critical(instance->encoder.size_upload * sizeof(LevelDuration));
+    if(!instance->encoder.upload) {
+        free(instance);
+        return NULL;
+    }
     instance->encoder.is_running = false;
     return instance;
 }
@@ -668,7 +673,8 @@ bool subghz_protocol_secplus_v2_create_data(
 
 void* subghz_protocol_decoder_secplus_v2_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolDecoderSecPlus_v2* instance = malloc(sizeof(SubGhzProtocolDecoderSecPlus_v2));
+    SubGhzProtocolDecoderSecPlus_v2* instance = furi_hal_psram_alloc_prefer(sizeof(SubGhzProtocolDecoderSecPlus_v2), NULL);
+    if(!instance) return NULL;
     instance->base.protocol = &subghz_protocol_secplus_v2;
     instance->generic.protocol_name = instance->base.protocol->name;
 

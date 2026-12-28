@@ -600,7 +600,8 @@ void subghz_read_raw_exit(void* context) {
 }
 
 SubGhzReadRAW* subghz_read_raw_alloc(bool raw_send_only) {
-    SubGhzReadRAW* instance = malloc(sizeof(SubGhzReadRAW));
+    SubGhzReadRAW* instance = furi_hal_psram_calloc_prefer(1, sizeof(SubGhzReadRAW), NULL);
+    if(!instance) return NULL;
 
     // View allocation and configuration
     instance->view = view_alloc();
@@ -621,7 +622,8 @@ SubGhzReadRAW* subghz_read_raw_alloc(bool raw_send_only) {
             model->sample_write = furi_string_alloc();
             model->file_name = furi_string_alloc();
             model->raw_send_only = raw_send_only;
-            model->rssi_history = malloc(SUBGHZ_READ_RAW_RSSI_HISTORY_SIZE * sizeof(uint8_t));
+            model->rssi_history = furi_hal_psram_alloc_prefer(
+                SUBGHZ_READ_RAW_RSSI_HISTORY_SIZE * sizeof(uint8_t), NULL);
             model->raw_threshold_rssi = -127.0f;
         },
         true);
@@ -640,11 +642,11 @@ void subghz_read_raw_free(SubGhzReadRAW* instance) {
             furi_string_free(model->preset_str);
             furi_string_free(model->sample_write);
             furi_string_free(model->file_name);
-            free(model->rssi_history);
+            furi_hal_psram_free(model->rssi_history);
         },
         true);
     view_free(instance->view);
-    free(instance);
+    furi_hal_psram_free(instance);
 }
 
 View* subghz_read_raw_get_view(SubGhzReadRAW* instance) {

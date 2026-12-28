@@ -1,6 +1,7 @@
 #include "pocsag.h"
 
 #include <inttypes.h>
+#include <furi_hal_memory.h>
 #include <lib/flipper_format/flipper_format_i.h>
 /* FuriString arrives via pocsag.h -> pcsg_generic.h -> blocks/generic_i.h;
  * the direct <furi/core/string.h> path is not on this port's include dirs. */
@@ -79,7 +80,9 @@ void* subghz_protocol_decoder_pocsag_alloc(SubGhzEnvironment* environment) {
      * of them. A plain malloc left generic.result_* as indeterminate values,
      * so the NULL checks below could skip their allocation and the first
      * receiver reset would dereference garbage. */
-    SubGhzProtocolDecoderPocsag* instance = calloc(1, sizeof(SubGhzProtocolDecoderPocsag));
+    SubGhzProtocolDecoderPocsag* instance =
+        furi_hal_psram_calloc_prefer(1, sizeof(SubGhzProtocolDecoderPocsag), NULL);
+    if(!instance) return NULL;
     instance->base.protocol = &subghz_protocol_pocsag;
     instance->generic.protocol_name = instance->base.protocol->name;
     instance->msg = furi_string_alloc();
@@ -98,7 +101,7 @@ void subghz_protocol_decoder_pocsag_free(void* context) {
     furi_string_free(instance->done_msg);
     furi_string_free(instance->generic.result_msg);
     furi_string_free(instance->generic.result_ric);
-    free(instance);
+    furi_hal_psram_free(instance);
 }
 
 void subghz_protocol_decoder_pocsag_reset(void* context) {
@@ -398,14 +401,15 @@ SubGhzProtocolStatus
         instance->version = 1200;
         flipper_format_read_uint32(flipper_format, "PocsagVer", &instance->version, 1);
 
-        buf = malloc(msg_len);
+        buf = furi_hal_psram_alloc_prefer(msg_len, NULL);
+        if(!buf) break;
         if(!flipper_format_read_hex(flipper_format, "Msg", buf, msg_len)) {
             FURI_LOG_E(TAG, "Missing Msg");
-            free(buf);
+            furi_hal_psram_free(buf);
             break;
         }
         furi_string_set_strn(instance->done_msg, (const char*)buf, msg_len);
-        free(buf);
+        furi_hal_psram_free(buf);
 
         ret = SubGhzProtocolStatusOk;
     } while(false);

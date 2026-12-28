@@ -74,7 +74,8 @@ const SubGhzProtocol tpms_protocol_renault = {
 
 void* tpms_protocol_decoder_renault_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    TPMSProtocolDecoderRenault* instance = malloc(sizeof(TPMSProtocolDecoderRenault));
+    TPMSProtocolDecoderRenault* instance = furi_hal_psram_alloc_prefer(sizeof(TPMSProtocolDecoderRenault), NULL);
+    if(!instance) return NULL;
     instance->base.protocol = &tpms_protocol_renault;
     instance->generic.protocol_name = instance->base.protocol->name;
     return instance;

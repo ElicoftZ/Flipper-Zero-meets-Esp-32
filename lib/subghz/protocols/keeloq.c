@@ -112,7 +112,8 @@ static uint32_t subghz_protocol_keeloq_check_remote_controller(
 static uint8_t subghz_protocol_keeloq_get_btn_code(uint8_t last_btn_code);
 
 void* subghz_protocol_encoder_keeloq_alloc(SubGhzEnvironment* environment) {
-    SubGhzProtocolEncoderKeeloq* instance = malloc(sizeof(SubGhzProtocolEncoderKeeloq));
+    SubGhzProtocolEncoderKeeloq* instance = furi_hal_memory_alloc_critical(sizeof(SubGhzProtocolEncoderKeeloq));
+    if(!instance) return NULL;
 
     instance->base.protocol = &subghz_protocol_keeloq;
     instance->generic.protocol_name = instance->base.protocol->name;
@@ -120,7 +121,11 @@ void* subghz_protocol_encoder_keeloq_alloc(SubGhzEnvironment* environment) {
 
     instance->encoder.repeat = 3;
     instance->encoder.size_upload = 1100;
-    instance->encoder.upload = malloc(instance->encoder.size_upload * sizeof(LevelDuration));
+    instance->encoder.upload = furi_hal_memory_alloc_critical(instance->encoder.size_upload * sizeof(LevelDuration));
+    if(!instance->encoder.upload) {
+        free(instance);
+        return NULL;
+    }
     instance->encoder.is_running = false;
 
     instance->manufacture_from_file = furi_string_alloc();
@@ -823,7 +828,8 @@ LevelDuration subghz_protocol_encoder_keeloq_yield(void* context) {
 }
 
 void* subghz_protocol_decoder_keeloq_alloc(SubGhzEnvironment* environment) {
-    SubGhzProtocolDecoderKeeloq* instance = malloc(sizeof(SubGhzProtocolDecoderKeeloq));
+    SubGhzProtocolDecoderKeeloq* instance = furi_hal_psram_alloc_prefer(sizeof(SubGhzProtocolDecoderKeeloq), NULL);
+    if(!instance) return NULL;
     instance->base.protocol = &subghz_protocol_keeloq;
     instance->generic.protocol_name = instance->base.protocol->name;
     instance->keystore = subghz_environment_get_keystore(environment);

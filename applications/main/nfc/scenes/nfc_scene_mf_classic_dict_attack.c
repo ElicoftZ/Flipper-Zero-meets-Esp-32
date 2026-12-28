@@ -4,6 +4,7 @@
 #include <bit_lib.h>
 #include <dolphin/dolphin.h>
 #include <furi_hal_diag.h>
+#include <furi_hal_memory.h>
 #include <toolbox/stream/buffered_file_stream.h>
 
 #define TAG            "NfcMfClassicDictAttack"
@@ -287,18 +288,19 @@ static void nfc_scene_mf_classic_dict_attack_prepare_view(NfcApp* instance) {
             /* Bitmap of key indices present in the CUID dictionary (256 bits)
              * and the keys themselves, both filled by the single pass below so
              * the dictionary is read once for the whole crack. */
-            instance->nfc_dict_context.cuid_key_indices_bitmap = malloc(NFC_CUID_KEY_MAX / 8);
+            instance->nfc_dict_context.cuid_key_indices_bitmap =
+                furi_hal_psram_alloc_prefer(NFC_CUID_KEY_MAX / 8, NULL);
             instance->nfc_dict_context.cuid_keys =
-                malloc(NFC_CUID_KEY_MAX * NFC_CUID_KEY_SIZE);
+                furi_hal_psram_alloc_prefer(NFC_CUID_KEY_MAX * NFC_CUID_KEY_SIZE, NULL);
             if((instance->nfc_dict_context.cuid_key_indices_bitmap == NULL) ||
                (instance->nfc_dict_context.cuid_keys == NULL)) {
                 /* Out of RAM: report it instead of walking a NULL table. */
                 if(instance->nfc_dict_context.cuid_key_indices_bitmap) {
-                    free(instance->nfc_dict_context.cuid_key_indices_bitmap);
+                    furi_hal_psram_free(instance->nfc_dict_context.cuid_key_indices_bitmap);
                     instance->nfc_dict_context.cuid_key_indices_bitmap = NULL;
                 }
                 if(instance->nfc_dict_context.cuid_keys) {
-                    free(instance->nfc_dict_context.cuid_keys);
+                    furi_hal_psram_free(instance->nfc_dict_context.cuid_keys);
                     instance->nfc_dict_context.cuid_keys = NULL;
                 }
                 keys_dict_free(dict);
@@ -325,9 +327,9 @@ static void nfc_scene_mf_classic_dict_attack_prepare_view(NfcApp* instance) {
 
             if(dict->total_keys == 0) {
                 keys_dict_free(dict);
-                free(instance->nfc_dict_context.cuid_key_indices_bitmap);
+                furi_hal_psram_free(instance->nfc_dict_context.cuid_key_indices_bitmap);
                 instance->nfc_dict_context.cuid_key_indices_bitmap = NULL;
-                free(instance->nfc_dict_context.cuid_keys);
+                furi_hal_psram_free(instance->nfc_dict_context.cuid_keys);
                 instance->nfc_dict_context.cuid_keys = NULL;
                 state = DictAttackStateUserDictInProgress;
                 break;
@@ -546,11 +548,11 @@ bool nfc_scene_mf_classic_dict_attack_on_event(void* context, SceneManagerEvent 
                 keys_dict_free(instance->nfc_dict_context.dict);
                 instance->nfc_dict_context.dict = NULL;
                 if(instance->nfc_dict_context.cuid_key_indices_bitmap) {
-                    free(instance->nfc_dict_context.cuid_key_indices_bitmap);
+                    furi_hal_psram_free(instance->nfc_dict_context.cuid_key_indices_bitmap);
                     instance->nfc_dict_context.cuid_key_indices_bitmap = NULL;
                 }
                 if(instance->nfc_dict_context.cuid_keys) {
-                    free(instance->nfc_dict_context.cuid_keys);
+                    furi_hal_psram_free(instance->nfc_dict_context.cuid_keys);
                     instance->nfc_dict_context.cuid_keys = NULL;
                 }
                 scene_manager_set_scene_state(
@@ -693,11 +695,11 @@ bool nfc_scene_mf_classic_dict_attack_on_event(void* context, SceneManagerEvent 
                     instance->nfc_dict_context.dict = NULL;
                 }
                 if(instance->nfc_dict_context.cuid_key_indices_bitmap) {
-                    free(instance->nfc_dict_context.cuid_key_indices_bitmap);
+                    furi_hal_psram_free(instance->nfc_dict_context.cuid_key_indices_bitmap);
                     instance->nfc_dict_context.cuid_key_indices_bitmap = NULL;
                 }
                 if(instance->nfc_dict_context.cuid_keys) {
-                    free(instance->nfc_dict_context.cuid_keys);
+                    furi_hal_psram_free(instance->nfc_dict_context.cuid_keys);
                     instance->nfc_dict_context.cuid_keys = NULL;
                 }
                 /* A user press restarts that phase with a fresh pass budget. */
@@ -723,11 +725,11 @@ bool nfc_scene_mf_classic_dict_attack_on_event(void* context, SceneManagerEvent 
                         keys_dict_free(instance->nfc_dict_context.dict);
                         instance->nfc_dict_context.dict = NULL;
                         if(instance->nfc_dict_context.cuid_key_indices_bitmap) {
-                            free(instance->nfc_dict_context.cuid_key_indices_bitmap);
+                            furi_hal_psram_free(instance->nfc_dict_context.cuid_key_indices_bitmap);
                             instance->nfc_dict_context.cuid_key_indices_bitmap = NULL;
                         }
                         if(instance->nfc_dict_context.cuid_keys) {
-                            free(instance->nfc_dict_context.cuid_keys);
+                            furi_hal_psram_free(instance->nfc_dict_context.cuid_keys);
                             instance->nfc_dict_context.cuid_keys = NULL;
                         }
                         scene_manager_set_scene_state(
@@ -801,11 +803,11 @@ void nfc_scene_mf_classic_dict_attack_on_exit(void* context) {
 
     // Free CUID bitmap and key table if allocated
     if(instance->nfc_dict_context.cuid_key_indices_bitmap) {
-        free(instance->nfc_dict_context.cuid_key_indices_bitmap);
+        furi_hal_psram_free(instance->nfc_dict_context.cuid_key_indices_bitmap);
         instance->nfc_dict_context.cuid_key_indices_bitmap = NULL;
     }
     if(instance->nfc_dict_context.cuid_keys) {
-        free(instance->nfc_dict_context.cuid_keys);
+        furi_hal_psram_free(instance->nfc_dict_context.cuid_keys);
         instance->nfc_dict_context.cuid_keys = NULL;
     }
 

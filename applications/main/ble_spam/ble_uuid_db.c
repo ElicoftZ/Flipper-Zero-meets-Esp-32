@@ -103,8 +103,14 @@ static bool s_initialized = false;
 static void map_append(uuid_map_t* map, const user_entry_t* e) {
     if(map->count >= map->capacity) {
         uint16_t newcap = (map->capacity == 0) ? 32 : (uint16_t)(map->capacity * 2);
-        user_entry_t* newp =
-            realloc(map->entries, (size_t)newcap * sizeof(user_entry_t));
+        user_entry_t* newp = furi_hal_psram_realloc_gate(
+            map->entries,
+            (size_t)map->capacity * sizeof(user_entry_t),
+            (size_t)newcap * sizeof(user_entry_t),
+            (size_t)newcap * sizeof(user_entry_t),
+            NULL,
+            NULL,
+            NULL);
         if(!newp) return; // OOM: drop this entry silently
         map->entries = newp;
         map->capacity = newcap;
@@ -113,7 +119,7 @@ static void map_append(uuid_map_t* map, const user_entry_t* e) {
 }
 
 static void map_free(uuid_map_t* map) {
-    free(map->entries);
+    furi_hal_psram_free(map->entries);
     map->entries = NULL;
     map->count = 0;
     map->capacity = 0;
@@ -244,7 +250,7 @@ static bool load_file(const char* path, uuid_map_t* map) {
         goto cleanup;
     }
 
-    buf = malloc((size_t)fsize + 1);
+    buf = furi_hal_psram_alloc_prefer((size_t)fsize + 1, NULL);
     if(!buf) goto cleanup;
 
     // Read in chunks — storage_file_read takes uint16_t len
@@ -267,7 +273,7 @@ static bool load_file(const char* path, uuid_map_t* map) {
     ok = true;
 
 cleanup:
-    free(buf);
+    furi_hal_psram_free(buf);
     if(opened) storage_file_close(file);
     storage_file_free(file);
     furi_record_close(RECORD_STORAGE);
@@ -283,7 +289,11 @@ void ble_uuid_db_init(void) {
     s_initialized = true;
 
     size_t freeh = furi_hal_memory_sram_free();
-    if(freeh < BLE_UUID_DB_MIN_FREE) {
+    /* Cardputer still needs ~110 KB internal because the parsed maps live in
+     * SRAM. T-Embed stores those maps in PSRAM, so a smaller SRAM floor is
+     * enough for the BLE controller. */
+    const size_t min_free = furi_hal_internal_budget(BLE_UUID_DB_MIN_FREE, 24 * 1024);
+    if(freeh < min_free) {
         ESP_LOGW(
             TAG,
             "Low RAM (%u free): skipping SD UUID maps, using built-in SIG tables",

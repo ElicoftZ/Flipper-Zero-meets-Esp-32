@@ -2,6 +2,7 @@
 #include "../subghz_i.h"
 
 #include "types.h"
+#include <furi_hal_memory.h>
 #include <input/input.h>
 #include <gui/elements.h>
 #include <assets_icons.h>
@@ -565,7 +566,9 @@ void subghz_view_receiver_exit(void* context) {
 }
 
 SubGhzViewReceiver* subghz_view_receiver_alloc(void) {
-    SubGhzViewReceiver* subghz_receiver = malloc(sizeof(SubGhzViewReceiver));
+    SubGhzViewReceiver* subghz_receiver =
+        furi_hal_psram_calloc_prefer(1, sizeof(SubGhzViewReceiver), NULL);
+    if(!subghz_receiver) return NULL;
 
     // View allocation and configuration
     subghz_receiver->view = view_alloc();
@@ -594,10 +597,10 @@ SubGhzViewReceiver* subghz_view_receiver_alloc(void) {
             model->progress_str = furi_string_alloc();
             model->bar_show = SubGhzViewReceiverBarShowDefault;
             model->nodraw = false;
-            model->history = malloc(sizeof(SubGhzReceiverHistory));
+            model->history = furi_hal_psram_calloc_prefer(1, sizeof(SubGhzReceiverHistory), NULL);
             model->hopping_enabled = false;
             model->bin_raw_enabled = false;
-            SubGhzReceiverMenuItemArray_init(model->history->data);
+            if(model->history) SubGhzReceiverMenuItemArray_init(model->history->data);
         },
         true);
     subghz_receiver->timer =
@@ -625,12 +628,12 @@ void subghz_view_receiver_free(SubGhzViewReceiver* subghz_receiver) {
                         item_menu->type = 0;
                     }
                 SubGhzReceiverMenuItemArray_clear(model->history->data);
-                free(model->history);
+                furi_hal_psram_free(model->history);
         },
         false);
     furi_timer_free(subghz_receiver->timer);
     view_free(subghz_receiver->view);
-    free(subghz_receiver);
+    furi_hal_psram_free(subghz_receiver);
 }
 
 View* subghz_view_receiver_get_view(SubGhzViewReceiver* subghz_receiver) {

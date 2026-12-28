@@ -1,4 +1,5 @@
 #include "subghz_txrx_i.h" // IWYU pragma: keep
+#include <furi_hal_memory.h>
 
 #include <lib/subghz/protocols/protocol_items.h>
 #include <applications/drivers/subghz/cc1101_ext/cc1101_ext_interconnect.h>
@@ -24,14 +25,19 @@ static void subghz_txrx_radio_device_power_off(SubGhzTxRx* instance) {
 }
 
 SubGhzTxRx* subghz_txrx_alloc(void) {
-    SubGhzTxRx* instance = malloc(sizeof(SubGhzTxRx));
+    SubGhzTxRx* instance = furi_hal_psram_calloc_prefer(1, sizeof(SubGhzTxRx), NULL);
+    if(!instance) return NULL;
     bool system_keystore_loaded = false;
     bool user_keystore_loaded = false;
 
     instance->setting = subghz_setting_alloc();
     subghz_setting_load(instance->setting, EXT_PATH("subghz/assets/setting_user"));
 
-    instance->preset = malloc(sizeof(SubGhzRadioPreset));
+    instance->preset = furi_hal_psram_calloc_prefer(1, sizeof(SubGhzRadioPreset), NULL);
+    if(!instance->preset) {
+        furi_hal_psram_free(instance);
+        return NULL;
+    }
     instance->preset->name = furi_string_alloc();
     subghz_txrx_set_default_preset(instance, 0);
 
@@ -41,6 +47,13 @@ SubGhzTxRx* subghz_txrx_alloc(void) {
     subghz_txrx_set_debug_pin_state(instance, false);
 
     instance->worker = subghz_worker_alloc();
+    if(!instance->worker) {
+        furi_string_free(instance->preset->name);
+        furi_hal_psram_free(instance->preset);
+        subghz_setting_free(instance->setting);
+        furi_hal_psram_free(instance);
+        return NULL;
+    }
     instance->fff_data = flipper_format_string_alloc();
 
     instance->environment = subghz_environment_alloc();
@@ -58,6 +71,16 @@ SubGhzTxRx* subghz_txrx_alloc(void) {
     subghz_environment_set_protocol_registry(
         instance->environment, (void*)&subghz_protocol_registry);
     instance->receiver = subghz_receiver_alloc_init(instance->environment);
+    if(!instance->receiver) {
+        subghz_worker_free(instance->worker);
+        flipper_format_free(instance->fff_data);
+        subghz_environment_free(instance->environment);
+        furi_string_free(instance->preset->name);
+        furi_hal_psram_free(instance->preset);
+        subghz_setting_free(instance->setting);
+        furi_hal_psram_free(instance);
+        return NULL;
+    }
 
     subghz_worker_set_overrun_callback(
         instance->worker, (SubGhzWorkerOverrunCallback)subghz_receiver_reset);
@@ -91,8 +114,8 @@ void subghz_txrx_free(SubGhzTxRx* instance) {
     furi_string_free(instance->preset->name);
     subghz_setting_free(instance->setting);
 
-    free(instance->preset);
-    free(instance);
+    furi_hal_psram_free(instance->preset);
+    furi_hal_psram_free(instance);
 }
 
 bool subghz_txrx_is_database_loaded(SubGhzTxRx* instance) {

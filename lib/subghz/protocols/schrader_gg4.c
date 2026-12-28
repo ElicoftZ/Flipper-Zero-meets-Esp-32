@@ -91,7 +91,8 @@ const SubGhzProtocol tpms_protocol_schrader_gg4 = {
 
 void* tpms_protocol_decoder_schrader_gg4_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    TPMSProtocolDecoderSchraderGG4* instance = malloc(sizeof(TPMSProtocolDecoderSchraderGG4));
+    TPMSProtocolDecoderSchraderGG4* instance = furi_hal_psram_alloc_prefer(sizeof(TPMSProtocolDecoderSchraderGG4), NULL);
+    if(!instance) return NULL;
     instance->base.protocol = &tpms_protocol_schrader_gg4;
     instance->generic.protocol_name = instance->base.protocol->name;
     return instance;
@@ -282,12 +283,17 @@ void tpms_protocol_decoder_schrader_gg4_get_string(void* context, FuriString* ou
 
 void* tpms_protocol_encoder_schrader_gg4_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    TPMSProtocolEncoderSchraderGG4* instance = malloc(sizeof(TPMSProtocolEncoderSchraderGG4));
+    TPMSProtocolEncoderSchraderGG4* instance = furi_hal_memory_alloc_critical(sizeof(TPMSProtocolEncoderSchraderGG4));
+    if(!instance) return NULL;
     instance->base.protocol = &tpms_protocol_schrader_gg4;
     instance->generic.protocol_name = instance->base.protocol->name;
     instance->encoder.repeat = 10;
     instance->encoder.size_upload = TPMS_SCHRADER_GG4_ENCODER_UPLOAD_SIZE;
-    instance->encoder.upload = malloc(instance->encoder.size_upload * sizeof(LevelDuration));
+    instance->encoder.upload = furi_hal_memory_alloc_critical(instance->encoder.size_upload * sizeof(LevelDuration));
+    if(!instance->encoder.upload) {
+        free(instance);
+        return NULL;
+    }
     instance->encoder.is_running = false;
     return instance;
 }

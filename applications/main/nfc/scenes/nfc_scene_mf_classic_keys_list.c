@@ -19,6 +19,11 @@ void nfc_scene_mf_classic_keys_list_on_enter(void* context) {
         instance->mf_user_dict = NULL;
     }
     instance->mf_user_dict = mf_user_dict_alloc(NFC_SCENE_MF_CLASSIC_KEYS_LIST_MAX);
+    if(!instance->mf_user_dict) {
+        submenu_set_header(instance->submenu, "Not enough RAM");
+        view_dispatcher_switch_to_view(instance->view_dispatcher, NfcViewMenu);
+        return;
+    }
 
     submenu_set_header(instance->submenu, "Select key to delete:");
     FuriString* temp_str = furi_string_alloc();

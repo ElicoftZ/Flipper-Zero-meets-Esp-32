@@ -87,14 +87,19 @@ static uint8_t subghz_protocol_came_atomo_get_btn_code(void);
 
 void* subghz_protocol_encoder_came_atomo_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolEncoderCameAtomo* instance = malloc(sizeof(SubGhzProtocolEncoderCameAtomo));
+    SubGhzProtocolEncoderCameAtomo* instance = furi_hal_memory_alloc_critical(sizeof(SubGhzProtocolEncoderCameAtomo));
+    if(!instance) return NULL;
 
     instance->base.protocol = &subghz_protocol_came_atomo;
     instance->generic.protocol_name = instance->base.protocol->name;
 
     instance->encoder.repeat = 1;
     instance->encoder.size_upload = 900; //actual size 766+
-    instance->encoder.upload = malloc(instance->encoder.size_upload * sizeof(LevelDuration));
+    instance->encoder.upload = furi_hal_memory_alloc_critical(instance->encoder.size_upload * sizeof(LevelDuration));
+    if(!instance->encoder.upload) {
+        free(instance);
+        return NULL;
+    }
     instance->encoder.is_running = false;
     return instance;
 }
@@ -452,7 +457,8 @@ LevelDuration subghz_protocol_encoder_came_atomo_yield(void* context) {
 
 void* subghz_protocol_decoder_came_atomo_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolDecoderCameAtomo* instance = malloc(sizeof(SubGhzProtocolDecoderCameAtomo));
+    SubGhzProtocolDecoderCameAtomo* instance = furi_hal_psram_alloc_prefer(sizeof(SubGhzProtocolDecoderCameAtomo), NULL);
+    if(!instance) return NULL;
     instance->base.protocol = &subghz_protocol_came_atomo;
     instance->generic.protocol_name = instance->base.protocol->name;
     return instance;

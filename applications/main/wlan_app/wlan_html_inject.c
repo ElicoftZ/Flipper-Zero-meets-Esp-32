@@ -91,7 +91,7 @@ static volatile uint32_t s_my_ip = 0;
 
 // Raw User-Payload für /code-Endpoint. Atomic-store auf len gibt den Buffer
 // frei; HTTP-Handler im mitm-server liest mit acquire.
-static char s_user_payload[USER_PAYLOAD_MAX] = USER_PAYLOAD_DEFAULT;
+static EXT_RAM_ATTR char s_user_payload[USER_PAYLOAD_MAX] = USER_PAYLOAD_DEFAULT;
 static volatile uint32_t s_user_payload_len = sizeof(USER_PAYLOAD_DEFAULT) - 1;
 
 // Render-Scratch — wird im lwIP-tcpip_thread genutzt (single producer),

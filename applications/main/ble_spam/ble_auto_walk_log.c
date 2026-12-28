@@ -2,6 +2,7 @@
 #include "ble_uuid_db.h"
 
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <storage/storage.h>
 #include <esp_log.h>
 #include <stdio.h>
@@ -229,7 +230,7 @@ BleAutoWalkLog* ble_auto_walk_log_open(BleAutoWalkSeenSet* out_seen) {
         return NULL;
     }
 
-    BleAutoWalkLog* log = malloc(sizeof(BleAutoWalkLog));
+    BleAutoWalkLog* log = furi_hal_psram_calloc_prefer(1, sizeof(BleAutoWalkLog), NULL);
     if(log == NULL) {
         ESP_LOGE(TAG, "log alloc failed");
         storage_file_free(file);
@@ -254,7 +255,7 @@ void ble_auto_walk_log_close(BleAutoWalkLog* log) {
         storage_file_free(log->file);
     }
     if(log->storage) furi_record_close(RECORD_STORAGE);
-    free(log);
+    furi_hal_psram_free(log);
 }
 
 static void write_device_prefix(

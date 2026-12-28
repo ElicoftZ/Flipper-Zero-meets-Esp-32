@@ -68,14 +68,19 @@ const SubGhzProtocol subghz_protocol_treadmill37 = {
 
 void* subghz_protocol_encoder_treadmill37_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolEncoderTreadmill37* instance = malloc(sizeof(SubGhzProtocolEncoderTreadmill37));
+    SubGhzProtocolEncoderTreadmill37* instance = furi_hal_memory_alloc_critical(sizeof(SubGhzProtocolEncoderTreadmill37));
+    if(!instance) return NULL;
 
     instance->base.protocol = &subghz_protocol_treadmill37;
     instance->generic.protocol_name = instance->base.protocol->name;
 
     instance->encoder.repeat = 3;
     instance->encoder.size_upload = 128;
-    instance->encoder.upload = malloc(instance->encoder.size_upload * sizeof(LevelDuration));
+    instance->encoder.upload = furi_hal_memory_alloc_critical(instance->encoder.size_upload * sizeof(LevelDuration));
+    if(!instance->encoder.upload) {
+        free(instance);
+        return NULL;
+    }
     instance->encoder.is_running = false;
     return instance;
 }
@@ -188,7 +193,8 @@ LevelDuration subghz_protocol_encoder_treadmill37_yield(void* context) {
 
 void* subghz_protocol_decoder_treadmill37_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolDecoderTreadmill37* instance = malloc(sizeof(SubGhzProtocolDecoderTreadmill37));
+    SubGhzProtocolDecoderTreadmill37* instance = furi_hal_psram_alloc_prefer(sizeof(SubGhzProtocolDecoderTreadmill37), NULL);
+    if(!instance) return NULL;
     instance->base.protocol = &subghz_protocol_treadmill37;
     instance->generic.protocol_name = instance->base.protocol->name;
     return instance;

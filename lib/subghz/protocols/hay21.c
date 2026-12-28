@@ -70,14 +70,19 @@ const SubGhzProtocol subghz_protocol_hay21 = {
 
 void* subghz_protocol_encoder_hay21_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolEncoderHay21* instance = malloc(sizeof(SubGhzProtocolEncoderHay21));
+    SubGhzProtocolEncoderHay21* instance = furi_hal_memory_alloc_critical(sizeof(SubGhzProtocolEncoderHay21));
+    if(!instance) return NULL;
 
     instance->base.protocol = &subghz_protocol_hay21;
     instance->generic.protocol_name = instance->base.protocol->name;
 
     instance->encoder.repeat = 3;
     instance->encoder.size_upload = 64;
-    instance->encoder.upload = malloc(instance->encoder.size_upload * sizeof(LevelDuration));
+    instance->encoder.upload = furi_hal_memory_alloc_critical(instance->encoder.size_upload * sizeof(LevelDuration));
+    if(!instance->encoder.upload) {
+        free(instance);
+        return NULL;
+    }
     instance->encoder.is_running = false;
     return instance;
 }
@@ -322,7 +327,8 @@ LevelDuration subghz_protocol_encoder_hay21_yield(void* context) {
 
 void* subghz_protocol_decoder_hay21_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolDecoderHay21* instance = malloc(sizeof(SubGhzProtocolDecoderHay21));
+    SubGhzProtocolDecoderHay21* instance = furi_hal_psram_alloc_prefer(sizeof(SubGhzProtocolDecoderHay21), NULL);
+    if(!instance) return NULL;
     instance->base.protocol = &subghz_protocol_hay21;
     instance->generic.protocol_name = instance->base.protocol->name;
     return instance;

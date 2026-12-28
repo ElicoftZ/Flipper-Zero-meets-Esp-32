@@ -180,9 +180,39 @@ static InfraredApp* infrared_alloc(void) {
     infrared->notifications = furi_record_open(RECORD_NOTIFICATION);
 
     infrared->worker = infrared_worker_alloc();
+    if(!infrared->worker) {
+        furi_record_close(RECORD_NOTIFICATION);
+        furi_record_close(RECORD_DIALOGS);
+        furi_record_close(RECORD_STORAGE);
+        furi_record_close(RECORD_GUI);
+        view_dispatcher_free(infrared->view_dispatcher);
+        scene_manager_free(infrared->scene_manager);
+        furi_string_free(infrared->button_name);
+        furi_string_free(infrared->file_path);
+        furi_thread_free(infrared->task_thread);
+        furi_hal_psram_free(infrared);
+        return NULL;
+    }
     infrared->remote = infrared_remote_alloc();
     infrared->current_signal = infrared_signal_alloc();
     infrared->brute_force = infrared_brute_force_alloc();
+    if(!infrared->remote || !infrared->current_signal || !infrared->brute_force) {
+        if(infrared->brute_force) infrared_brute_force_free(infrared->brute_force);
+        if(infrared->current_signal) infrared_signal_free(infrared->current_signal);
+        if(infrared->remote) infrared_remote_free(infrared->remote);
+        infrared_worker_free(infrared->worker);
+        furi_record_close(RECORD_NOTIFICATION);
+        furi_record_close(RECORD_DIALOGS);
+        furi_record_close(RECORD_STORAGE);
+        furi_record_close(RECORD_GUI);
+        view_dispatcher_free(infrared->view_dispatcher);
+        scene_manager_free(infrared->scene_manager);
+        furi_string_free(infrared->button_name);
+        furi_string_free(infrared->file_path);
+        furi_thread_free(infrared->task_thread);
+        furi_hal_psram_free(infrared);
+        return NULL;
+    }
 
     infrared->submenu = submenu_alloc();
     view_dispatcher_add_view(
@@ -615,7 +645,10 @@ int32_t infrared_app(void* p) {
     }
 
     InfraredApp* infrared = infrared_alloc();
-    if(!infrared) return 0;
+    if(!infrared) {
+        dialog_message_show_not_enough_ram("IR Unavailable");
+        return 0;
+    }
 
     infrared_load_settings(infrared);
     infrared_make_app_folder(infrared);

@@ -84,14 +84,19 @@ const SubGhzProtocol subghz_protocol_mastercode = {
 
 void* subghz_protocol_encoder_mastercode_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolEncoderMastercode* instance = malloc(sizeof(SubGhzProtocolEncoderMastercode));
+    SubGhzProtocolEncoderMastercode* instance = furi_hal_memory_alloc_critical(sizeof(SubGhzProtocolEncoderMastercode));
+    if(!instance) return NULL;
 
     instance->base.protocol = &subghz_protocol_mastercode;
     instance->generic.protocol_name = instance->base.protocol->name;
 
     instance->encoder.repeat = 3;
     instance->encoder.size_upload = 72;
-    instance->encoder.upload = malloc(instance->encoder.size_upload * sizeof(LevelDuration));
+    instance->encoder.upload = furi_hal_memory_alloc_critical(instance->encoder.size_upload * sizeof(LevelDuration));
+    if(!instance->encoder.upload) {
+        free(instance);
+        return NULL;
+    }
     instance->encoder.is_running = false;
     return instance;
 }
@@ -208,7 +213,8 @@ LevelDuration subghz_protocol_encoder_mastercode_yield(void* context) {
 
 void* subghz_protocol_decoder_mastercode_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolDecoderMastercode* instance = malloc(sizeof(SubGhzProtocolDecoderMastercode));
+    SubGhzProtocolDecoderMastercode* instance = furi_hal_psram_alloc_prefer(sizeof(SubGhzProtocolDecoderMastercode), NULL);
+    if(!instance) return NULL;
     instance->base.protocol = &subghz_protocol_mastercode;
     instance->generic.protocol_name = instance->base.protocol->name;
     return instance;

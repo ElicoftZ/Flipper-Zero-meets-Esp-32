@@ -5,6 +5,7 @@
 #include <nfc/protocols/mf_ultralight/mf_ultralight.h>
 #include <nfc/protocols/iso14443_3a/iso14443_3a.h>
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <esp_log.h>
 #include <string.h>
 
@@ -30,6 +31,7 @@ static bool chameleon_nfc_read_mf_classic(
     volatile bool* abort_flag) {
     MfClassicType type = chameleon_nfc_mfc_type(sak);
     MfClassicData* mfc = mf_classic_alloc();
+    if(!mfc) return false;
     mfc->type = type;
 
     Iso14443_3aData* iso = mf_classic_get_base_data(mfc);
@@ -251,7 +253,8 @@ bool chameleon_nfc_emulate(NfcDevice* device) {
         sak = iso14443_3a_get_sak(iso);
 
         uint16_t blocks = mf_classic_get_total_block_num(d->type);
-        uint8_t* buf = malloc((size_t)blocks * 16);
+        uint8_t* buf = furi_hal_psram_alloc_prefer((size_t)blocks * 16, NULL);
+        if(!buf) return false;
         for(uint16_t b = 0; b < blocks; b++)
             memcpy(&buf[(size_t)b * 16], d->block[b].data, 16);
 
@@ -260,7 +263,7 @@ bool chameleon_nfc_emulate(NfcDevice* device) {
              chameleon_mf1_eload(0, buf, blocks) &&
              chameleon_set_anticoll(uid, uid_len, atqa, sak) &&
              chameleon_slot_config_save();
-        free(buf);
+        furi_hal_psram_free(buf);
     } else if(proto == NfcProtocolMfUltralight) {
         const MfUltralightData* d = nfc_device_get_data(device, NfcProtocolMfUltralight);
         if(!d) return false;
@@ -274,7 +277,8 @@ bool chameleon_nfc_emulate(NfcDevice* device) {
 
         uint16_t pages = d->pages_total ? d->pages_total : mf_ultralight_get_pages_total(d->type);
         if(pages == 0 || pages > MF_ULTRALIGHT_MAX_PAGE_NUM) pages = MF_ULTRALIGHT_MAX_PAGE_NUM;
-        uint8_t* buf = malloc((size_t)pages * MF_ULTRALIGHT_PAGE_SIZE);
+        uint8_t* buf = furi_hal_psram_alloc_prefer((size_t)pages * MF_ULTRALIGHT_PAGE_SIZE, NULL);
+        if(!buf) return false;
         for(uint16_t p = 0; p < pages; p++)
             memcpy(&buf[(size_t)p * MF_ULTRALIGHT_PAGE_SIZE], d->page[p].data, MF_ULTRALIGHT_PAGE_SIZE);
 
@@ -283,7 +287,7 @@ bool chameleon_nfc_emulate(NfcDevice* device) {
              chameleon_mfu_eload(0, buf, pages) &&
              chameleon_set_anticoll(uid, uid_len, atqa, sak) &&
              chameleon_slot_config_save();
-        free(buf);
+        furi_hal_psram_free(buf);
     } else {
         ESP_LOGW(TAG, "emulate: unsupported protocol %d", proto);
         return false;

@@ -158,7 +158,8 @@ bool subghz_protocol_raw_save_to_file_init(
             break;
         }
 
-        instance->upload_raw = malloc(SUBGHZ_DOWNLOAD_MAX_SIZE * sizeof(int32_t));
+        instance->upload_raw = furi_hal_psram_alloc_prefer(SUBGHZ_DOWNLOAD_MAX_SIZE * sizeof(int32_t), NULL);
+        if(!instance->upload_raw) break;
         instance->file_is_open = RAWFileIsOpenWrite;
         instance->sample_write = 0;
         instance->last_level = false;
@@ -234,7 +235,8 @@ size_t subghz_protocol_raw_get_sample_write(SubGhzProtocolDecoderRAW* instance) 
 
 void* subghz_protocol_decoder_raw_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolDecoderRAW* instance = malloc(sizeof(SubGhzProtocolDecoderRAW));
+    SubGhzProtocolDecoderRAW* instance = furi_hal_psram_alloc_prefer(sizeof(SubGhzProtocolDecoderRAW), NULL);
+    if(!instance) return NULL;
     instance->base.protocol = &subghz_protocol_raw;
     instance->upload_raw = NULL;
     instance->ind_write = 0;
@@ -297,7 +299,8 @@ void subghz_protocol_decoder_raw_get_string(void* context, FuriString* output) {
 
 void* subghz_protocol_encoder_raw_alloc(SubGhzEnvironment* environment) {
     UNUSED(environment);
-    SubGhzProtocolEncoderRAW* instance = malloc(sizeof(SubGhzProtocolEncoderRAW));
+    SubGhzProtocolEncoderRAW* instance = furi_hal_memory_alloc_critical(sizeof(SubGhzProtocolEncoderRAW));
+    if(!instance) return NULL;
 
     instance->base.protocol = &subghz_protocol_raw;
     instance->file_name = furi_string_alloc();

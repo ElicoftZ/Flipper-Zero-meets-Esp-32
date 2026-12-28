@@ -1,5 +1,7 @@
 #include "subghz_file_encoder_worker.h"
 
+#include <furi_hal_memory.h>
+#include <string.h>
 #include <toolbox/stream/stream.h>
 #include <flipper_format/flipper_format.h>
 #include <flipper_format/flipper_format_i.h>
@@ -188,7 +190,11 @@ static int32_t subghz_file_encoder_worker_thread(void* context) {
 }
 
 SubGhzFileEncoderWorker* subghz_file_encoder_worker_alloc(void) {
-    SubGhzFileEncoderWorker* instance = malloc(sizeof(SubGhzFileEncoderWorker));
+    /* RAW TX yield runs from the RMT ISR and reads this object. */
+    SubGhzFileEncoderWorker* instance =
+        furi_hal_memory_alloc_critical(sizeof(SubGhzFileEncoderWorker));
+    if(!instance) return NULL;
+    memset(instance, 0, sizeof(SubGhzFileEncoderWorker));
 
     instance->thread =
         furi_thread_alloc_ex("SubGhzFEWorker", 2048, subghz_file_encoder_worker_thread, instance);
