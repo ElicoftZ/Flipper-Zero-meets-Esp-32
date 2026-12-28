@@ -257,6 +257,8 @@ static void wlan_ntp_kick(void) {
 }
 
 static QueueHandle_t s_cmd_queue = NULL;
+static StaticQueue_t s_cmd_queue_buf;
+static uint8_t s_cmd_queue_storage[4 * sizeof(WlanCmd)];
 static TaskHandle_t s_worker_task = NULL;
 static StackType_t* s_worker_stack = NULL;
 static StaticTask_t s_worker_buf;
@@ -584,9 +586,12 @@ static void wlan_worker_fn(void* arg) {
 static bool wlan_ensure_worker(void) {
     if(s_worker_task) return true;
 
-    /* Command queue and worker stack belong to the internal-SRAM WiFi core
-     * (xQueueCreate uses the internal FreeRTOS heap). */
-    s_cmd_queue = xQueueCreate(4, sizeof(WlanCmd));
+    /* Command queue and worker stack belong to the internal-SRAM WiFi core.
+     * xQueueCreate() follows the default heap and can land in PSRAM; keep the
+     * queue in static internal storage so a flash/NVS cache window cannot
+     * fault the Wi-Fi worker. */
+    s_cmd_queue = xQueueCreateStatic(
+        4, sizeof(WlanCmd), s_cmd_queue_storage, &s_cmd_queue_buf);
     if(!s_cmd_queue) return false;
 
     /* The worker executes the WiFi driver, lwIP and netif/event calls, so its
