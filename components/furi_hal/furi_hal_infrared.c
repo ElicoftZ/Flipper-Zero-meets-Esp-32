@@ -116,6 +116,7 @@ static struct {
     FuriHalInfraredTxSignalSentISRCallback signal_sent_callback;
     void* signal_sent_context;
     SemaphoreHandle_t done_semaphore;
+    StaticSemaphore_t done_semaphore_buf;
     uint32_t carrier_freq;
     float duty_cycle;
 } ir_tx;
@@ -542,7 +543,7 @@ void furi_hal_infrared_async_tx_start(uint32_t freq, float duty_cycle) {
         FURI_LOG_E("IR", "No IR hardware on this board");
         ir_tx.channel = NULL;
         ir_tx.copy_encoder = NULL;
-        ir_tx.done_semaphore = xSemaphoreCreateBinary();
+        ir_tx.done_semaphore = xSemaphoreCreateBinaryStatic(&ir_tx.done_semaphore_buf);
         if(ir_tx.done_semaphore) {
             xSemaphoreGive(ir_tx.done_semaphore);
         }
@@ -588,8 +589,9 @@ void furi_hal_infrared_async_tx_start(uint32_t freq, float duty_cycle) {
 
     ESP_ERROR_CHECK(rmt_enable(ir_tx.channel));
 
-    /* Create synchronization semaphore (raw FreeRTOS, not Furi — tx task is xTaskCreate) */
-    ir_tx.done_semaphore = xSemaphoreCreateBinary();
+    /* Create synchronization semaphore (raw FreeRTOS, not Furi — tx task is xTaskCreate).
+     * Static storage keeps the control block in internal RAM for the RMT path. */
+    ir_tx.done_semaphore = xSemaphoreCreateBinaryStatic(&ir_tx.done_semaphore_buf);
 
     ir_state = InfraredStateAsyncTx;
 
@@ -619,10 +621,8 @@ void furi_hal_infrared_async_tx_wait_termination(void) {
     ir_tx.channel = NULL;
     ir_tx.copy_encoder = NULL;
 
-    if(ir_tx.done_semaphore) {
-        vSemaphoreDelete(ir_tx.done_semaphore);
-        ir_tx.done_semaphore = NULL;
-    }
+    /* Static semaphore: keep the storage; do not vSemaphoreDelete. */
+    ir_tx.done_semaphore = NULL;
 
     ir_state = InfraredStateIdle;
 }

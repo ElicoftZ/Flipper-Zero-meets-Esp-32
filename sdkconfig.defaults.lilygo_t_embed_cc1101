@@ -33,23 +33,23 @@ CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_OCT=y
 CONFIG_SPIRAM_SPEED_80M=y
 CONFIG_SPIRAM_USE_MALLOC=y
-# Keep only tiny allocations (<=256 B) in internal RAM; larger generic
-# malloc/calloc/strdup objects go to PSRAM, while kernel objects/ISR buffers
-# are allocated with explicit MALLOC_CAP_INTERNAL in the Furi core.
-CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=256
+# Keep allocations under 1 KB in internal RAM so leftover malloc'd ISR objects
+# (and any HAL path that still uses xSemaphoreCreateBinary) stay reachable
+# while the flash cache is down. Larger generic malloc/calloc/strdup objects
+# still go to PSRAM.
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=1024
 CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=65536
 CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY=y
-# Do NOT copy the 4+ MB flash .text/.rodata into PSRAM at boot: on this large
-# multi-app image that consumed half of the 8 MB PSRAM heap. FAP code in PSRAM
-# still executes through the PSRAM instruction-bus alias; the heap pages are
-# mapped executable by the MMU regardless of the XIP copy feature.
+# Copy flash .text/.rodata into PSRAM so SPI1 flash/NVS writes can keep the
+# cache up. With XiP off, those writes make PSRAM unreachable while Wi-Fi,
+# lwIP, NimBLE host buffers, or leftover PSRAM stacks are live.
 # CONFIG_SPIRAM_XIP_FROM_PSRAM is not set
-# CONFIG_SPIRAM_FETCH_INSTRUCTIONS is not set
-# CONFIG_SPIRAM_RODATA is not set
-# Library BSS (net80211/pp/lwip/bt) and EXT_RAM_BSS_ATTR statics live in
-# PSRAM. They are CPU-only state (DMA buffers stay in internal SRAM via DMA
-# caps) and moving them here returns tens of KB of scarce internal DRAM.
-CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
+CONFIG_SPIRAM_FETCH_INSTRUCTIONS=y
+CONFIG_SPIRAM_RODATA=y
+# WiFi/lwIP/BT BSS stays in internal SRAM. DMA and the controller stay
+# internal either way. Library BSS in PSRAM faults if a flash/NVS write runs
+# while that BSS is live and the cache is down.
+# CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY is not set
 
 # CPU / FreeRTOS (unicore for Furi compatibility)
 CONFIG_FREERTOS_UNICORE=y

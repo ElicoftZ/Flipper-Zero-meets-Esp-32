@@ -16,6 +16,7 @@
 #include <furi.h>
 #include <furi_hal_diag.h>
 #include <furi_hal_memory.h>
+#include <boards/board.h>
 #include <btshim.h>
 #include <gui/gui.h>
 #include <gui/view_port.h>
@@ -33,10 +34,10 @@
  * bytes were available, wasting 12 KB of scarce internal DRAM. Allocate and
  * pass the same byte count; 12 KB keeps headroom for HTTPS-era callbacks. */
 #define WLAN_HAL_WORKER_STACK_BYTES (12U * 1024U)
-/* WiFi core (controller + DMA buffers + lwIP) must live in internal SRAM on
- * every board; the shared floors in furi_hal_memory.h are the measured
- * bring-up budget (static_rx=2 / dynamic_rx=4 / dynamic_tx=4). PSRAM only
- * carries TLS/socket payload heaps, never the WiFi/lwIP core. */
+/* WiFi controller, DMA descriptors and static RX/TX DMA pools stay in internal
+ * SRAM on every board. On T-Embed, TRY_ALLOCATE_WIFI_LWIP plus static TX lets
+ * dynamic RX, lwIP pools and the TX cache queue live in PSRAM; Cardputer keeps
+ * the compact internal profile. Shared floors live in furi_hal_memory.h. */
 
 /* ---- Handover timing, surfaced ON SCREEN ----
  *
@@ -256,6 +257,8 @@ static void wlan_ntp_kick(void) {
 }
 
 static QueueHandle_t s_cmd_queue = NULL;
+static StaticQueue_t s_cmd_queue_buf;
+static uint8_t s_cmd_queue_storage[4 * sizeof(WlanCmd)];
 static TaskHandle_t s_worker_task = NULL;
 static StackType_t* s_worker_stack = NULL;
 static StaticTask_t s_worker_buf;
@@ -334,7 +337,9 @@ static void wlan_worker_fn(void* arg) {
              * no-PSRAM Cardputers). */
             cfg.static_rx_buf_num = 2;
             cfg.dynamic_rx_buf_num = 4;
+#if !BOARD_HAS_PSRAM
             cfg.dynamic_tx_buf_num = 4;
+#endif
             cfg.ampdu_rx_enable = 0;
             cfg.ampdu_tx_enable = 0;
             cfg.nvs_enable = 0;
@@ -581,9 +586,12 @@ static void wlan_worker_fn(void* arg) {
 static bool wlan_ensure_worker(void) {
     if(s_worker_task) return true;
 
-    /* Command queue and worker stack belong to the internal-SRAM WiFi core
-     * (xQueueCreate uses the internal FreeRTOS heap). */
-    s_cmd_queue = xQueueCreate(4, sizeof(WlanCmd));
+    /* Command queue and worker stack belong to the internal-SRAM WiFi core.
+     * xQueueCreate() follows the default heap and can land in PSRAM; keep the
+     * queue in static internal storage so a flash/NVS cache window cannot
+     * fault the Wi-Fi worker. */
+    s_cmd_queue = xQueueCreateStatic(
+        4, sizeof(WlanCmd), s_cmd_queue_storage, &s_cmd_queue_buf);
     if(!s_cmd_queue) return false;
 
     /* The worker executes the WiFi driver, lwIP and netif/event calls, so its
