@@ -45,7 +45,7 @@ int min_wallheight;
 //
 short *pixelangle;
 EXT_RAM_BSS_ATTR int32_t finetangent[FINEANGLES/4];
-fixed sintable[ANGLES+ANGLES/4];
+EXT_RAM_BSS_ATTR fixed sintable[ANGLES+ANGLES/4];
 fixed *costable = sintable+(ANGLES/4);
 
 //
@@ -877,7 +877,7 @@ typedef struct
 #endif
 } visobj_t;
 
-visobj_t vislist[MAXVISABLE];
+EXT_RAM_BSS_ATTR visobj_t vislist[MAXVISABLE];
 visobj_t *visptr,*visstep,*farthest;
 
 void DrawScaleds (void)

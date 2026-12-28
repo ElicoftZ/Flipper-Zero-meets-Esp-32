@@ -310,6 +310,9 @@ static bool boot_sync_connect_ap(const char* ssid, const char* pswd) {
 static void boot_time_sync_task(void* arg) {
     UNUSED(arg);
     FuriHalMemoryRadioSession wifi_core_session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
+#if BOARD_HAS_PSRAM
+    bool bt_was_on = false;
+#endif
     if(!has_any_boot_wifi_creds()) {
         ESP_LOGI(TAG, "BootTimeSync: no WiFi creds in /ext/wifi or NVS, skipping");
         vTaskDelete(NULL);
@@ -335,8 +338,22 @@ static void boot_time_sync_task(void* arg) {
     bool wifi_started = false;
     esp_event_handler_instance_t ip_inst = NULL;
 
-    /* WiFi/lwIP core default allocations stay in internal SRAM on every
-     * board; explicit PSRAM TLS/socket buffers are unaffected. */
+#if BOARD_HAS_PSRAM
+    /* The T-Embed boots the BLE serial stack automatically. Stop it before
+     * bringing up WiFi so the controller and WiFi DMA/static pools do not
+     * compete for internal SRAM; cleanup restores it asynchronously. */
+    {
+        Bt* bt = furi_record_open(RECORD_BT);
+        bt_was_on = bt && bt_is_enabled(bt);
+        if(bt_was_on) bt_stop_stack(bt);
+        if(bt) furi_record_close(RECORD_BT);
+        if(bt_was_on) bt_radio_teardown(1000);
+    }
+#endif
+
+    /* Track the WiFi radio-core lease for the sync session (status/handover);
+     * WiFi core allocations follow the board policy (PSRAM offload on
+     * T-Embed, compact internal profile on the no-PSRAM Cardputers). */
     wifi_core_session = furi_hal_memory_wifi_core_enter("boot-sync");
 
     esp_err_t err = esp_netif_init();
@@ -483,6 +500,15 @@ cleanup_eg:
         furi_hal_memory_wifi_core_leave(wifi_core_session);
         wifi_core_session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
     }
+#if BOARD_HAS_PSRAM
+    if(bt_was_on) {
+        Bt* bt = furi_record_open(RECORD_BT);
+        if(bt) {
+            bt_start_stack_async(bt);
+            furi_record_close(RECORD_BT);
+        }
+    }
+#endif
     furi_hal_rtc_boot_sync_set_active(false);
     vEventGroupDelete(s_boot_sync_eg);
     s_boot_sync_eg = NULL;

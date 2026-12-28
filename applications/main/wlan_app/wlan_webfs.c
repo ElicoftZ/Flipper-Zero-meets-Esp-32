@@ -48,9 +48,6 @@
 #define WEBFS_IO_CHUNK_PSRAM       8192
 #define WEBFS_IO_CHUNK_INTERNAL    4096
 
-#define WEBFS_MIN_FREE_INTERNAL FURI_HAL_MEMORY_WIFI_CORE_MIN_FREE_INTERNAL
-#define WEBFS_MIN_LARGEST_INTERNAL FURI_HAL_MEMORY_WIFI_CORE_MIN_LARGEST_INTERNAL
-
 /* STA mode runs beside an already-started WiFi stack: the HTTP task stack, its
  * TCB and the bounded IO chunk are all that is allocated here. Refuse below
  * this and show "Not enough RAM" on the info screen. */
@@ -1572,13 +1569,15 @@ bool wlan_webfs_start_ap(const char* ssid, const char* password) {
     size_t free_internal = furi_hal_memory_sram_free();
     size_t largest_internal = furi_hal_memory_sram_largest();
     if(!furi_hal_memory_wifi_core_fits_values(free_internal, largest_internal)) {
+        FuriHalMemoryWifiBudget wifi_budget;
+        furi_hal_memory_wifi_budget_get(&wifi_budget);
         ESP_LOGW(
             TAG,
             "start AP refused: %u B free, %u B largest (need %u / %u)",
             (unsigned)free_internal,
             (unsigned)largest_internal,
-            (unsigned)WEBFS_MIN_FREE_INTERNAL,
-            (unsigned)WEBFS_MIN_LARGEST_INTERNAL);
+            (unsigned)wifi_budget.min_free_internal,
+            (unsigned)wifi_budget.min_largest_internal);
         status_fail(WlanWebFsErrorHeap);
         webfs_restore_bt_if_needed();
         return false;

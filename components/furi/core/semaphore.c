@@ -25,14 +25,14 @@ FuriSemaphore* furi_semaphore_alloc(uint32_t max_count, uint32_t initial_count) 
     furi_check(!FURI_IS_IRQ_MODE());
     furi_check((max_count > 0U) && (initial_count <= max_count));
 
+    /* Semaphores are taken/given from ISR, so the control block must stay in
+     * internal RAM. Prefer normal internal RAM, then the DMA-reserved pool. */
     FuriSemaphore* instance = heap_caps_calloc(
         1, sizeof(FuriSemaphore), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_DEFAULT);
-#if defined(CONFIG_IDF_TARGET_ESP32S3) || defined(CONFIG_IDF_TARGET_ESP32S2)
     if(!instance) {
         instance =
-            heap_caps_calloc(1, sizeof(FuriSemaphore), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            heap_caps_calloc(1, sizeof(FuriSemaphore), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     }
-#endif
     furi_check(instance);
 
     SemaphoreHandle_t hSemaphore;
@@ -62,7 +62,7 @@ void furi_semaphore_free(FuriSemaphore* instance) {
     furi_check(!instance->event_loop_link.item_out);
 
     vSemaphoreDelete((SemaphoreHandle_t)instance);
-    free(instance);
+    heap_caps_free(instance);
 }
 
 FuriStatus furi_semaphore_acquire(FuriSemaphore* instance, uint32_t timeout) {

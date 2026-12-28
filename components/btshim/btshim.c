@@ -187,15 +187,15 @@ static void bt_storage_callback(const void* message, void* context) {
 /* ---- Allocation ---- */
 
 static Bt* bt_alloc(void) {
-    /* On PSRAM boards plain malloc() prefers external RAM; keep the BT
-     * service's own control structures/DMA-adjacent state in internal SRAM for
-     * this allocation window. Other dynamic work follows the board's normal
-     * heap policy (explicit PSRAM allocations are unaffected). */
-    FuriHalMemoryRadioSession core_session = furi_hal_memory_ble_core_enter("btshim-alloc");
-
-    /* calloc, not malloc: several fields (beacon_active, rpc_session, status_cb,
+    /* The BT service control block is task/radio state kept in internal RAM;
+     * calloc, not malloc: several fields (beacon_active, rpc_session, status_cb,
      * suppress_pin_screen, ...) are otherwise read before being written. */
-    Bt* bt = calloc(1, sizeof(Bt));
+    Bt* bt = furi_hal_memory_alloc_internal(sizeof(Bt));
+    if(!bt) {
+        bt = heap_caps_malloc(sizeof(Bt), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    }
+    furi_check(bt);
+    memset(bt, 0, sizeof(Bt));
 
     bt->max_packet_size = BT_DEFAULT_MTU;
     bt->current_profile = NULL;
@@ -233,7 +233,6 @@ static Bt* bt_alloc(void) {
 
     bt->pin = 0;
 
-    furi_hal_memory_ble_core_leave(core_session);
     return bt;
 }
 

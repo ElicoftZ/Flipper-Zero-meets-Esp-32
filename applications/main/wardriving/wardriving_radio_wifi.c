@@ -4,6 +4,7 @@
 #include <esp_netif.h>
 #include <esp_event.h>
 #include <esp_log.h>
+#include <esp_attr.h>
 #include <btshim.h>
 #include <furi_hal_memory.h>
 #include <freertos/FreeRTOS.h>
@@ -15,11 +16,9 @@
 
 #define TAG "WardrivingWiFi"
 
-/* WiFi core (controller, DMA buffers, lwIP) stays in internal SRAM on every
- * board, so the pre-init gate uses the shared WiFi-core floor (56 KB free /
- * 28 KB largest). PSRAM only carries TLS/socket payload heaps where present. */
-#define WD_WIFI_MIN_FREE_INTERNAL FURI_HAL_MEMORY_WIFI_CORE_MIN_FREE_INTERNAL
-#define WD_WIFI_MIN_LARGEST_INTERNAL FURI_HAL_MEMORY_WIFI_CORE_MIN_LARGEST_INTERNAL
+/* WiFi core (controller, DMA pools, lwIP) needs internal SRAM; the shared
+ * board budget is smaller on PSRAM boards where ESP-IDF offloads dynamic
+ * WiFi/lwIP allocations to PSRAM. */
 #define WD_WIFI_HEAP_WAIT_MS 2000
 #define WD_WIFI_HEAP_POLL_MS 50
 /* Post-init floor: init() has already taken its share of the 56 KB gate
@@ -67,7 +66,7 @@ static volatile bool s_hw_released = true;
 /* Scan results live in .bss for the whole session: a malloc/free every 3 s
  * fragmented the internal heap the next esp_wifi_init() needs. Only
  * wd_wifi_task touches this array. */
-static wifi_ap_record_t s_scan_records[WD_WIFI_MAX];
+static EXT_RAM_BSS_ATTR wifi_ap_record_t s_scan_records[WD_WIFI_MAX];
 
 bool wd_radio_wifi_present(void) {
     /* Every board this firmware targets has a Wi-Fi radio; start() still
@@ -471,11 +470,13 @@ bool wd_radio_wifi_start(WardrivingApp* app) {
     /* teardown() returns when the controller is IDLE, not when its DMA-capable
      * internal blocks are back on the heap. Poll until the gate is actually
      * satisfied instead of sampling once and racing the BT driver task. */
+    FuriHalMemoryWifiBudget wifi_budget;
+    furi_hal_memory_wifi_budget_get(&wifi_budget);
     size_t free_internal = 0;
     size_t largest_internal = 0;
     if(!wd_wifi_heap_wait(
-           WD_WIFI_MIN_FREE_INTERNAL,
-           WD_WIFI_MIN_LARGEST_INTERNAL,
+           wifi_budget.min_free_internal,
+           wifi_budget.min_largest_internal,
            WD_WIFI_HEAP_WAIT_MS,
            &free_internal,
            &largest_internal)) {

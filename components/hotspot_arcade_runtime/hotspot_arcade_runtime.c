@@ -456,12 +456,15 @@ static void runtime_stop_dns(void) {
 static void runtime_stop_wifi(void);
 
 static HotspotArcadeRuntimeResult runtime_start_wifi(void) {
-    /* WiFi and lwIP core allocations must stay in internal SRAM even on the
-     * PSRAM-equipped T-Embed; TLS/socket buffers use explicit PSRAM gates. */
+    /* WiFi/lwIP core needs internal SRAM for the controller and DMA pools;
+     * the board budget is smaller on PSRAM boards where ESP-IDF offloads the
+     * dynamic WiFi/lwIP buffers to PSRAM. */
+    FuriHalMemoryWifiBudget wifi_budget;
+    furi_hal_memory_wifi_budget_get(&wifi_budget);
     const FuriHalMemoryFootprint footprint = {
         .name = "arcade-wifi",
-        .sram_bytes = FURI_HAL_MEMORY_WIFI_CORE_MIN_FREE_INTERNAL,
-        .sram_largest = FURI_HAL_MEMORY_WIFI_CORE_MIN_LARGEST_INTERNAL,
+        .sram_bytes = wifi_budget.min_free_internal,
+        .sram_largest = wifi_budget.min_largest_internal,
     };
     if(!furi_hal_memory_footprint_check(&footprint, NULL)) {
         return HotspotArcadeRuntimeResultNoMemory;

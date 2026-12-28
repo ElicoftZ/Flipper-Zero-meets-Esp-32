@@ -29,16 +29,15 @@ FuriMessageQueue* furi_message_queue_alloc(uint32_t msg_count, uint32_t msg_size
     furi_check((furi_kernel_is_irq_or_masked() == 0U) && (msg_count > 0U) && (msg_size > 0U));
 
     size_t allocation_size = sizeof(FuriMessageQueue) + ((size_t)msg_count * msg_size);
-    FuriMessageQueue* instance = calloc(1, allocation_size);
-
-#if defined(CONFIG_IDF_TARGET_ESP32S3) || defined(CONFIG_IDF_TARGET_ESP32S2)
-    /* SD-backed ESP32 applications can fragment the small internal heap while
-     * creating their GUI queues. Keep the queue control block and storage
-     * together, but retry in PSRAM when the internal allocation is exhausted. */
+    /* Queues have FromISR send/receive paths and may be touched while the
+     * flash cache is disabled, so the control block and storage must stay in
+     * internal RAM. Prefer normal internal RAM, then the DMA-reserved pool;
+     * never place a queue in PSRAM. */
+    FuriMessageQueue* instance = heap_caps_calloc(
+        1, allocation_size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_DEFAULT);
     if(!instance) {
-        instance = heap_caps_calloc(1, allocation_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        instance = heap_caps_calloc(1, allocation_size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     }
-#endif
 
     furi_check(instance);
 
@@ -64,7 +63,7 @@ void furi_message_queue_free(FuriMessageQueue* instance) {
     furi_check(!instance->event_loop_link.item_out);
 
     vQueueDelete((QueueHandle_t)instance);
-    free(instance);
+    heap_caps_free(instance);
 }
 
 FuriStatus

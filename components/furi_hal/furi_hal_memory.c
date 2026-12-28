@@ -60,12 +60,12 @@ static void handover_record_event(FuriHalMemoryHandoverEventType type, const cha
 #endif
 }
 
-/* WiFi and BLE radio sessions are serialized by the single radio owner, and
- * both need plain malloc() to prefer internal SRAM for their session lifetime.
- * The mode is tracked with explicit per-session leases rather than raw
+/* WiFi and BLE radio sessions are serialized by the single radio owner.
+ * Ownership is tracked with explicit per-session leases rather than raw
  * enter/leave counts: each lease has a token, so a wedged/abandoned session can
  * be released from a timeout path and a late leave cannot unbalance a newer
- * session. */
+ * session. The leases drive the memory report, the radio status screen and
+ * the handover graph markers; they do not change the global malloc policy. */
 #ifdef ESP_PLATFORM
 #define FURI_HAL_MEMORY_RADIO_MAX_SESSIONS 16U
 
@@ -76,17 +76,11 @@ typedef struct {
     uint32_t sequence;
 } FuriHalMemoryRadioLease;
 
-typedef struct {
-    bool heap_latch_recovered;
-    bool heap_mode_reapplied;
-} RadioCoreSyncEvents;
-
 static portMUX_TYPE s_radio_core_mux = portMUX_INITIALIZER_UNLOCKED;
 static FuriHalMemoryRadioLease s_radio_core_leases[FURI_HAL_MEMORY_RADIO_MAX_SESSIONS];
 static uint32_t s_radio_core_lease_next = 1U;
 static uint32_t s_radio_core_sequence_next = 1U;
 static uint32_t s_radio_core_recovered = 0U;
-static bool s_radio_core_heap_pinned = false;
 /* Effective owner tracked to detect shared-radio owner transitions. */
 static FuriHalMemoryRadioOwner s_handover_owner = FuriHalMemoryRadioOwnerNone;
 static char s_handover_owner_name[FURI_HAL_MEMORY_RADIO_OWNER_NAME_MAX] = "off";
@@ -119,50 +113,6 @@ static uint32_t radio_core_count_locked(void) {
         if(s_radio_core_leases[i].session != FURI_HAL_MEMORY_RADIO_SESSION_NONE) count++;
     }
     return count;
-}
-
-static void radio_core_heap_enable_locked(void) {
-    size_t limit = furi_hal_memory_sram_budget();
-    if(limit < FURI_HAL_MEMORY_WIFI_CORE_MIN_FREE_INTERNAL) {
-        limit = FURI_HAL_MEMORY_WIFI_CORE_MIN_FREE_INTERNAL;
-    }
-    heap_caps_malloc_extmem_enable(limit);
-    s_radio_core_heap_pinned = true;
-}
-
-static void radio_core_heap_restore_locked(void) {
-    size_t restore = 0;
-#if defined(CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL)
-    restore = CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL;
-#endif
-    heap_caps_malloc_extmem_enable(restore);
-    s_radio_core_heap_pinned = false;
-}
-
-/* Keep the heap policy in sync with the active lease table and heal a stale
- * latch if the refcount and the allocation mode ever disagree. A normal final
- * release restores the heap policy as part of that release, not as stale
- * recovery; `stale_latch_check` is false when the caller just removed the last
- * lease itself. */
-static void radio_core_sync_locked(
-    bool psram_present,
-    bool stale_latch_check,
-    RadioCoreSyncEvents* events) {
-    const uint32_t active = radio_core_count_locked();
-    if(!psram_present) {
-        s_radio_core_heap_pinned = false;
-        return;
-    }
-    if(active == 0 && s_radio_core_heap_pinned) {
-        radio_core_heap_restore_locked();
-        if(stale_latch_check) {
-            s_radio_core_recovered++;
-            if(events) events->heap_latch_recovered = true;
-        }
-    } else if(active > 0 && !s_radio_core_heap_pinned) {
-        radio_core_heap_enable_locked();
-        if(events) events->heap_mode_reapplied = true;
-    }
 }
 
 static FuriHalMemoryRadioLease* radio_core_find_slot_locked(FuriHalMemoryRadioSession session) {
@@ -217,8 +167,6 @@ static bool radio_core_release_one(
     bool recovered) {
     if(session == FURI_HAL_MEMORY_RADIO_SESSION_NONE) return false;
 
-    const bool psram_present = furi_hal_psram_available();
-    RadioCoreSyncEvents events = {0};
     FuriHalMemoryRadioLease removed = {0};
     bool found = false;
     bool owner_changed = false;
@@ -233,7 +181,6 @@ static bool radio_core_release_one(
         found = true;
         if(recovered) s_radio_core_recovered++;
     }
-    radio_core_sync_locked(psram_present, !found, &events);
     remaining = radio_core_count_locked();
     owner_changed = radio_core_track_owner_locked(changed_owner, sizeof(changed_owner));
     taskEXIT_CRITICAL(&s_radio_core_mux);
@@ -242,9 +189,6 @@ static bool radio_core_release_one(
         handover_record_event(FuriHalMemoryHandoverOwnerChanged, changed_owner);
     }
 
-    if(events.heap_latch_recovered) {
-        FURI_LOG_W(TAG, "radio core: restored stale heap latch after session release");
-    }
     if(found && recovered) {
         FURI_LOG_W(
             TAG,
@@ -263,15 +207,12 @@ FuriHalMemoryRadioSession furi_hal_memory_radio_core_enter(
     FuriHalMemoryRadioOwner owner,
     const char* owner_name) {
 #ifdef ESP_PLATFORM
-    const bool psram_present = furi_hal_psram_available();
-    RadioCoreSyncEvents events = {0};
     FuriHalMemoryRadioLease* slot = NULL;
     FuriHalMemoryRadioSession session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
     bool owner_changed = false;
     char changed_owner[FURI_HAL_MEMORY_RADIO_OWNER_NAME_MAX] = {0};
 
     taskENTER_CRITICAL(&s_radio_core_mux);
-    radio_core_sync_locked(psram_present, true, &events);
     for(size_t i = 0; i < FURI_HAL_MEMORY_RADIO_MAX_SESSIONS; i++) {
         if(s_radio_core_leases[i].session == FURI_HAL_MEMORY_RADIO_SESSION_NONE) {
             slot = &s_radio_core_leases[i];
@@ -290,18 +231,12 @@ FuriHalMemoryRadioSession furi_hal_memory_radio_core_enter(
         slot->sequence = seq;
         slot->owner_name = (owner_name && owner_name[0]) ? owner_name :
                                                           radio_core_owner_default_name(owner);
-        if(psram_present && !s_radio_core_heap_pinned) {
-            radio_core_heap_enable_locked();
-        }
     }
     owner_changed = radio_core_track_owner_locked(changed_owner, sizeof(changed_owner));
     taskEXIT_CRITICAL(&s_radio_core_mux);
 
     if(owner_changed) {
         handover_record_event(FuriHalMemoryHandoverOwnerChanged, changed_owner);
-    }
-    if(events.heap_latch_recovered) {
-        FURI_LOG_W(TAG, "radio core: restored stale heap latch (no active sessions)");
     }
     if(!slot) {
         FURI_LOG_E(
@@ -342,8 +277,6 @@ uint32_t furi_hal_memory_radio_core_recover_stale(
     const char* owner_name,
     const char* reason) {
 #ifdef ESP_PLATFORM
-    const bool psram_present = furi_hal_psram_available();
-    RadioCoreSyncEvents events = {0};
     uint32_t removed_count = 0;
     uint32_t remaining = 0;
     bool owner_changed = false;
@@ -371,16 +304,12 @@ uint32_t furi_hal_memory_radio_core_recover_stale(
         removed_count++;
     }
     if(removed_count) s_radio_core_recovered += removed_count;
-    radio_core_sync_locked(psram_present, removed_count == 0, &events);
     remaining = radio_core_count_locked();
     owner_changed = radio_core_track_owner_locked(changed_owner, sizeof(changed_owner));
     taskEXIT_CRITICAL(&s_radio_core_mux);
 
     if(owner_changed) {
         handover_record_event(FuriHalMemoryHandoverOwnerChanged, changed_owner);
-    }
-    if(events.heap_latch_recovered) {
-        FURI_LOG_W(TAG, "radio core: restored stale heap latch after stale recovery");
     }
     if(removed_count) {
         FURI_LOG_W(
@@ -421,8 +350,6 @@ void furi_hal_memory_radio_core_get(FuriHalMemoryRadioCoreReport* report) {
     if(!report) return;
     memset(report, 0, sizeof(*report));
 #ifdef ESP_PLATFORM
-    const bool psram_present = furi_hal_psram_available();
-    RadioCoreSyncEvents events = {0};
     const FuriHalMemoryRadioLease* oldest = NULL;
     uint32_t total = 0;
     uint32_t wifi = 0;
@@ -433,7 +360,6 @@ void furi_hal_memory_radio_core_get(FuriHalMemoryRadioCoreReport* report) {
     bool pinned = false;
 
     taskENTER_CRITICAL(&s_radio_core_mux);
-    radio_core_sync_locked(psram_present, true, &events);
     for(size_t i = 0; i < FURI_HAL_MEMORY_RADIO_MAX_SESSIONS; i++) {
         const FuriHalMemoryRadioLease* slot = &s_radio_core_leases[i];
         if(slot->session == FURI_HAL_MEMORY_RADIO_SESSION_NONE) continue;
@@ -446,29 +372,19 @@ void furi_hal_memory_radio_core_get(FuriHalMemoryRadioCoreReport* report) {
         owner = oldest->owner;
         radio_core_copy_name(owner_name, oldest->owner_name, oldest->owner);
     }
-    pinned = psram_present && total > 0 && s_radio_core_heap_pinned;
     recovered = s_radio_core_recovered;
     taskEXIT_CRITICAL(&s_radio_core_mux);
 
     report->wifi_core_active = wifi > 0;
     report->ble_core_active = ble > 0;
-    report->pins_internal_sram = pinned;
+    /* Leases no longer pin default allocations to internal SRAM. */
+    report->pins_internal_sram = false;
     report->owner = owner;
     memcpy(report->owner_name, owner_name, sizeof(report->owner_name));
     report->refcount = total;
     report->wifi_refcount = wifi;
     report->ble_refcount = ble;
     report->recovered_sessions = recovered;
-
-    if(events.heap_latch_recovered) {
-        FURI_LOG_W(TAG, "radio core: restored stale heap latch (memory report)");
-    }
-    if(events.heap_mode_reapplied) {
-        FURI_LOG_W(
-            TAG,
-            "radio core: re-applied SRAM allocation mode for %u active session(s)",
-            (unsigned)total);
-    }
 #endif
 }
 

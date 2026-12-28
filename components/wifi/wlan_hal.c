@@ -329,10 +329,11 @@ static void wlan_worker_fn(void* arg) {
 
             const int64_t t_init0 = esp_timer_get_time();
             wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+            /* Compact RX profile; the TX pool type/count comes from Kconfig
+             * (static TX + PSRAM cache queue on the T-Embed, dynamic TX on the
+             * no-PSRAM Cardputers). */
             cfg.static_rx_buf_num = 2;
             cfg.dynamic_rx_buf_num = 4;
-            /* Same compact dynamic-TX profile on every board: the WiFi core
-             * allocates from internal SRAM (see heap mode in wlan_hal_start). */
             cfg.dynamic_tx_buf_num = 4;
             cfg.ampdu_rx_enable = 0;
             cfg.ampdu_tx_enable = 0;
@@ -580,11 +581,9 @@ static void wlan_worker_fn(void* arg) {
 static bool wlan_ensure_worker(void) {
     if(s_worker_task) return true;
 
-    /* Queue storage belongs to the WiFi core too; keep it in internal SRAM
-     * when we are the first allocator (scene pre-create path). */
-    FuriHalMemoryRadioSession queue_session = furi_hal_memory_wifi_core_enter("wlan-hal-queue");
+    /* Command queue and worker stack belong to the internal-SRAM WiFi core
+     * (xQueueCreate uses the internal FreeRTOS heap). */
     s_cmd_queue = xQueueCreate(4, sizeof(WlanCmd));
-    furi_hal_memory_wifi_core_leave(queue_session);
     if(!s_cmd_queue) return false;
 
     /* The worker executes the WiFi driver, lwIP and netif/event calls, so its
@@ -863,10 +862,12 @@ bool wlan_hal_start(void) {
     s_ble_handed_over = ble_was_released || s_ble_released || s_bt_mem_released;
     s_ble_released = false;
 
+    FuriHalMemoryWifiBudget wifi_budget;
+    furi_hal_memory_wifi_budget_get(&wifi_budget);
     FuriHalMemoryFootprint footprint = {
         .name = "wifi-core",
-        .sram_bytes = FURI_HAL_MEMORY_WIFI_CORE_MIN_FREE_INTERNAL,
-        .sram_largest = FURI_HAL_MEMORY_WIFI_CORE_MIN_LARGEST_INTERNAL,
+        .sram_bytes = wifi_budget.min_free_internal,
+        .sram_largest = wifi_budget.min_largest_internal,
     };
     FuriHalMemoryFootprintResult footprint_result;
     if(!furi_hal_memory_footprint_check(&footprint, &footprint_result)) {
@@ -890,10 +891,10 @@ bool wlan_hal_start(void) {
         return false;
     }
 
-    /* Keep WiFi/lwIP default allocations in internal SRAM for the whole
-     * session; explicit PSRAM allocations (TLS/socket heaps) still use PSRAM.
-     * On PSRAM boards this stops ALWAYSINTERNAL=0 from pushing the controller
-     * and lwIP into external RAM. */
+    /* Track the WiFi radio-core lease for the whole session (status screen /
+     * handover log). Default malloc stays on the board heap policy: static
+     * RX/TX DMA pools are internal via ESP-IDF while TRY_ALLOCATE_WIFI_LWIP
+     * routes dynamic WiFi/lwIP buffers to PSRAM on the T-Embed. */
     s_wifi_core_session = furi_hal_memory_wifi_core_enter("wlan_hal");
 
     if(!wlan_ensure_worker()) {

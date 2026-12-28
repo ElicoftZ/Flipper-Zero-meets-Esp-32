@@ -23,14 +23,14 @@ static_assert(offsetof(FuriEventFlag, container) == 0);
 FuriEventFlag* furi_event_flag_alloc(void) {
     furi_check(!FURI_IS_IRQ_MODE());
 
+    /* Event groups are set/cleared from ISR and while the flash cache can be
+     * disabled, so the control block must stay in internal RAM. Try normal
+     * internal RAM first, then the DMA-reserved internal pool; never PSRAM. */
     FuriEventFlag* instance = heap_caps_calloc(
         1, sizeof(FuriEventFlag), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_DEFAULT);
-#if defined(CONFIG_IDF_TARGET_ESP32S3) || defined(CONFIG_IDF_TARGET_ESP32S2)
     if(!instance) {
-        instance =
-            heap_caps_calloc(1, sizeof(FuriEventFlag), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        instance = heap_caps_calloc(1, sizeof(FuriEventFlag), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     }
-#endif
     furi_check(instance);
 
     furi_check(xEventGroupCreateStatic(&instance->container) == (EventGroupHandle_t)instance);
@@ -46,7 +46,7 @@ void furi_event_flag_free(FuriEventFlag* instance) {
     furi_check(!instance->event_loop_link.item_out);
 
     vEventGroupDelete((EventGroupHandle_t)instance);
-    free(instance);
+    heap_caps_free(instance);
 }
 
 uint32_t furi_event_flag_set(FuriEventFlag* instance, uint32_t flags) {

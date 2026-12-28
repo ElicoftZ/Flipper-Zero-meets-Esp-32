@@ -109,6 +109,22 @@ fi
 
 # Dedicated generated config per board, preserving Cardputer ADV's
 # sdkconfig.cardputer_adv and giving T-Embed its own sdkconfig.t_embed.
+# ESP-IDF keeps the values of an existing sdkconfig even when sdkconfig.defaults
+# changes, so a generated T-Embed config must be dropped when a defaults input
+# is newer; otherwise memory/WiFi defaults in the source tree never take effect.
+if [[ "${SELECTED_BOARD}" == "t_embed" ]]; then
+    for cfg_generated in "sdkconfig.t_embed" "sdkconfig.t_embed_dbg"; do
+        if [[ -f "${cfg_generated}" ]]; then
+            for cfg_src in "sdkconfig.defaults" "sdkconfig.defaults.${BOARD}"; do
+                if [[ -f "${cfg_src}" && "${cfg_src}" -nt "${cfg_generated}" ]]; then
+                    echo "Removing stale ${cfg_generated} (newer ${cfg_src})"
+                    rm -f "${cfg_generated}"
+                    break
+                fi
+            done
+        fi
+    done
+fi
 SDKCONFIG_OPTS=()
 if [[ "${SELECTED_BOARD}" == "t_embed" || -f "sdkconfig.${SELECTED_BOARD}" ]]; then
     SDKCONFIG_OPTS+=("-DSDKCONFIG=${SCRIPT_DIR}/sdkconfig.${SELECTED_BOARD}")

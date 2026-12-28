@@ -26,8 +26,6 @@
 #define TAG "EvilPortal"
 #define DNS_PORT 53
 #define DNS_TASK_STACK 4096
-#define EP_MIN_FREE_INTERNAL FURI_HAL_MEMORY_WIFI_CORE_MIN_FREE_INTERNAL
-#define EP_MIN_LARGEST_INTERNAL FURI_HAL_MEMORY_WIFI_CORE_MIN_LARGEST_INTERNAL
 #define EP_AP_IP_STR "192.168.4.1"
 #define EP_AP_IPV4   0xC0A80401U
 
@@ -1656,13 +1654,15 @@ bool wlan_hal_evil_portal_start(const WlanHalEvilPortalConfig* cfg) {
     size_t free_internal = furi_hal_memory_sram_free();
     size_t largest_internal = furi_hal_memory_sram_largest();
     if(!furi_hal_memory_wifi_core_fits_values(free_internal, largest_internal)) {
+        FuriHalMemoryWifiBudget wifi_budget;
+        furi_hal_memory_wifi_budget_get(&wifi_budget);
         ESP_LOGW(
             TAG,
             "start refused: %u B free, %u B largest (need %u / %u)",
             (unsigned)free_internal,
             (unsigned)largest_internal,
-            (unsigned)EP_MIN_FREE_INTERNAL,
-            (unsigned)EP_MIN_LARGEST_INTERNAL);
+            (unsigned)wifi_budget.min_free_internal,
+            (unsigned)wifi_budget.min_largest_internal);
         s_last_error = "Not enough RAM";
         wlan_hal_worker_release();
         if(s_bt_was_on) {

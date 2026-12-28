@@ -937,7 +937,7 @@ typedef struct {
     char name[WLAN_AIRPRINT_NAME_MAX + 1];
     char uuid[40];
 } MdnsInstance;
-static MdnsInstance s_mdns_inst[WLAN_AIRPRINT_SPAM_MAX];
+static EXT_RAM_BSS_ATTR MdnsInstance s_mdns_inst[WLAN_AIRPRINT_SPAM_MAX];
 static uint16_t s_mdns_inst_count = 0;
 
 typedef struct {

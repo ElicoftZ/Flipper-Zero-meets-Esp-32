@@ -17,6 +17,7 @@
  */
 
 #include <furi.h>
+#include <esp_attr.h>
 #include <gui/scene_manager.h>
 
 #include "../desktop_i.h"
@@ -50,8 +51,10 @@ typedef struct {
     uint32_t running_mask;
 } ClientStatus;
 
-/* Scene-State (single-instance Scene → file-static OK). */
-static struct {
+/* Scene-State (single-instance Scene → file-static OK). Kept in PSRAM BSS on
+ * PSRAM boards (CPU-only UI state) so it does not hold ~4.7 KB of internal
+ * DRAM for the whole uptime; no-op on the no-PSRAM Cardputers. */
+static EXT_RAM_BSS_ATTR struct {
     /* Vereinigte Liste: erst gepairte, dann session-discovered. Wird beim
      * Refresh aus mesh_config_load_clients + s_discovered neu aufgebaut. */
     MeshPeer all[MESH_CLIENTS_MAX];

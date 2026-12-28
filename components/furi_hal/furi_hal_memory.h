@@ -59,13 +59,33 @@ extern "C" {
 #endif
 
 /* ---- WiFi/lwIP core internal-SRAM budget -------------------------------
- * WiFi and lwIP cannot run from PSRAM: the controller, its DMA buffers and
- * the lwIP core allocations must stay in internal SRAM on every board. These
- * shared floors are the measured bring-up budget with the compact buffer
- * profile (static_rx=2, dynamic_rx=4, dynamic_tx=4). Only TLS/socket payload
- * heaps may use PSRAM where the board has it. */
-#define FURI_HAL_MEMORY_WIFI_CORE_MIN_FREE_INTERNAL (56U * 1024U)
-#define FURI_HAL_MEMORY_WIFI_CORE_MIN_LARGEST_INTERNAL (28U * 1024U)
+ * WiFi/lwIP cannot run entirely from PSRAM: the controller, its DMA static
+ * RX/TX buffers and the lwIP core control data need internal SRAM. On no-PSRAM
+ * boards the whole compact WiFi profile (static_rx=2, dynamic_rx=4,
+ * dynamic_tx=4) lives in SRAM. On PSRAM boards with
+ * CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP only the controller/DMA pools stay
+ * internal while dynamic RX, lwIP pools and the TX cache queue use PSRAM, so
+ * a much smaller internal floor is enough. */
+#define FURI_HAL_MEMORY_WIFI_CORE_MIN_FREE_INTERNAL_SRAM  (56U * 1024U)
+#define FURI_HAL_MEMORY_WIFI_CORE_MIN_LARGEST_INTERNAL_SRAM (28U * 1024U)
+#define FURI_HAL_MEMORY_WIFI_CORE_MIN_FREE_INTERNAL_PSRAM  (24U * 1024U)
+#define FURI_HAL_MEMORY_WIFI_CORE_MIN_LARGEST_INTERNAL_PSRAM (12U * 1024U)
+
+typedef struct {
+    size_t min_free_internal;
+    size_t min_largest_internal;
+} FuriHalMemoryWifiBudget;
+
+static inline void furi_hal_memory_wifi_budget_get(FuriHalMemoryWifiBudget* budget) {
+    if(!budget) return;
+    if(BOARD_HAS_PSRAM != 0) {
+        budget->min_free_internal = FURI_HAL_MEMORY_WIFI_CORE_MIN_FREE_INTERNAL_PSRAM;
+        budget->min_largest_internal = FURI_HAL_MEMORY_WIFI_CORE_MIN_LARGEST_INTERNAL_PSRAM;
+    } else {
+        budget->min_free_internal = FURI_HAL_MEMORY_WIFI_CORE_MIN_FREE_INTERNAL_SRAM;
+        budget->min_largest_internal = FURI_HAL_MEMORY_WIFI_CORE_MIN_LARGEST_INTERNAL_SRAM;
+    }
+}
 
 /* ---- BLE core internal-SRAM budget --------------------------------------
  * The BLE controller and its DMA pools must stay in internal SRAM on every
@@ -180,8 +200,10 @@ static inline bool furi_hal_memory_sram_has_room(size_t bytes) {
 static inline bool furi_hal_memory_wifi_core_fits_values(
     size_t free_bytes,
     size_t largest_bytes) {
-    return free_bytes >= FURI_HAL_MEMORY_WIFI_CORE_MIN_FREE_INTERNAL &&
-           largest_bytes >= FURI_HAL_MEMORY_WIFI_CORE_MIN_LARGEST_INTERNAL;
+    FuriHalMemoryWifiBudget budget;
+    furi_hal_memory_wifi_budget_get(&budget);
+    return free_bytes >= budget.min_free_internal &&
+           largest_bytes >= budget.min_largest_internal;
 }
 
 static inline bool furi_hal_memory_wifi_core_fits(void) {
@@ -189,18 +211,22 @@ static inline bool furi_hal_memory_wifi_core_fits(void) {
         furi_hal_memory_sram_free(), furi_hal_memory_sram_largest());
 }
 
-/* ---- Radio-core default-allocation mode --------------------------------
+/* ---- Radio-core ownership tracking -------------------------------------
  *
- * While a WiFi or BLE radio session owns the radio core, route plain malloc()
- * into internal SRAM using the board's shared SRAM budget. Explicit PSRAM
- * allocations (mbedTLS TLS heaps, app socket buffers behind furi_hal_psram_*)
- * are unaffected and stay in PSRAM on PSRAM boards.
+ * WiFi and BLE radio sessions are tracked with explicit per-session leases
+ * (tokens) so the memory monitor, the radio status screen and the handover
+ * event log can show who owns the shared radio. Every acquisition returns a
+ * token, and leave/recover releases exactly that token idempotently: a late or
+ * duplicate leave cannot unbalance a newer session, and a wedged/abandoned
+ * worker can have its lease released from the owner's timeout path.
  *
- * The mode is held by explicit session leases (tokens) rather than raw
- * enter/leave counts: every acquisition returns a token, and leave/recover
- * releases exactly that token idempotently. A late/duplicate leave cannot
- * unbalance a newer session, and a wedge or abandoned worker can have its
- * lease released from the owner's timeout path. */
+ * Leases do NOT change the global malloc policy. Earlier builds latched
+ * heap_caps_malloc_extmem_enable(96 KB) for the whole WiFi/BLE session, which
+ * forced almost every small allocation into internal SRAM on the T-Embed and
+ * starved apps and the radio bring-up gates. Default malloc stays on the board
+ * policy (PSRAM-first above the configured small threshold); WiFi/lwIP and
+ * NimBLE use ESP-IDF's explicit PSRAM allocation paths and DMA/ISR-critical
+ * buffers stay internal through explicit heap_caps allocations. */
 typedef enum {
     FuriHalMemoryRadioOwnerNone = 0,
     FuriHalMemoryRadioOwnerWifi,
@@ -221,8 +247,7 @@ FuriHalMemoryRadioSession furi_hal_memory_radio_core_enter(
 void furi_hal_memory_radio_core_leave(FuriHalMemoryRadioSession session);
 
 /* Release a stale/abandoned session after an owner timeout or task abandon.
- * Logs the dropped owner and remaining refcount, and restores the board
- * default allocation policy if that was the last active session. */
+ * Logs the dropped owner and remaining refcount. */
 bool furi_hal_memory_radio_core_recover(
     FuriHalMemoryRadioSession session,
     const char* reason);
@@ -240,11 +265,12 @@ void furi_hal_memory_wifi_core_leave(FuriHalMemoryRadioSession session);
 FuriHalMemoryRadioSession furi_hal_memory_ble_core_enter(const char* owner_name);
 void furi_hal_memory_ble_core_leave(FuriHalMemoryRadioSession session);
 
-/* Live snapshot of the shared radio-core heap mode for the memory monitor.
- * `pins_internal_sram` is true when the mode is actually active (PSRAM board
- * with a held WiFi/BLE session); `owner`/`owner_name` name the oldest active
- * session (the primary owner), `refcount` is the total active lease count and
- * `wifi_refcount`/`ble_refcount` are its per-radio split. */
+/* Live snapshot of the shared radio-core ownership for the memory monitor.
+ * `pins_internal_sram` is kept for UI compatibility and is false: leases no
+ * longer pin default allocations to internal SRAM. `owner`/`owner_name` name
+ * the oldest active session (the primary owner), `refcount` is the total
+ * active lease count and `wifi_refcount`/`ble_refcount` are its per-radio
+ * split. */
 typedef struct {
     bool wifi_core_active;
     bool ble_core_active;

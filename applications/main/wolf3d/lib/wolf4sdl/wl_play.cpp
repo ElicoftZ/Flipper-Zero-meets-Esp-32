@@ -32,15 +32,15 @@ static musicnames lastmusicchunk = (musicnames) 0;
 
 static int DebugOk;
 
-objtype objlist[MAXACTORS];
+EXT_RAM_BSS_ATTR objtype objlist[MAXACTORS];
 objtype *newobj, *obj, *player, *lastobj, *objfreelist, *killerobj;
 
 boolean noclip, ammocheat;
 int godmode, singlestep, extravbls = 0;
 
-byte tilemap[MAPSIZE][MAPSIZE]; // wall values only
-byte spotvis[MAPSIZE][MAPSIZE];
-objtype *actorat[MAPSIZE][MAPSIZE];
+EXT_RAM_BSS_ATTR byte tilemap[MAPSIZE][MAPSIZE]; // wall values only
+EXT_RAM_BSS_ATTR byte spotvis[MAPSIZE][MAPSIZE];
+EXT_RAM_BSS_ATTR objtype *actorat[MAPSIZE][MAPSIZE];
 
 //
 // replacing refresh manager
