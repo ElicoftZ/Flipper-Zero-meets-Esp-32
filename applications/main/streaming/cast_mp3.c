@@ -368,18 +368,14 @@ bool cast_mp3_play(const char* path) {
     d->ended = false;
     d->channels = 2;
 
-    /* Refuse cleanly when neither PSRAM nor the internal heap can hold the
-     * decoder buffers + thread stack. */
-    const bool psram_stack =
-        furi_hal_psram_gate(8 * 1024, NULL, NULL) == FuriHalPsramAvailable;
-    if(!psram_stack &&
-       (furi_hal_memory_sram_free() < 12 * 1024 ||
-        furi_hal_memory_sram_largest() <
-            8 * 1024 + 2048))
+    /* Decoder stack stays internal: MP3 playback reads SD while Wi-Fi or
+     * desktop NVS writes can overlap. */
+    if(furi_hal_memory_sram_free() < 12 * 1024 ||
+       furi_hal_memory_sram_largest() < 8 * 1024 + 2048)
         goto fail;
 
     d->playing = true;
-    d->thread = furi_thread_alloc_ex_psram("CastMp3", 8 * 1024, mp3_task, d);
+    d->thread = furi_thread_alloc_ex("CastMp3", 8 * 1024, mp3_task, d);
     if(!d->thread) goto fail;
     furi_thread_set_priority(d->thread, FuriThreadPriorityNormal);
     furi_thread_start(d->thread);

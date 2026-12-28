@@ -39,10 +39,9 @@
 #define WEBFS_REQ_BUF     1024
 #define WEBFS_PATH_MAX    240
 
-/* Bounded chunk buffer and static-task stack. PSRAM boards (T-Embed) keep the
- * HTTP worker stack and IO chunk in PSRAM; the no-PSRAM Cardputer uses the
- * smaller internal sizes below. The TCB stays in internal RAM (FreeRTOS asserts
- * on it). */
+/* IO chunk prefers PSRAM on T-Embed. The HTTP worker stack stays internal
+ * because the task reads SD and can overlap NVS/flash cache windows.
+ * The TCB stays in internal RAM (FreeRTOS asserts on it). */
 #define WEBFS_STACK_PSRAM_BYTES    (12 * 1024)
 #define WEBFS_STACK_INTERNAL_BYTES (10 * 1024)
 #define WEBFS_IO_CHUNK_PSRAM       8192
@@ -1178,24 +1177,13 @@ static bool webfs_http_start_internal(void) {
     }
 
     if(!s_http_stack) {
-        FuriHalPsramStatus psram_status = FuriHalPsramNoPsram;
-        size_t stack_bytes = 0;
-        bool stack_psram = false;
-        s_http_stack = furi_hal_psram_alloc_gate(
-            WEBFS_STACK_PSRAM_BYTES,
-            WEBFS_STACK_INTERNAL_BYTES,
-            &stack_psram,
-            &stack_bytes,
-            &psram_status);
+        const size_t stack_bytes = WEBFS_STACK_INTERNAL_BYTES;
+        s_http_stack = furi_hal_memory_alloc_internal(stack_bytes);
+        if(!s_http_stack) {
+            s_http_stack = furi_hal_memory_alloc_critical(stack_bytes);
+        }
         if(s_http_stack) {
             s_http_stack_words = stack_bytes / sizeof(StackType_t);
-            if(psram_status != FuriHalPsramAvailable) {
-                ESP_LOGW(
-                    TAG,
-                    "WebFS HTTP stack: %s; using %u B internal stack",
-                    furi_hal_psram_status_text(psram_status),
-                    (unsigned)stack_bytes);
-            }
         }
     }
     if(!s_http_tcb) {
@@ -1628,10 +1616,8 @@ bool wlan_webfs_start_sta(void) {
     wlan_hal_heap_trace(TAG, "WebFS", "sta open");
     size_t free_internal = furi_hal_memory_sram_free();
     size_t largest_internal = furi_hal_memory_sram_largest();
-    const size_t sta_min_free = furi_hal_internal_budget(
-        WEBFS_STA_MIN_FREE_INTERNAL, WEBFS_STA_PSRAM_MIN_FREE_INTERNAL);
-    const size_t sta_min_largest = furi_hal_internal_budget(
-        WEBFS_STA_MIN_LARGEST_INTERNAL, WEBFS_STA_PSRAM_MIN_LARGEST_INTERNAL);
+    const size_t sta_min_free = WEBFS_STA_MIN_FREE_INTERNAL;
+    const size_t sta_min_largest = WEBFS_STA_MIN_LARGEST_INTERNAL;
     if(free_internal < sta_min_free || largest_internal < sta_min_largest) {
         ESP_LOGW(
             TAG,

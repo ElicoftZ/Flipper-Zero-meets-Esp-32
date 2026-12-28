@@ -322,16 +322,13 @@ static void atv_scan_start(WlanApp* app) {
     view_dispatcher_switch_to_view(app->view_dispatcher, WlanAppViewLan);
 
     s_scanning = true;
-    FuriHalPsramStatus psram_status = FuriHalPsramNoPsram;
-    bool stack_psram = false;
     size_t stack_actual = 0;
     if(!s_task_stack) {
-        s_task_stack = furi_hal_psram_alloc_gate(
-            ATV_SCAN_TASK_STACK_PSRAM,
-            ATV_SCAN_TASK_STACK_INTERNAL,
-            &stack_psram,
-            &stack_actual,
-            &psram_status);
+        s_task_stack = furi_hal_memory_alloc_internal(ATV_SCAN_TASK_STACK_INTERNAL);
+        if(!s_task_stack) {
+            s_task_stack = furi_hal_memory_alloc_critical(ATV_SCAN_TASK_STACK_INTERNAL);
+        }
+        if(s_task_stack) stack_actual = ATV_SCAN_TASK_STACK_INTERNAL;
         s_task_stack_bytes = stack_actual;
     }
     if(!s_task_tcb) {

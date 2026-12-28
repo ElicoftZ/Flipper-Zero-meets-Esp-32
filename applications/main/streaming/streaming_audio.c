@@ -457,7 +457,7 @@ static bool audio_start_common(StreamingAudio* a, char* reason, size_t reason_si
     a->paused = false;
     a->ended = false;
 
-    a->thread = furi_thread_alloc_ex_psram(
+    a->thread = furi_thread_alloc_ex(
         "StreamAudio", 8 * 1024, audio_decoder_task, a);
     if(!a->thread) {
         furi_hal_speaker_pcm_stop();

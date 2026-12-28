@@ -101,7 +101,7 @@ void nfc_scanner_state_handler_try_base_pollers(NfcScanner* instance) {
         }
 
         NfcPoller* poller = nfc_poller_alloc(instance->nfc, instance->current_protocol);
-        bool protocol_detected = nfc_poller_detect(poller);
+        bool protocol_detected = poller && nfc_poller_detect(poller);
         nfc_poller_free(poller);
 
         if(protocol_detected) {
@@ -148,7 +148,7 @@ void nfc_scanner_state_handler_detect_children_protocols(NfcScanner* instance) {
     instance->current_protocol = instance->children_protocols[instance->children_protocols_idx];
 
     NfcPoller* poller = nfc_poller_alloc(instance->nfc, instance->current_protocol);
-    bool protocol_detected = nfc_poller_detect(poller);
+    bool protocol_detected = poller && nfc_poller_detect(poller);
     nfc_poller_free(poller);
 
     if(protocol_detected) {

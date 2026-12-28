@@ -216,6 +216,7 @@ static MfClassicError mf_classic_poller_cmd_execute(Nfc* nfc, MfClassicPollerCon
     poller_ctx->thread_id = furi_thread_get_current_id();
 
     NfcPoller* poller = nfc_poller_alloc(nfc, NfcProtocolMfClassic);
+    if(!poller) return MfClassicErrorNotPresent;
     nfc_poller_start_ex(poller, mf_classic_poller_cmd_callback, poller_ctx);
     furi_thread_flags_wait(MF_CLASSIC_POLLER_COMPLETE_EVENT, FuriFlagWaitAny, FuriWaitForever);
     furi_thread_flags_clear(MF_CLASSIC_POLLER_COMPLETE_EVENT);
@@ -475,6 +476,7 @@ MfClassicError
     poller_context.data.read_context.keys = *keys;
 
     NfcPoller* poller = nfc_poller_alloc(nfc, NfcProtocolMfClassic);
+    if(!poller) return MfClassicErrorNotPresent;
     nfc_poller_start(poller, mf_classic_poller_read_callback, &poller_context);
     furi_thread_flags_wait(MF_CLASSIC_POLLER_COMPLETE_EVENT, FuriFlagWaitAny, FuriWaitForever);
     furi_thread_flags_clear(MF_CLASSIC_POLLER_COMPLETE_EVENT);

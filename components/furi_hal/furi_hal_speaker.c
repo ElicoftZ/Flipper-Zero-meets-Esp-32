@@ -456,9 +456,15 @@ void furi_hal_speaker_init(void) {
     }
 #endif
 
-    /* Start the writer thread (it idles until speaker_mode != Idle) */
-    speaker_thread = furi_thread_alloc_ex_psram(
+    /* Start the writer thread (it idles until speaker_mode != Idle).
+     * The stack stays in internal RAM: this task is resident from HAL
+     * bring-up, and a desktop NVS/flash write can overlap I2S playback. */
+    speaker_thread = furi_thread_alloc_ex(
         "SpeakerWorker", SPEAKER_THREAD_STACK, speaker_writer_thread, NULL);
+    if(!speaker_thread) {
+        FURI_LOG_E(TAG, "Speaker worker stack alloc failed");
+        return;
+    }
     speaker_thread_run = true;
     furi_thread_start(speaker_thread);
 

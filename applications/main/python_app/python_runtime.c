@@ -331,12 +331,11 @@ static bool python_runtime_launch(
     }
     runtime->source = source;
 
-    /* Prefer PSRAM for the script worker stack on PSRAM boards so the 12 KB
-     * does not come out of the internal pool WiFi/BLE need; falls back to
-     * internal on the no-PSRAM Cardputer. Scripts use SD storage (SPI), not
-     * internal NVS/flash writes, so a PSRAM stack is safe here. */
+    /* Script worker stack stays internal: MicroPython imports and file I/O
+     * can overlap flash/NVS cache windows. Cardputer already used this path
+     * as the PSRAM fallback. */
     runtime->thread =
-        furi_thread_alloc_ex_psram("PythonWorker", 12 * 1024, python_worker, runtime);
+        furi_thread_alloc_ex("PythonWorker", 12 * 1024, python_worker, runtime);
     if(!runtime->thread) {
         runtime->source = NULL;
         runtime->state = PythonRunError;

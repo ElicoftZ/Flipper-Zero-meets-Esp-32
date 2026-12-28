@@ -42,6 +42,7 @@ Iso14443_3aError iso14443_3a_poller_sync_read(Nfc* nfc, Iso14443_3aData* iso1444
     poller_context.thread_id = furi_thread_get_current_id();
 
     NfcPoller* poller = nfc_poller_alloc(nfc, NfcProtocolIso14443_3a);
+    if(!poller) return Iso14443_3aErrorNotPresent;
     nfc_poller_start(poller, iso14443_3a_poller_read_callback, &poller_context);
     furi_thread_flags_wait(
         ISO14443_3A_POLLER_FLAG_COMMAND_COMPLETE, FuriFlagWaitAny, FuriWaitForever);

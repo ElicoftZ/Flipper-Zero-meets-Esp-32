@@ -511,9 +511,9 @@ bool lora_radio_start(LoraRadio* radio) {
 
     lora_radio_status_reset(radio);
 
-    /* PSRAM-first stack on T-Embed so the 6 KB radio worker does not consume
-     * the internal RAM NimBLE/WiFi need; internal on no-PSRAM Cardputer. */
-    radio->thread = furi_thread_alloc_ex_psram(
+    /* Radio worker talks SPI and can overlap settings/NVS writes, so the
+     * stack stays in internal RAM on every board. */
+    radio->thread = furi_thread_alloc_ex(
         "MeshtasicRadio", LORA_THREAD_STACK, lora_radio_thread, radio);
     if(!radio->thread) {
         /* Stack allocation failed: the caller frees the radio, which deinits

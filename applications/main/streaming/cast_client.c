@@ -20,9 +20,10 @@
 
 #define TAG "Cast"
 
-/* PSRAM boards keep the conservative 32 KB TLS session stack; the no-PSRAM
- * Cardputer uses a bounded 16 KB internal stack (mbedTLS keeps its large
- * buffers on the heap). Stack is allocated only while a cast session runs. */
+/* TLS session stack stays in internal RAM on every board. PSRAM boards used a
+ * 32 KB stack only because PSRAM was cheap; mbedTLS keeps its large buffers on
+ * the heap, so the bounded 16 KB internal stack is the live size. Allocated
+ * only while a cast session runs. */
 #define SESSION_STACK_PSRAM_BYTES    (32 * 1024)
 #define SESSION_STACK_INTERNAL_BYTES (16 * 1024)
 #define RX_BUF        2048
@@ -37,10 +38,10 @@
 #define SESSION_MIN_FREE_INTERNAL \
     (SESSION_STACK_INTERNAL_BYTES + RX_BUF + PL_BUF + 8192)
 #define SESSION_MIN_LARGEST_INTERNAL (SESSION_STACK_INTERNAL_BYTES + 2048)
-/* T-Embed (PSRAM): session stack, RX/TX buffers and TLS heap prefer PSRAM;
- * internal RAM only needs TCB/socket control blocks. */
-#define SESSION_PSRAM_MIN_FREE_INTERNAL (8 * 1024)
-#define SESSION_PSRAM_MIN_LARGEST_INTERNAL (4 * 1024)
+/* T-Embed (PSRAM): RX/TX buffers and TLS heap prefer PSRAM. The session stack
+ * and TCB stay internal. */
+#define SESSION_PSRAM_MIN_FREE_INTERNAL (SESSION_STACK_INTERNAL_BYTES + 8 * 1024)
+#define SESSION_PSRAM_MIN_LARGEST_INTERNAL (SESSION_STACK_INTERNAL_BYTES + 2048)
 
 #define NS_CONNECTION "urn:x-cast:com.google.cast.tp.connection"
 #define NS_HEARTBEAT  "urn:x-cast:com.google.cast.tp.heartbeat"
@@ -774,15 +775,12 @@ bool cast_start(
      * player back to a "Play" prompt — the session task sets it again anyway. */
     s_state = CastStateConnecting;
 
-    FuriHalPsramStatus stack_status = FuriHalPsramNoPsram;
-    bool stack_psram = false;
     size_t stack_actual = 0;
-    s_stack = furi_hal_psram_alloc_gate(
-        SESSION_STACK_PSRAM_BYTES,
-        SESSION_STACK_INTERNAL_BYTES,
-        &stack_psram,
-        &stack_actual,
-        &stack_status);
+    s_stack = furi_hal_memory_alloc_internal(SESSION_STACK_INTERNAL_BYTES);
+    if(!s_stack) {
+        s_stack = furi_hal_memory_alloc_critical(SESSION_STACK_INTERNAL_BYTES);
+    }
+    if(s_stack) stack_actual = SESSION_STACK_INTERNAL_BYTES;
     s_task_buf = furi_hal_memory_alloc_critical(sizeof(StaticTask_t));
     if(!s_stack || !stack_actual || !s_task_buf) {
         if(s_stack) furi_hal_psram_free(s_stack);

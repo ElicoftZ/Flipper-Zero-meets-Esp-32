@@ -309,11 +309,7 @@ bool cast_scan_start(bool audio_only, void (*cb)(void*), void* ctx) {
     /* Refuse cleanly instead of panicking when neither PSRAM nor the internal
      * heap can hold the scan thread stack (FuriThread's xTaskCreateStatic
      * would fail hard). */
-    const bool psram_stack =
-        furi_hal_psram_gate(CAST_SCAN_THREAD_STACK, NULL, NULL) == FuriHalPsramAvailable;
-    if(!psram_stack &&
-       furi_hal_memory_sram_largest() <
-           CAST_SCAN_THREAD_STACK + 2048) {
+    if(furi_hal_memory_sram_largest() < CAST_SCAN_THREAD_STACK + 2048) {
         g.scan_result = CastScanFailed;
         scan_set_error("Not enough RAM\nfor discovery");
         return false;
@@ -321,7 +317,7 @@ bool cast_scan_start(bool audio_only, void (*cb)(void*), void* ctx) {
 
     g.scan_busy = true;
     g.scan_thread =
-        furi_thread_alloc_ex_psram("CastScan", CAST_SCAN_THREAD_STACK, cast_scan_thread, NULL);
+        furi_thread_alloc_ex("CastScan", CAST_SCAN_THREAD_STACK, cast_scan_thread, NULL);
     if(!g.scan_thread) {
         g.scan_busy = false;
         g.scan_result = CastScanFailed;
@@ -458,16 +454,11 @@ static bool cmd_start(CastDlnaCmd cmd) {
     if(g.cmd_busy) return false;
     if(!g.have_device) return false;
     if(g.cmd_thread) cmd_join();
-    const bool psram_stack =
-        furi_hal_psram_gate(4096, NULL, NULL) == FuriHalPsramAvailable;
-    if(!psram_stack &&
-       furi_hal_memory_sram_largest() < 4096 + 2048)
-        return false;
+    if(furi_hal_memory_sram_largest() < 4096 + 2048) return false;
     g.pending_cmd = cmd;
     g.cmd_busy = true;
     g.cmd_result = false;
-    g.cmd_thread =
-        furi_thread_alloc_ex_psram("CastDlnaCmd", 4096, cmd_thread_fn, NULL);
+    g.cmd_thread = furi_thread_alloc_ex("CastDlnaCmd", 4096, cmd_thread_fn, NULL);
     if(!g.cmd_thread) {
         g.cmd_busy = false;
         return false;

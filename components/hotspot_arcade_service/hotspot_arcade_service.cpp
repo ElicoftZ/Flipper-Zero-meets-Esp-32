@@ -1529,14 +1529,10 @@ HotspotArcadeServiceResult hotspot_arcade_service_start(
     }
     state->runtime_started.store(true, std::memory_order_release);
 
-    /* Engine stack goes in PSRAM, not internal DRAM.
-     *
-     * This was the last thing standing: with the AP already up, internal DRAM
-     * was down to ~10 KB free / 7 KB largest, and an 8 KB contiguous internal
-     * stack simply was not there. PSRAM has ~5 MB free and the engine is
-     * ordinary task code -- no ISR context -- so an external stack is fine.
-     * CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY and
-     * CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM are already enabled.
+    /* Engine stack stays in internal RAM. tick_task loads game packs from
+     * storage and runs while the SoftAP is up; a PSRAM stack faults if an
+     * NVS/flash write lands in that window. Fail cleanly when the 8 KB
+     * internal stack cannot be placed.
      *
      * Must be torn down with vTaskDeleteWithCaps(), which tick_task does. */
     if(xTaskCreateWithCaps(
@@ -1546,7 +1542,7 @@ HotspotArcadeServiceResult hotspot_arcade_service_start(
            state,
            kTickTaskPriority,
            &state->tick_task,
-           MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+           MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) != pdPASS) {
         ESP_LOGE(
             kTag,
             "ha_engine task create failed (%u byte stack): internal DRAM free=%u largest=%u",

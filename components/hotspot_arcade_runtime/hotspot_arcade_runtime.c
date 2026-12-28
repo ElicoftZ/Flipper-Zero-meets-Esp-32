@@ -406,8 +406,8 @@ static HotspotArcadeRuntimeResult runtime_start_dns(void) {
     runtime.dns_socket = -1;
     portEXIT_CRITICAL(&runtime_lock);
 
-    const uint32_t dns_task_caps =
-        furi_hal_psram_available() ? MALLOC_CAP_SPIRAM : MALLOC_CAP_INTERNAL;
+    /* DNS uses lwIP sockets while the SoftAP is up. Keep the stack internal
+     * so a concurrent NVS/flash write cannot fault a PSRAM stack. */
     if(xTaskCreateWithCaps(
            runtime_dns_task,
            "HotArcDns",
@@ -415,7 +415,7 @@ static HotspotArcadeRuntimeResult runtime_start_dns(void) {
            NULL,
            4,
            &runtime.dns_task,
-           dns_task_caps) != pdPASS) {
+           MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) != pdPASS) {
         portENTER_CRITICAL(&runtime_lock);
         runtime.dns_run = false;
         portEXIT_CRITICAL(&runtime_lock);

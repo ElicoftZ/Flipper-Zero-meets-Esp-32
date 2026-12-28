@@ -402,9 +402,9 @@ bool furi_hal_spi_bus_rx(
     uint8_t* dummy =
         heap_caps_malloc(size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_DMA);
     if(!dummy) {
-        /* Fall back to the generic heap; the SPI driver can bounce external
-         * buffers through a temporary DMA buffer when internal RAM is tight. */
-        dummy = malloc(size);
+        /* DMA bounce buffers must stay in internal SRAM. A generic malloc on
+         * T-Embed can land in PSRAM, which the SPI DMA engine cannot use. */
+        dummy = heap_caps_malloc(size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     }
     if(!dummy) {
         furi_hal_spi_fill_stub_rx(buffer, size);
@@ -413,7 +413,7 @@ bool furi_hal_spi_bus_rx(
 
     memset(dummy, 0xFF, size);
     bool result = furi_hal_spi_bus_trx(handle, dummy, buffer, size, timeout);
-    free(dummy);
+    heap_caps_free(dummy);
     return result;
 }
 

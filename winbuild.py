@@ -211,6 +211,8 @@ def _merge_bin(build_dir: str, board_name: str, target: str, include_updater: bo
 
 def cmd_build(args):
     flipper_board, target, build_dir = BOARDS[args.board]
+    if args.board == "t_embed":
+        _drop_stale_t_embed_sdkconfig()
     sdkconfig_defaults = _sdkconfig_defaults_arg(flipper_board)
     sdkconfig = _sdkconfig_arg(args.board, flipper_board)
     common = f"-B {build_dir} -DFLIPPER_BOARD={flipper_board} {sdkconfig_defaults} {sdkconfig}".rstrip()
@@ -325,6 +327,26 @@ def _sdkconfig_target(path: Path):
     return m.group(1) if m else None
 
 
+def _drop_stale_t_embed_sdkconfig():
+    """ESP-IDF keeps an existing sdkconfig.t_embed even when board defaults
+    change. Drop the generated file when a defaults input is newer so T-Embed
+    memory/Wi-Fi/BLE settings actually take effect. Mirrors build.sh. """
+    generated = ("sdkconfig.t_embed", "sdkconfig.t_embed_dbg")
+    sources = (
+        REPO_ROOT / "sdkconfig.defaults",
+        REPO_ROOT / "sdkconfig.defaults.lilygo_t_embed_cc1101",
+        REPO_ROOT / "sdkconfig.defaults.lilygo_t_embed_cc1101.dbg",
+    )
+    for name in generated:
+        cfg = REPO_ROOT / name
+        if not cfg.exists():
+            continue
+        cfg_mtime = cfg.stat().st_mtime
+        if any(src.exists() and src.stat().st_mtime > cfg_mtime for src in sources):
+            print(f"Removing stale {name} (newer sdkconfig defaults)")
+            cfg.unlink()
+
+
 def _purge_stale_sdkconfig(target: str, build_dir: str):
     """Mirror build.sh: delete root sdkconfig and BUILD_DIR/sdkconfig if their
     cached CONFIG_IDF_TARGET doesn't match the target we're about to build.
@@ -367,6 +389,8 @@ def cmd_cross_build(args):
         print(f"\n=== {board} ({target}, FLIPPER_BOARD={flipper_board}) ===")
 
         _purge_stale_sdkconfig(target, build_dir)
+        if board == "t_embed":
+            _drop_stale_t_embed_sdkconfig()
 
         sdkconfig = _sdkconfig_arg(board, flipper_board)
         common = f"-B {build_dir} -DFLIPPER_BOARD={flipper_board} {_sdkconfig_defaults_arg(flipper_board)} {sdkconfig}".rstrip()

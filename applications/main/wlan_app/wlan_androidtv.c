@@ -46,9 +46,10 @@
 #define ATV_PAIR_PORT_NUM   6467
 #define ATV_REMOTE_PORT_NUM 6466
 
-/* The worker stack, protobuf message buffers and PEM scratch come from PSRAM
- * on the T-Embed. When PSRAM is absent (Cardputer) or full, the helper falls
- * back to the smaller internal sizes below. The TCB stays in internal RAM. */
+/* Protobuf message buffers and PEM scratch come from PSRAM on the T-Embed.
+ * The worker stack stays internal: the TLS session runs while Wi-Fi is up.
+ * When PSRAM is absent (Cardputer) or full, the helper falls back to the
+ * smaller internal sizes below. The TCB stays in internal RAM. */
 #define ATV_WORKER_STACK_PSRAM_BYTES (20 * 1024)
 #define ATV_WORKER_STACK_INTERNAL_BYTES (12 * 1024)
 #define ATV_MSG_MAX 1024 // framed protobuf message body cap (messages are tiny)
@@ -60,8 +61,8 @@
  * instead of failing half-way through mbedTLS setup. */
 #define ATV_MIN_FREE_INTERNAL (28 * 1024)
 #define ATV_MIN_LARGEST_INTERNAL (ATV_WORKER_STACK_INTERNAL_BYTES + 2048)
-#define ATV_PSRAM_MIN_FREE_INTERNAL (10 * 1024)
-#define ATV_PSRAM_MIN_LARGEST_INTERNAL (4 * 1024)
+#define ATV_PSRAM_MIN_FREE_INTERNAL (ATV_WORKER_STACK_INTERNAL_BYTES + 10 * 1024)
+#define ATV_PSRAM_MIN_LARGEST_INTERNAL (ATV_WORKER_STACK_INTERNAL_BYTES + 2048)
 
 // Client-cert persistence (shared across all TVs — the TV remembers our cert).
 #define ATV_DIR "/ext/wifi/androidtv"
@@ -1216,7 +1217,6 @@ WlanAndroidTv* wlan_androidtv_alloc(void) {
 
     bool rx_psram = false;
     bool tx_psram = false;
-    bool stack_psram = false;
     size_t rx_actual = 0;
     size_t tx_actual = 0;
     size_t stack_actual = 0;
@@ -1224,12 +1224,11 @@ WlanAndroidTv* wlan_androidtv_alloc(void) {
         ATV_MSG_MAX, ATV_MSG_MAX, &rx_psram, &rx_actual, &alloc_status);
     a->txbuf = furi_hal_psram_alloc_gate(
         ATV_MSG_MAX, ATV_MSG_MAX, &tx_psram, &tx_actual, &alloc_status);
-    a->stack = furi_hal_psram_alloc_gate(
-        ATV_WORKER_STACK_PSRAM_BYTES,
-        ATV_WORKER_STACK_INTERNAL_BYTES,
-        &stack_psram,
-        &stack_actual,
-        &alloc_status);
+    a->stack = furi_hal_memory_alloc_internal(ATV_WORKER_STACK_INTERNAL_BYTES);
+    if(!a->stack) {
+        a->stack = furi_hal_memory_alloc_critical(ATV_WORKER_STACK_INTERNAL_BYTES);
+    }
+    if(a->stack) stack_actual = ATV_WORKER_STACK_INTERNAL_BYTES;
     a->task_buf = furi_hal_memory_alloc_critical(sizeof(StaticTask_t));
     a->cmd_queue = xQueueCreate(2, sizeof(AtvCmdType));
     a->key_queue = xQueueCreate(16, sizeof(int));
@@ -1240,14 +1239,13 @@ WlanAndroidTv* wlan_androidtv_alloc(void) {
         return NULL;
     }
 
-    if(!rx_psram || !tx_psram || !stack_psram) {
+    if(!rx_psram || !tx_psram) {
         ESP_LOGW(
             TAG,
-            "Android TV buffers: rx %s, tx %s, stack %u B (%s)",
+            "Android TV buffers: rx %s, tx %s, stack %u B (internal)",
             rx_psram ? "PSRAM" : "internal",
             tx_psram ? "PSRAM" : "internal",
-            (unsigned)stack_actual,
-            stack_psram ? "PSRAM" : "internal");
+            (unsigned)stack_actual);
     }
 
     a->task_done = false;
