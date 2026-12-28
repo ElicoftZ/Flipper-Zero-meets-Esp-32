@@ -126,6 +126,7 @@ static NfcCommand nfc_scene_read_poller_callback_type_4_tag(NfcGenericEvent even
 }
 
 static void nfc_scene_read_on_enter_type_4_tag(NfcApp* instance) {
+    if(!instance->poller) return;
     nfc_poller_start(instance->poller, nfc_scene_read_poller_callback_type_4_tag, instance);
 }
 
@@ -206,6 +207,7 @@ static NfcCommand
 
 static void nfc_scene_write_on_enter_type_4_tag(NfcApp* instance) {
     instance->poller = nfc_poller_alloc(instance->nfc, NfcProtocolType4Tag);
+    if(!instance->poller) return;
     nfc_poller_start(instance->poller, nfc_scene_write_poller_callback_type_4_tag, instance);
     furi_string_set(instance->text_box_store, "Apply card\nto the back");
 }

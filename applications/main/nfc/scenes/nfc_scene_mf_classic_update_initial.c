@@ -87,6 +87,11 @@ void nfc_scene_mf_classic_update_initial_on_enter(void* context) {
 
     // Setup and start worker
     instance->poller = nfc_poller_alloc(instance->nfc, NfcProtocolMfClassic);
+    if(!instance->poller) {
+        dialog_message_show_not_enough_ram("NFC Update");
+        view_dispatcher_send_custom_event(instance->view_dispatcher, NfcCustomEventViewExit);
+        return;
+    }
     nfc_poller_start(instance->poller, nfc_mf_classic_update_initial_worker_callback, instance);
     nfc_blink_emulate_start(instance);
 }
@@ -113,6 +118,9 @@ bool nfc_scene_mf_classic_update_initial_on_event(void* context, SceneManagerEve
         } else if(event.event == NfcCustomEventWrongCard) {
             scene_manager_next_scene(
                 instance->scene_manager, NfcSceneMfClassicUpdateInitialWrongCard);
+            consumed = true;
+        } else if(event.event == NfcCustomEventViewExit) {
+            scene_manager_previous_scene(instance->scene_manager);
             consumed = true;
         } else if(event.event == NfcCustomEventWorkerExit) {
             if(nfc_save_shadow_file(instance)) {

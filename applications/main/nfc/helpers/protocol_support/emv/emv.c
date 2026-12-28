@@ -53,6 +53,7 @@ static NfcCommand nfc_scene_read_poller_callback_emv(NfcGenericEvent event, void
 }
 
 static void nfc_scene_read_on_enter_emv(NfcApp* instance) {
+    if(!instance->poller) return;
     nfc_poller_start(instance->poller, nfc_scene_read_poller_callback_emv, instance);
 }
 

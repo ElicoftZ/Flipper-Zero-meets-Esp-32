@@ -143,6 +143,11 @@ void nfc_scene_mf_ultralight_c_dict_attack_on_enter(void* context) {
 
     // Setup and start worker
     instance->poller = nfc_poller_alloc(instance->nfc, NfcProtocolMfUltralight);
+    if(!instance->poller) {
+        dialog_message_show_not_enough_ram("NFC Crack");
+        view_dispatcher_send_custom_event(instance->view_dispatcher, NfcCustomEventViewExit);
+        return;
+    }
     nfc_poller_start(instance->poller, nfc_mf_ultralight_c_dict_attack_worker_callback, instance);
 
     dict_attack_set_card_state(instance->dict_attack, true);
@@ -183,10 +188,16 @@ bool nfc_scene_mf_ultralight_c_dict_attack_on_event(void* context, SceneManagerE
                         DictAttackStateSystemDictInProgress);
                     nfc_scene_mf_ultralight_c_dict_attack_prepare_view(instance);
                     instance->poller = nfc_poller_alloc(instance->nfc, NfcProtocolMfUltralight);
-                    nfc_poller_start(
-                        instance->poller,
-                        nfc_mf_ultralight_c_dict_attack_worker_callback,
-                        instance);
+                    if(!instance->poller) {
+                        dialog_message_show_not_enough_ram("NFC Crack");
+                        view_dispatcher_send_custom_event(
+                            instance->view_dispatcher, NfcCustomEventViewExit);
+                    } else {
+                        nfc_poller_start(
+                            instance->poller,
+                            nfc_mf_ultralight_c_dict_attack_worker_callback,
+                            instance);
+                    }
                     consumed = true;
                 }
             } else {
@@ -216,13 +227,24 @@ bool nfc_scene_mf_ultralight_c_dict_attack_on_event(void* context, SceneManagerE
                     DictAttackStateSystemDictInProgress);
                 nfc_scene_mf_ultralight_c_dict_attack_prepare_view(instance);
                 instance->poller = nfc_poller_alloc(instance->nfc, NfcProtocolMfUltralight);
-                nfc_poller_start(
-                    instance->poller, nfc_mf_ultralight_c_dict_attack_worker_callback, instance);
+                if(!instance->poller) {
+                    dialog_message_show_not_enough_ram("NFC Crack");
+                    view_dispatcher_send_custom_event(
+                        instance->view_dispatcher, NfcCustomEventViewExit);
+                } else {
+                    nfc_poller_start(
+                        instance->poller,
+                        nfc_mf_ultralight_c_dict_attack_worker_callback,
+                        instance);
+                }
             } else {
                 notification_message(instance->notifications, &sequence_semi_success);
                 scene_manager_next_scene(instance->scene_manager, NfcSceneReadSuccess);
                 dolphin_deed(DolphinDeedNfcReadSuccess);
             }
+            consumed = true;
+        } else if(event.event == NfcCustomEventViewExit) {
+            scene_manager_previous_scene(instance->scene_manager);
             consumed = true;
         }
     } else if(event.type == SceneManagerEventTypeBack) {

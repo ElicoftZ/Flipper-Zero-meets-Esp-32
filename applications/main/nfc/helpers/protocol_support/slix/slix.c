@@ -59,6 +59,7 @@ static NfcCommand nfc_scene_read_poller_callback_slix(NfcGenericEvent event, voi
 }
 
 static void nfc_scene_read_on_enter_slix(NfcApp* instance) {
+    if(!instance->poller) return;
     nfc_poller_start(instance->poller, nfc_scene_read_poller_callback_slix, instance);
 }
 

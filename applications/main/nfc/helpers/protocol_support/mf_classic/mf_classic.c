@@ -105,6 +105,7 @@ static NfcCommand nfc_scene_read_poller_callback_mf_classic(NfcGenericEvent even
 
 static void nfc_scene_read_on_enter_mf_classic(NfcApp* instance) {
     mf_classic_key_cache_reset(instance->mfc_key_cache);
+    if(!instance->poller) return;
     nfc_poller_start(instance->poller, nfc_scene_read_poller_callback_mf_classic, instance);
 }
 
@@ -344,6 +345,7 @@ static NfcCommand
 
 static void nfc_scene_write_on_enter_mf_classic(NfcApp* instance) {
     instance->poller = nfc_poller_alloc(instance->nfc, NfcProtocolMfClassic);
+    if(!instance->poller) return;
     nfc_poller_start(instance->poller, nfc_scene_write_poller_callback_mf_classic, instance);
     furi_string_set(instance->text_box_store, "Use the source\ncard only");
 }
