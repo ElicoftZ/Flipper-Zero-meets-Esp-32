@@ -1,6 +1,7 @@
 #include "gui_i.h"
 #include <assets_icons.h>
 #include <momentum/settings.h>
+#include <furi_hal_memory.h>
 
 #define TAG "GuiSrv"
 
@@ -612,7 +613,8 @@ void gui_direct_draw_release(Gui* gui) {
 }
 
 Gui* gui_alloc(void) {
-    Gui* gui = calloc(1, sizeof(Gui));
+    Gui* gui = furi_hal_psram_calloc_prefer(1, sizeof(Gui), NULL);
+    furi_check(gui);
     // Thread ID
     gui->thread_id = furi_thread_get_current_id();
     // Allocate mutex

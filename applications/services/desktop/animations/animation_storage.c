@@ -3,6 +3,7 @@
 #include <strings.h>
 #include <flipper_format/flipper_format.h>
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <core/dangerous_defines.h>
 #include <storage/storage.h>
 #include <gui/icon_i.h>
@@ -155,9 +156,8 @@ void animation_storage_fill_animation_list(StorageAnimationList_t* animation_lis
         if(!flipper_format_read_header(file, read_string, &u32value)) break;
         if(furi_string_cmp_str(read_string, "Flipper Animation Manifest")) break;
         do {
-            storage_animation = malloc(sizeof(StorageAnimation));
+            storage_animation = furi_hal_psram_calloc_prefer(1, sizeof(StorageAnimation), NULL);
             if(!storage_animation) break;
-            memset(storage_animation, 0, sizeof(*storage_animation));
             storage_animation->external = true;
 
             if(!flipper_format_read_string(file, "Name", read_string)) break;
@@ -221,11 +221,10 @@ StorageAnimation* animation_storage_find_animation(const char* name) {
 
     /* look through external animations */
     if(!storage_animation) {
-        storage_animation = malloc(sizeof(StorageAnimation));
+        storage_animation = furi_hal_psram_calloc_prefer(1, sizeof(StorageAnimation), NULL);
         if(!storage_animation) {
             return NULL;
         }
-        memset(storage_animation, 0, sizeof(*storage_animation));
         storage_animation->external = true;
 
         bool result = false;
@@ -278,9 +277,9 @@ static void animation_storage_free_animation(BubbleAnimation** animation) {
         animation_storage_free_bubbles(*animation);
         animation_storage_free_frames(*animation);
         if((*animation)->frame_order) {
-            free((void*)(*animation)->frame_order);
+            furi_hal_psram_free((void*)(*animation)->frame_order);
         }
-        free(*animation);
+        furi_hal_psram_free(*animation);
         *animation = NULL;
     }
 }
@@ -294,7 +293,7 @@ void animation_storage_free_storage_animation(StorageAnimation** storage_animati
         if((*storage_animation)->manifest_info.name) {
             free((void*)(*storage_animation)->manifest_info.name);
         }
-        free(*storage_animation);
+        furi_hal_psram_free(*storage_animation);
     }
 
     *storage_animation = NULL;
@@ -326,11 +325,11 @@ static void animation_storage_free_frames(BubbleAnimation* animation) {
 
     for(int i = 0; i < icon->frame_count; ++i) {
         if(icon->frames[i]) {
-            free((void*)icon->frames[i]);
+            furi_hal_psram_free((void*)icon->frames[i]);
         }
     }
 
-    free((void*)icon->frames);
+    furi_hal_psram_free((void*)icon->frames);
     FURI_CONST_ASSIGN_PTR(icon->frames, NULL);
 }
 
@@ -359,7 +358,7 @@ static bool animation_storage_load_frames(
     FURI_CONST_ASSIGN(icon->frame_rate, 0);
     FURI_CONST_ASSIGN(icon->height, height);
     FURI_CONST_ASSIGN(icon->width, width);
-    icon->frames = calloc(icon->frame_count, sizeof(const uint8_t*));
+    icon->frames = furi_hal_psram_calloc_prefer(icon->frame_count, sizeof(const uint8_t*), NULL);
     if(!icon->frames) return false;
 
     bool frames_ok = false;
@@ -370,7 +369,7 @@ static bool animation_storage_load_frames(
     size_t max_filesize = ROUND_UP_TO(width, 8) * height + 1;
     Compress* frame_decoder = compress_alloc(
         CompressTypeHeatshrink, &compress_config_heatshrink_default);
-    uint8_t* decoded_frame = malloc(max_filesize - 1U);
+    uint8_t* decoded_frame = furi_hal_psram_alloc_prefer(max_filesize - 1U, NULL);
 
     for(int i = 0; decoded_frame && i < icon->frame_count; ++i) {
         frames_ok = false;
@@ -392,7 +391,7 @@ static bool animation_storage_load_frames(
                    &png_width,
                    &png_height) ||
                bitmap_size != max_filesize || png_width != width || png_height != height) {
-                free(bitmap);
+                furi_hal_psram_free(bitmap);
                 break;
             }
 
@@ -419,7 +418,8 @@ static bool animation_storage_load_frames(
 
         /* Freeze-frame cloning copies the full uncompressed size. Keep every
          * external frame zero-padded to that size even when the file is compressed. */
-        FURI_CONST_ASSIGN_PTR(icon->frames[i], calloc(1, max_filesize));
+        FURI_CONST_ASSIGN_PTR(
+            icon->frames[i], furi_hal_psram_calloc_prefer(1, max_filesize, NULL));
         if(!icon->frames[i]) {
             FURI_LOG_E(TAG, "Out of memory for \'%s\'", furi_string_get_cstr(filename));
             storage_file_close(file);
@@ -486,7 +486,7 @@ static bool animation_storage_load_frames(
 
     storage_file_free(file);
     furi_string_free(filename);
-    free(decoded_frame);
+    furi_hal_psram_free(decoded_frame);
     compress_free(frame_decoder);
 
     return frames_ok;
@@ -613,11 +613,10 @@ static bool animation_storage_load_bubbles(BubbleAnimation* animation, FlipperFo
 
 static BubbleAnimation* animation_storage_load_animation(const char* name) {
     if(!name || !*name) return NULL;
-    BubbleAnimation* animation = malloc(sizeof(BubbleAnimation));
+    BubbleAnimation* animation = furi_hal_psram_calloc_prefer(1, sizeof(BubbleAnimation), NULL);
     if(!animation) {
         return NULL;
     }
-    memset(animation, 0, sizeof(*animation));
 
     uint32_t height = 0;
     uint32_t width = 0;
@@ -681,10 +680,10 @@ static BubbleAnimation* animation_storage_load_animation(const char* name) {
             FURI_LOG_E(TAG, "Error loading animation: frames order");
             break;
         }
-        u32array = malloc(sizeof(uint32_t) * frames);
+        u32array = furi_hal_psram_alloc_prefer(sizeof(uint32_t) * frames, NULL);
         if(!u32array) break;
         if(!flipper_format_read_uint32(ff, "Frames order", u32array, frames)) break;
-        animation->frame_order = malloc(sizeof(uint8_t) * frames);
+        animation->frame_order = furi_hal_psram_alloc_prefer(sizeof(uint8_t) * frames, NULL);
         if(!animation->frame_order) break;
         for(int i = 0; i < frames; ++i) {
             FURI_CONST_ASSIGN(animation->frame_order[i], u32array[i]);
@@ -723,7 +722,7 @@ static BubbleAnimation* animation_storage_load_animation(const char* name) {
     furi_string_free(str);
     flipper_format_free(ff);
     if(u32array) {
-        free(u32array);
+        furi_hal_psram_free(u32array);
     }
 
     if(!success) animation_storage_free_animation(&animation);

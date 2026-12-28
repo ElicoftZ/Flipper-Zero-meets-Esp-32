@@ -2,6 +2,13 @@
 /* generated code, codebuild, u8g2 project */
 
 #include "u8g2.h"
+#ifdef ESP_PLATFORM
+#include <esp_attr.h>
+#else
+#ifndef EXT_RAM_BSS_ATTR
+#define EXT_RAM_BSS_ATTR
+#endif
+#endif
 
 uint8_t* u8g2_m_16_4_1(uint8_t* page_cnt) {
 #ifdef U8G2_USE_DYNAMIC_ALLOC
@@ -58,7 +65,9 @@ uint8_t* u8g2_m_16_8_f(uint8_t* page_cnt) {
     *page_cnt = 8;
     return 0;
 #else
-    static uint8_t buf[1024];
+    /* Flipper canvas uses this 128x64 buffer. It is CPU-only; the panel DMA
+     * path copies stripes separately. Keep it in PSRAM on T-Embed. */
+    static EXT_RAM_BSS_ATTR uint8_t buf[1024];
     *page_cnt = 8;
     return buf;
 #endif

@@ -2,6 +2,7 @@
 
 #include <compress.h>
 #include <furi.h>
+#include <furi_hal_memory.h>
 #include <storage/storage.h>
 
 #define SLIDESHOW_MAGIC           0x72676468
@@ -32,19 +33,19 @@ typedef struct {
 _Static_assert(sizeof(SlideshowFileHeader) == 8, "Incorrect slideshow header size");
 
 Slideshow* slideshow_alloc(void) {
-    return calloc(1, sizeof(Slideshow));
+    return furi_hal_psram_calloc_prefer(1, sizeof(Slideshow), NULL);
 }
 
 static void slideshow_reset(Slideshow* slideshow) {
-    free(slideshow->frames);
-    free(slideshow->file_data);
+    furi_hal_psram_free(slideshow->frames);
+    furi_hal_psram_free(slideshow->file_data);
     *slideshow = (Slideshow){0};
 }
 
 void slideshow_free(Slideshow* slideshow) {
     if(!slideshow) return;
     slideshow_reset(slideshow);
-    free(slideshow);
+    furi_hal_psram_free(slideshow);
 }
 
 static bool slideshow_parse(
@@ -59,7 +60,7 @@ static bool slideshow_parse(
        !header.width || header.width > SLIDESHOW_MAX_WIDTH || !header.height ||
        header.height > SLIDESHOW_MAX_HEIGHT) return false;
 
-    const uint8_t** frames = calloc(header.frame_count, sizeof(*frames));
+    const uint8_t** frames = furi_hal_psram_calloc_prefer(header.frame_count, sizeof(*frames), NULL);
     if(!frames) return false;
 
     size_t offset = sizeof(header);
@@ -67,7 +68,9 @@ static bool slideshow_parse(
     Compress* decoder = validate_frames ?
                             compress_alloc(CompressTypeHeatshrink, &compress_config_heatshrink_default) :
                             NULL;
-    uint8_t* bitmap = validate_frames ? malloc(SLIDESHOW_MAX_BITMAP_SIZE + 4) : NULL;
+    uint8_t* bitmap = validate_frames ?
+                          furi_hal_psram_alloc_prefer(SLIDESHOW_MAX_BITMAP_SIZE + 4, NULL) :
+                          NULL;
     bool valid = !validate_frames || (decoder && bitmap);
     for(uint8_t i = 0; valid && i < header.frame_count; i++) {
         if(size - offset < 2) {
@@ -100,9 +103,9 @@ static bool slideshow_parse(
         offset += frame_size;
     }
     if(decoder) compress_free(decoder);
-    free(bitmap);
+    furi_hal_psram_free(bitmap);
     if(!valid) {
-        free(frames);
+        furi_hal_psram_free(frames);
         return false;
     }
 
@@ -121,7 +124,7 @@ bool slideshow_load(Slideshow* slideshow, const char* path) {
     if(storage_file_open(file, path, FSAM_READ, FSOM_OPEN_EXISTING)) {
         const uint64_t size = storage_file_size(file);
         if(size >= sizeof(SlideshowFileHeader) && size <= UINT16_MAX) {
-            slideshow->file_data = malloc(size);
+            slideshow->file_data = furi_hal_psram_alloc_prefer(size, NULL);
             if(slideshow->file_data && storage_file_read(file, slideshow->file_data, size) == size) {
                 loaded = slideshow_parse(slideshow, slideshow->file_data, size, true);
             }

@@ -1257,12 +1257,9 @@ static void dualboot_start_worker(DualBoot* app, DualBootWork work, bool boot_af
     if(work == DualBootWorkCatalog || work == DualBootWorkDownload) {
         app->worker = NULL;
         app->worker_is_task = true;
-        FuriHalPsramStatus psram_status = FuriHalPsramNoPsram;
-        bool stack_psram = false;
-        size_t stack_actual = 0;
-        app->online_stack = furi_hal_psram_alloc_gate(
-            8192, 8192, &stack_psram, &stack_actual, &psram_status);
-        app->online_stack_bytes = stack_actual;
+        /* HTTPS/TLS may touch flash/NVS; keep this worker stack in internal RAM. */
+        app->online_stack = furi_hal_memory_alloc_critical(8192);
+        app->online_stack_bytes = app->online_stack ? 8192 : 0;
         app->online_tcb = heap_caps_malloc(
             sizeof(StaticTask_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
         if(!app->online_stack || !app->online_stack_bytes || !app->online_tcb) {
@@ -1947,8 +1944,7 @@ static bool dualboot_quick_route(DualBoot* app) {
 
 int32_t dualboot_app(void* argument) {
     if(launcher_bridge_is_hosted()) return -1;
-    DualBoot* app = heap_caps_calloc(
-        1, sizeof(DualBoot), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    DualBoot* app = furi_hal_psram_calloc_prefer(1, sizeof(DualBoot), NULL);
     if(!app) return -1;
     app->names = heap_caps_calloc(
         DUALBOOT_MAX_FIRMWARES,
