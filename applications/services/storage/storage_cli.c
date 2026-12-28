@@ -1,5 +1,6 @@
 #include <furi.h>
 #include <furi_hal.h>
+#include <furi_hal_memory.h>
 
 #include <toolbox/cli/cli_command.h>
 #include <toolbox/cli/cli_ansi.h>
@@ -189,7 +190,13 @@ static void storage_cli_read(PipeSide* pipe, FuriString* path, FuriString* args)
     if(storage_file_open(file, furi_string_get_cstr(path), FSAM_READ, FSOM_OPEN_EXISTING)) {
         const size_t buffer_size = 128;
         size_t read_size = 0;
-        uint8_t* data = malloc(buffer_size);
+        uint8_t* data = furi_hal_psram_alloc_prefer(buffer_size, NULL);
+        if(!data) {
+            storage_file_close(file);
+            storage_file_free(file);
+            furi_record_close(RECORD_STORAGE);
+            return;
+        }
 
         printf("Size: %lu\r\n", (uint32_t)storage_file_size(file));
 
@@ -201,7 +208,7 @@ static void storage_cli_read(PipeSide* pipe, FuriString* path, FuriString* args)
         } while(read_size > 0);
         printf("\r\n");
 
-        free(data);
+        furi_hal_psram_free(data);
     } else {
         storage_cli_print_error(storage_file_get_error(file));
     }
@@ -219,7 +226,12 @@ static void storage_cli_write(PipeSide* pipe, FuriString* path, FuriString* args
     File* file = storage_file_alloc(api);
 
     const size_t buffer_size = 512;
-    uint8_t* buffer = malloc(buffer_size);
+    uint8_t* buffer = furi_hal_psram_alloc_prefer(buffer_size, NULL);
+    if(!buffer) {
+        storage_file_free(file);
+        furi_record_close(RECORD_STORAGE);
+        return;
+    }
 
     if(storage_file_open(file, furi_string_get_cstr(path), FSAM_WRITE, FSOM_OPEN_APPEND)) {
         printf("Just write your text data. New line by Ctrl+Enter, exit by Ctrl+C.\r\n");
@@ -263,7 +275,7 @@ static void storage_cli_write(PipeSide* pipe, FuriString* path, FuriString* args
     }
     storage_file_close(file);
 
-    free(buffer);
+    furi_hal_psram_free(buffer);
     storage_file_free(file);
     furi_record_close(RECORD_STORAGE);
 }
@@ -283,7 +295,13 @@ static void storage_cli_read_chunks(PipeSide* pipe, FuriString* path, FuriString
         printf("Size: %llu\r\n", file_size);
 
         if(buffer_size) {
-            uint8_t* data = malloc(buffer_size);
+            uint8_t* data = furi_hal_psram_alloc_prefer(buffer_size, NULL);
+            if(!data) {
+                storage_file_close(file);
+                storage_file_free(file);
+                furi_record_close(RECORD_STORAGE);
+                return;
+            }
             while(file_size > 0) {
                 printf("\r\nReady?\r\n");
                 getchar();
@@ -294,7 +312,7 @@ static void storage_cli_read_chunks(PipeSide* pipe, FuriString* path, FuriString
                 }
                 file_size -= read_size;
             }
-            free(data);
+            furi_hal_psram_free(data);
         }
         printf("\r\n");
 
@@ -320,7 +338,13 @@ static void storage_cli_write_chunk(PipeSide* pipe, FuriString* path, FuriString
         if(storage_file_open(file, furi_string_get_cstr(path), FSAM_WRITE, FSOM_OPEN_APPEND)) {
             printf("Ready\r\n");
             const size_t buffer_size = 1024;
-            uint8_t* buffer = malloc(buffer_size);
+            uint8_t* buffer = furi_hal_psram_alloc_prefer(buffer_size, NULL);
+            if(!buffer) {
+                storage_file_close(file);
+                storage_file_free(file);
+                furi_record_close(RECORD_STORAGE);
+                return;
+            }
 
             while(need_to_read) {
                 size_t to_read_this_time = MIN(buffer_size, need_to_read);
@@ -335,7 +359,7 @@ static void storage_cli_write_chunk(PipeSide* pipe, FuriString* path, FuriString
                 need_to_read -= read_this_time;
             }
 
-            free(buffer);
+            furi_hal_psram_free(buffer);
         } else {
             storage_cli_print_error(storage_file_get_error(file));
         }

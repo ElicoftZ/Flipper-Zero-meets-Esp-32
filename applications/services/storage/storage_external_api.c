@@ -6,6 +6,7 @@
 #include <toolbox/stream/file_stream.h>
 #include <toolbox/dir_walk.h>
 #include "toolbox/path.h"
+#include <furi_hal_memory.h>
 
 #ifndef SRAM_BASE
 #define SRAM_BASE 0U
@@ -302,7 +303,8 @@ bool storage_file_copy_to_file(File* source, File* destination, size_t size) {
     furi_check(source);
     furi_check(destination);
 
-    uint8_t* buffer = malloc(FILE_BUFFER_SIZE);
+    uint8_t* buffer = furi_hal_psram_alloc_prefer(FILE_BUFFER_SIZE, NULL);
+    if(!buffer) return false;
 
     while(size) {
         uint32_t read_size = size > FILE_BUFFER_SIZE ? FILE_BUFFER_SIZE : size;
@@ -317,7 +319,7 @@ bool storage_file_copy_to_file(File* source, File* destination, size_t size) {
         size -= read_size;
     }
 
-    free(buffer);
+    furi_hal_psram_free(buffer);
     return size == 0;
 }
 

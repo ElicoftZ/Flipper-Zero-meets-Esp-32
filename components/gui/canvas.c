@@ -3,6 +3,7 @@
 
 #include <furi.h>
 #include <furi_hal.h>
+#include <furi_hal_memory.h>
 #include <momentum/settings.h>
 #include <stdint.h>
 #include <u8g2_glue.h>
@@ -17,7 +18,8 @@ const CanvasFontParameters canvas_font_params[FontTotalNumber] = {
 };
 
 Canvas* canvas_init(void) {
-    Canvas* canvas = malloc(sizeof(Canvas));
+    Canvas* canvas = furi_hal_psram_calloc_prefer(1, sizeof(Canvas), NULL);
+    furi_check(canvas);
     canvas->compress_icon = compress_icon_alloc(ICON_DECOMPRESSOR_BUFFER_SIZE);
 
     // Initialize mutex
@@ -46,7 +48,7 @@ void canvas_free(Canvas* canvas) {
     compress_icon_free(canvas->compress_icon);
     CanvasCallbackPairArray_clear(canvas->canvas_callback_pair);
     furi_mutex_free(canvas->mutex);
-    free(canvas);
+    furi_hal_psram_free(canvas);
 }
 
 static void canvas_lock(Canvas* canvas) {

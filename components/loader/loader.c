@@ -196,8 +196,8 @@ static void loader_thread_state_callback(
 // implementation
 
 static Loader* loader_alloc(void) {
-    Loader* loader = malloc(sizeof(Loader));
-    memset(loader, 0, sizeof(Loader));
+    Loader* loader = furi_hal_psram_calloc_prefer(1, sizeof(Loader), NULL);
+    furi_check(loader);
     loader->pubsub = furi_pubsub_alloc();
     loader->queue = furi_message_queue_alloc(8, sizeof(LoaderMessage));
     loader->gui = furi_record_open(RECORD_GUI);

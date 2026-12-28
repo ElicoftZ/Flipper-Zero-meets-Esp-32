@@ -5,6 +5,7 @@
 #include "storage/storage_glue.h"
 #include "storages/storage_ext.h"
 #include <assets_icons.h>
+#include <furi_hal_memory.h>
 
 #define STORAGE_TICK 1000
 
@@ -32,7 +33,8 @@ static void storage_app_sd_icon_draw_callback(Canvas* canvas, void* context) {
 }
 
 Storage* storage_app_alloc(void) {
-    Storage* app = malloc(sizeof(Storage));
+    Storage* app = furi_hal_psram_calloc_prefer(1, sizeof(Storage), NULL);
+    furi_check(app);
     app->message_queue = furi_message_queue_alloc(8, sizeof(StorageMessage));
     app->pubsub = furi_pubsub_alloc();
 

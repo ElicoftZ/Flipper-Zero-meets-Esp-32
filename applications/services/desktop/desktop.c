@@ -1,7 +1,7 @@
 #include "desktop_i.h"
 
 #include <string.h>
-#include <esp_heap_caps.h>
+#include <furi_hal_memory.h>
 
 #include <cli/cli_vcp.h>
 
@@ -90,8 +90,7 @@ static void desktop_mesh_on_result(Desktop* desktop) {
     /* pcap-Blob: kurzfristig alloziert und am Ende wieder freigegeben — der
      * Puffer wird nur für die Dauer des Empfangs gebraucht und darf dem Heap
      * nicht dauerhaft fehlen. */
-    uint8_t* blob = heap_caps_malloc(1400, MALLOC_CAP_SPIRAM);
-    if(!blob) blob = malloc(1400);
+    uint8_t* blob = furi_hal_psram_alloc_prefer(1400, NULL);
     if(!blob) return;
     uint8_t mac[MESH_MAC_LEN];
     uint8_t id = 0;
@@ -118,7 +117,7 @@ static void desktop_mesh_on_result(Desktop* desktop) {
             furi_timer_start(desktop->mesh_overlay_timer, furi_ms_to_ticks(MESH_OVERLAY_MS));
     }
 
-    free(blob);
+    furi_hal_psram_free(blob);
 }
 
 static void desktop_auto_lock_arm(Desktop*);
@@ -424,7 +423,8 @@ static void desktop_init_settings(Desktop* desktop) {
 }
 
 static Desktop* desktop_alloc(void) {
-    Desktop* desktop = malloc(sizeof(Desktop));
+    Desktop* desktop = furi_hal_psram_calloc_prefer(1, sizeof(Desktop), NULL);
+    if(!desktop) return NULL;
     memset(&desktop->settings, 0, sizeof(desktop->settings));
     desktop->settings.control_center_style = DesktopControlCenterStyleMomentum;
 
@@ -728,6 +728,7 @@ int32_t desktop_srv(void* p) {
     }
 
     Desktop* desktop = desktop_alloc();
+    furi_check(desktop);
 
     desktop_init_settings(desktop);
 

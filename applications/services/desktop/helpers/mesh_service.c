@@ -2,6 +2,7 @@
 
 #include <furi.h>
 #include <furi_hal.h>
+#include <furi_hal_memory.h>
 
 #include <string.h>
 
@@ -80,7 +81,11 @@ static struct {
     bool active;
 
     TaskHandle_t worker;
+    StaticTask_t* worker_tcb;
+    StackType_t* worker_stack;
     QueueHandle_t cmd_q;
+    StaticQueue_t* cmd_q_buf;
+    uint8_t* cmd_q_storage;
     SemaphoreHandle_t ready_sem;
     SemaphoreHandle_t done_sem;
     FuriHalMemoryRadioSession wifi_core_session;
@@ -119,6 +124,67 @@ typedef struct {
 static ResultAsm* s_result_asm = NULL;
 static ResultSlot* s_result = NULL;
 static SemaphoreHandle_t s_result_mtx = NULL;
+static StaticSemaphore_t s_ready_sem_storage;
+static StaticSemaphore_t s_done_sem_storage;
+static StaticSemaphore_t s_result_mtx_storage;
+
+#define MESH_WORKER_STACK_BYTES 4096
+
+static void mesh_kernel_release(void) {
+    if(s_svc.cmd_q) {
+        vQueueDelete(s_svc.cmd_q);
+        s_svc.cmd_q = NULL;
+    }
+    if(s_svc.ready_sem) {
+        vSemaphoreDelete(s_svc.ready_sem);
+        s_svc.ready_sem = NULL;
+    }
+    if(s_svc.done_sem) {
+        vSemaphoreDelete(s_svc.done_sem);
+        s_svc.done_sem = NULL;
+    }
+    if(s_svc.cmd_q_storage) {
+        heap_caps_free(s_svc.cmd_q_storage);
+        s_svc.cmd_q_storage = NULL;
+    }
+    if(s_svc.cmd_q_buf) {
+        heap_caps_free(s_svc.cmd_q_buf);
+        s_svc.cmd_q_buf = NULL;
+    }
+    if(s_svc.worker_stack) {
+        heap_caps_free(s_svc.worker_stack);
+        s_svc.worker_stack = NULL;
+    }
+    if(s_svc.worker_tcb) {
+        heap_caps_free(s_svc.worker_tcb);
+        s_svc.worker_tcb = NULL;
+    }
+}
+
+static bool mesh_kernel_alloc(void) {
+    mesh_kernel_release();
+
+    s_svc.cmd_q_storage = furi_hal_memory_alloc_critical(MESH_CMD_QLEN * sizeof(MeshCmd));
+    s_svc.cmd_q_buf = furi_hal_memory_alloc_critical(sizeof(StaticQueue_t));
+    s_svc.worker_stack = furi_hal_memory_alloc_critical(MESH_WORKER_STACK_BYTES);
+    s_svc.worker_tcb = furi_hal_memory_alloc_critical(sizeof(StaticTask_t));
+    if(!s_svc.cmd_q_storage || !s_svc.cmd_q_buf || !s_svc.worker_stack || !s_svc.worker_tcb) {
+        FURI_LOG_E(TAG, "mesh kernel objects need internal RAM");
+        mesh_kernel_release();
+        return false;
+    }
+
+    s_svc.cmd_q = xQueueCreateStatic(
+        MESH_CMD_QLEN, sizeof(MeshCmd), s_svc.cmd_q_storage, s_svc.cmd_q_buf);
+    s_svc.ready_sem = xSemaphoreCreateBinaryStatic(&s_ready_sem_storage);
+    s_svc.done_sem = xSemaphoreCreateBinaryStatic(&s_done_sem_storage);
+    if(!s_result_mtx) s_result_mtx = xSemaphoreCreateMutexStatic(&s_result_mtx_storage);
+    if(!s_svc.cmd_q || !s_svc.ready_sem || !s_svc.done_sem || !s_result_mtx) {
+        mesh_kernel_release();
+        return false;
+    }
+    return true;
+}
 
 /* ─────── helpers ─────── */
 
@@ -506,32 +572,41 @@ bool mesh_service_start(MeshRole role, MeshEventCallback cb, void* ctx) {
         mesh_service_stop();
     }
     if(role == MeshRoleNone) return false;
+    if(s_svc.worker) {
+        FURI_LOG_E(TAG, "mesh worker still running");
+        return false;
+    }
 
     s_svc.role = role;
     s_svc.cb = cb;
     s_svc.cb_ctx = ctx;
-    s_svc.cmd_q = xQueueCreate(MESH_CMD_QLEN, sizeof(MeshCmd));
-    s_svc.ready_sem = xSemaphoreCreateBinary();
-    s_svc.done_sem = xSemaphoreCreateBinary();
-    if(!s_result_mtx) s_result_mtx = xSemaphoreCreateMutex();
+    if(!mesh_kernel_alloc()) {
+        FURI_LOG_E(TAG, "mesh kernel alloc failed");
+        goto fail;
+    }
     /* Result-Puffer im PSRAM (nicht internes DRAM — sonst NO_MEM bei esp_wifi_init);
      * Fallback auf internes DRAM für Boards ohne PSRAM. */
     if(!s_result_asm) {
-        s_result_asm = heap_caps_calloc(1, sizeof(ResultAsm), MALLOC_CAP_SPIRAM);
-        if(!s_result_asm) s_result_asm = calloc(1, sizeof(ResultAsm));
+        s_result_asm = furi_hal_psram_calloc_prefer(1, sizeof(ResultAsm), NULL);
     }
     if(!s_result) {
-        s_result = heap_caps_calloc(1, sizeof(ResultSlot), MALLOC_CAP_SPIRAM);
-        if(!s_result) s_result = calloc(1, sizeof(ResultSlot));
+        s_result = furi_hal_psram_calloc_prefer(1, sizeof(ResultSlot), NULL);
     }
     if(s_result_asm) s_result_asm->active = false;
     if(s_result) s_result->ready = false;
     s_svc.active = true;
     s_svc.wifi_core_session = furi_hal_memory_wifi_core_enter("mesh-service");
 
-    BaseType_t ok = xTaskCreate(worker_task, "mesh_svc", 4096, NULL, 5, &s_svc.worker);
-    if(ok != pdPASS) {
-        FURI_LOG_E(TAG, "xTaskCreate failed");
+    s_svc.worker = xTaskCreateStatic(
+        worker_task,
+        "mesh_svc",
+        MESH_WORKER_STACK_BYTES / sizeof(StackType_t),
+        NULL,
+        5,
+        s_svc.worker_stack,
+        s_svc.worker_tcb);
+    if(!s_svc.worker) {
+        FURI_LOG_E(TAG, "xTaskCreateStatic failed");
         goto fail;
     }
     /* Auf Ready warten. */
@@ -551,14 +626,19 @@ bool mesh_service_start(MeshRole role, MeshEventCallback cb, void* ctx) {
     return true;
 
 fail:
+    if(s_svc.worker && s_svc.cmd_q && s_svc.done_sem) {
+        MeshCmd stop = {.kind = MeshCmdStop};
+        xQueueSend(s_svc.cmd_q, &stop, pdMS_TO_TICKS(100));
+        xSemaphoreTake(s_svc.done_sem, pdMS_TO_TICKS(3000));
+    }
     if(s_svc.wifi_core_session != FURI_HAL_MEMORY_RADIO_SESSION_NONE) {
         furi_hal_memory_wifi_core_leave(s_svc.wifi_core_session);
         s_svc.wifi_core_session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
     }
     s_svc.active = false;
-    if(s_svc.cmd_q) { vQueueDelete(s_svc.cmd_q); s_svc.cmd_q = NULL; }
-    if(s_svc.ready_sem) { vSemaphoreDelete(s_svc.ready_sem); s_svc.ready_sem = NULL; }
-    if(s_svc.done_sem) { vSemaphoreDelete(s_svc.done_sem); s_svc.done_sem = NULL; }
+    if(!s_svc.worker) {
+        mesh_kernel_release();
+    }
     s_svc.role = MeshRoleNone;
     s_svc.cb = NULL;
     s_svc.cb_ctx = NULL;
@@ -589,9 +669,11 @@ void mesh_service_stop(void) {
         s_svc.wifi_core_session = FURI_HAL_MEMORY_RADIO_SESSION_NONE;
     }
 
-    vQueueDelete(s_svc.cmd_q); s_svc.cmd_q = NULL;
-    vSemaphoreDelete(s_svc.ready_sem); s_svc.ready_sem = NULL;
-    vSemaphoreDelete(s_svc.done_sem); s_svc.done_sem = NULL;
+    if(stopped) {
+        /* Static stacks/TCBs stay live until the worker finishes vTaskDelete. */
+        furi_delay_ms(20);
+        mesh_kernel_release();
+    }
     s_svc.role = MeshRoleNone;
     s_svc.cb = NULL;
     s_svc.cb_ctx = NULL;
