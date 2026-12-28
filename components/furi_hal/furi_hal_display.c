@@ -123,6 +123,7 @@ static uint8_t margin_dim_level = 255;
 #define DISPLAY_DIM_LEVEL() ((uint8_t)255)
 #endif
 static SemaphoreHandle_t lcd_flush_done = NULL;
+static StaticSemaphore_t lcd_flush_done_buf;
 static uint8_t x_scale_lut[DISPLAY_MAX_SCALED_WIDTH];
 static uint8_t y_scale_lut[DISPLAY_MAX_SCALED_HEIGHT];
 
@@ -757,7 +758,9 @@ void furi_hal_display_init(void) {
     ESP_LOGI(TAG, "Initializing display for %s", BOARD_NAME);
     furi_hal_spi_bus_init();
     if(!lcd_flush_done) {
-        lcd_flush_done = xSemaphoreCreateBinary();
+        /* LCD completion is given from the SPI ISR, so the semaphore lives in
+         * internal RAM rather than the default heap (PSRAM on T-Embed). */
+        lcd_flush_done = xSemaphoreCreateBinaryStatic(&lcd_flush_done_buf);
         ESP_ERROR_CHECK(lcd_flush_done ? ESP_OK : ESP_ERR_NO_MEM);
     }
 

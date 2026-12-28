@@ -122,11 +122,16 @@ static uint32_t radio_core_count_locked(void) {
 }
 
 static void radio_core_heap_enable_locked(void) {
-    size_t limit = furi_hal_memory_sram_budget();
-    if(limit < FURI_HAL_MEMORY_WIFI_CORE_MIN_FREE_INTERNAL) {
-        limit = FURI_HAL_MEMORY_WIFI_CORE_MIN_FREE_INTERNAL;
-    }
-    heap_caps_malloc_extmem_enable(limit);
+    /* Leave default malloc on the idle PSRAM policy. Pinning the threshold to
+     * the 96 KB T-Embed SRAM budget forced almost every allocation into
+     * internal RAM for the whole radio session. Wi-Fi/lwIP/controller paths
+     * that must stay internal already use explicit heap_caps. Cardputer has
+     * no PSRAM, so this call is a no-op there either way. */
+    size_t restore = 0;
+#if defined(CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL)
+    restore = CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL;
+#endif
+    heap_caps_malloc_extmem_enable(restore);
     s_radio_core_heap_pinned = true;
 }
 
