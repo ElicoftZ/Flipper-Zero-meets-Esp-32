@@ -56,6 +56,10 @@ FelicaError felica_poller_sync_read(Nfc* nfc, FelicaData* data, const FelicaCard
     poller_context.thread_id = furi_thread_get_current_id();
     poller_context.data.data = felica_alloc();
     NfcPoller* poller = nfc_poller_alloc(nfc, NfcProtocolFelica);
+    if(!poller) {
+        felica_free(poller_context.data.data);
+        return FelicaErrorNotPresent;
+    }
     nfc_poller_start(poller, felica_poller_read_callback, &poller_context);
     furi_thread_flags_wait(FELICA_POLLER_FLAG_COMMAND_COMPLETE, FuriFlagWaitAny, FuriWaitForever);
     furi_thread_flags_clear(FELICA_POLLER_FLAG_COMMAND_COMPLETE);

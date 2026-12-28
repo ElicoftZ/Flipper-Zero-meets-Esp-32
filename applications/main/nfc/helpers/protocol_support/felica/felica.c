@@ -75,6 +75,7 @@ static NfcCommand nfc_scene_read_poller_callback_felica(NfcGenericEvent event, v
 
 static void nfc_scene_read_on_enter_felica(NfcApp* instance) {
     nfc_unlock_helper_setup_from_state(instance);
+    if(!instance->poller) return;
     nfc_poller_start(instance->poller, nfc_scene_read_poller_callback_felica, instance);
 }
 

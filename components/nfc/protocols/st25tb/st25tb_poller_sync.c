@@ -98,6 +98,7 @@ static St25tbError st25tb_poller_cmd_execute(Nfc* nfc, St25tbPollerSyncContext* 
     poller_ctx->thread_id = furi_thread_get_current_id();
 
     NfcPoller* poller = nfc_poller_alloc(nfc, NfcProtocolSt25tb);
+    if(!poller) return St25tbErrorNotPresent;
     nfc_poller_start(poller, st25tb_poller_cmd_callback, poller_ctx);
     furi_thread_flags_wait(ST25TB_POLLER_FLAG_COMMAND_COMPLETE, FuriFlagWaitAny, FuriWaitForever);
     furi_thread_flags_clear(ST25TB_POLLER_FLAG_COMMAND_COMPLETE);
@@ -203,6 +204,7 @@ St25tbError st25tb_poller_sync_read(Nfc* nfc, St25tbData* data) {
     };
 
     NfcPoller* poller = nfc_poller_alloc(nfc, NfcProtocolSt25tb);
+    if(!poller) return St25tbErrorNotPresent;
     nfc_poller_start(poller, nfc_scene_read_poller_callback_st25tb, &poller_context);
     furi_thread_flags_wait(ST25TB_POLLER_FLAG_COMMAND_COMPLETE, FuriFlagWaitAny, FuriWaitForever);
     furi_thread_flags_clear(ST25TB_POLLER_FLAG_COMMAND_COMPLETE);

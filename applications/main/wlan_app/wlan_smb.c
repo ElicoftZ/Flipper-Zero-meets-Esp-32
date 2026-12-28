@@ -33,10 +33,11 @@
 
 #define TAG "WlanSmb"
 
-// The worker stack, listing table, recursive snapshot and download chunk all
-// come from PSRAM on the T-Embed. When PSRAM is absent (Cardputer) or full, the
-// same helper falls back to the smaller internal sizes below. The TCB/queue
-// stay in internal RAM (FreeRTOS touches them from ISR context).
+// Listing table, recursive snapshot and download chunk come from PSRAM on the
+// T-Embed. The worker stack stays in internal RAM: SMB reads SD and can overlap
+// an NVS/flash cache window. When PSRAM is absent (Cardputer) or full, the
+// helper falls back to the smaller internal sizes below. The TCB/queue stay in
+// internal RAM (FreeRTOS touches them from ISR context).
 #define WLAN_SMB_WORKER_STACK_PSRAM (32 * 1024)
 #define WLAN_SMB_WORKER_STACK_INTERNAL (24 * 1024)
 #define WLAN_SMB_DL_CHUNK_PSRAM (32 * 1024)
@@ -859,8 +860,9 @@ WlanSmb* wlan_smb_alloc(void) {
                            WLAN_SMB_DL_CHUNK_PSRAM, NULL, NULL) == FuriHalPsramAvailable;
     size_t free_internal = furi_hal_memory_sram_free();
     size_t largest_internal = furi_hal_memory_sram_largest();
-    size_t min_free = psram ? WLAN_SMB_MIN_FREE_PSRAM : WLAN_SMB_MIN_FREE_INTERNAL;
-    size_t min_largest = psram ? WLAN_SMB_MIN_LARGEST_PSRAM : internal_min_largest;
+    size_t min_free = psram ? (WLAN_SMB_MIN_FREE_PSRAM + WLAN_SMB_WORKER_STACK_INTERNAL) :
+                              WLAN_SMB_MIN_FREE_INTERNAL;
+    size_t min_largest = internal_min_largest;
     if(free_internal < min_free || largest_internal < min_largest) {
         if(largest_internal < min_largest) {
             snprintf(
@@ -906,15 +908,11 @@ WlanSmb* wlan_smb_alloc(void) {
         &chunk_actual);
     s->chunk_size = chunk_actual;
 
-    bool stack_psram = false;
-    size_t stack_actual = 0;
-    s->stack = smb_alloc_sized(
-        WLAN_SMB_WORKER_STACK_PSRAM,
-        WLAN_SMB_WORKER_STACK_INTERNAL,
-        psram,
-        &stack_psram,
-        &stack_actual);
-    s->stack_bytes = stack_actual;
+    s->stack = furi_hal_memory_alloc_internal(WLAN_SMB_WORKER_STACK_INTERNAL);
+    if(!s->stack) {
+        s->stack = furi_hal_memory_alloc_critical(WLAN_SMB_WORKER_STACK_INTERNAL);
+    }
+    s->stack_bytes = s->stack ? WLAN_SMB_WORKER_STACK_INTERNAL : 0;
     s->task_buf = furi_hal_memory_alloc_critical(sizeof(StaticTask_t));
     s->cmd_queue = xQueueCreate(2, sizeof(SmbCmdType));
 
@@ -925,14 +923,12 @@ WlanSmb* wlan_smb_alloc(void) {
         return NULL;
     }
 
-    if(!chunk_psram || !stack_psram) {
+    if(!chunk_psram) {
         ESP_LOGW(
             TAG,
-            "SMB buffers: chunk %u B (%s), stack %u B (%s)",
+            "SMB buffers: chunk %u B (internal), stack %u B (internal)",
             (unsigned)s->chunk_size,
-            chunk_psram ? "PSRAM" : "internal",
-            (unsigned)s->stack_bytes,
-            stack_psram ? "PSRAM" : "internal");
+            (unsigned)s->stack_bytes);
     }
 
     s->task = xTaskCreateStaticPinnedToCore(

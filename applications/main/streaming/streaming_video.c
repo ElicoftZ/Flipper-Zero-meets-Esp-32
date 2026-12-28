@@ -351,7 +351,7 @@ bool streaming_video_start(
     }
 
     v->running = true;
-    v->thread = furi_thread_alloc_ex_psram("StreamVideo", 12 * 1024, video_task, v);
+    v->thread = furi_thread_alloc_ex("StreamVideo", 12 * 1024, video_task, v);
     if(!v->thread) {
         stream_h264_free(v->h264);
         furi_hal_psram_free(v->nal_buf);

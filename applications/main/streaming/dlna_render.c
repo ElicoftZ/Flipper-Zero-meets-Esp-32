@@ -18,10 +18,10 @@
 
 #define TAG "DlnaRender"
 
-/* The file server runs on a dedicated static task. PSRAM boards (T-Embed)
- * keep the worker stack and 32 KB copy chunk in PSRAM; the no-PSRAM Cardputer
- * (or a T-Embed with PSRAM exhausted) uses the smaller internal sizes below.
- * The TCB stays in internal RAM. */
+/* The file server runs on a dedicated static task. The worker stack stays in
+ * internal RAM because it reads SD while Wi-Fi is up. The 32 KB copy chunk
+ * prefers PSRAM on T-Embed; the no-PSRAM Cardputer uses the smaller internal
+ * sizes below. The TCB stays in internal RAM. */
 #define HTTPD_STACK_PSRAM_BYTES    (16 * 1024)
 #define HTTPD_STACK_INTERNAL_BYTES (10 * 1024)
 #define HTTPD_IO_CHUNK_PSRAM       (32 * 1024)
@@ -33,10 +33,9 @@
  * for streaming" instead of failing half-way. */
 #define HTTPD_MIN_FREE_INTERNAL    (HTTPD_STACK_INTERNAL_BYTES + 6 * 1024)
 #define HTTPD_MIN_LARGEST_INTERNAL (HTTPD_STACK_INTERNAL_BYTES + 2048)
-/* T-Embed (PSRAM): stack and IO chunk are PSRAM-first; internal RAM only holds
- * the TCB and socket structures. */
-#define HTTPD_PSRAM_MIN_FREE_INTERNAL (8 * 1024)
-#define HTTPD_PSRAM_MIN_LARGEST_INTERNAL (4 * 1024)
+/* T-Embed (PSRAM): IO chunk is PSRAM-first. Stack and TCB stay internal. */
+#define HTTPD_PSRAM_MIN_FREE_INTERNAL (HTTPD_STACK_INTERNAL_BYTES + 6 * 1024)
+#define HTTPD_PSRAM_MIN_LARGEST_INTERNAL (HTTPD_STACK_INTERNAL_BYTES + 2048)
 
 /* ---- served-file state (guarded by mutex) ---- */
 static FuriMutex* s_file_mtx = NULL;
@@ -417,15 +416,12 @@ bool dlna_render_httpd_start(uint32_t local_ip) {
 
     s_httpd_run = true;
 
-    FuriHalPsramStatus stack_status = FuriHalPsramNoPsram;
-    bool stack_psram = false;
     size_t stack_actual = 0;
-    s_httpd_stack = furi_hal_psram_alloc_gate(
-        HTTPD_STACK_PSRAM_BYTES,
-        HTTPD_STACK_INTERNAL_BYTES,
-        &stack_psram,
-        &stack_actual,
-        &stack_status);
+    s_httpd_stack = furi_hal_memory_alloc_internal(HTTPD_STACK_INTERNAL_BYTES);
+    if(!s_httpd_stack) {
+        s_httpd_stack = furi_hal_memory_alloc_critical(HTTPD_STACK_INTERNAL_BYTES);
+    }
+    if(s_httpd_stack) stack_actual = HTTPD_STACK_INTERNAL_BYTES;
     s_httpd_stack_words = stack_actual / sizeof(StackType_t);
     s_httpd_buf = furi_hal_memory_alloc_critical(sizeof(StaticTask_t));
     if(!s_httpd_stack || !s_httpd_stack_words || !s_httpd_buf) {

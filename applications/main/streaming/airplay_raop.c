@@ -42,10 +42,10 @@
  * shows "Not enough RAM" on screen instead of failing half-way. */
 #define RAOP_MIN_FREE_INTERNAL    (SENDER_STACK_INTERNAL_BYTES + 10 * 1024)
 #define RAOP_MIN_LARGEST_INTERNAL (SENDER_STACK_INTERNAL_BYTES + 1024)
-/* T-Embed (PSRAM): sender stack, ring and scratch are PSRAM-first; internal
- * RAM only needs the TCB and small socket/task control blocks. */
-#define RAOP_PSRAM_MIN_FREE_INTERNAL (8 * 1024)
-#define RAOP_PSRAM_MIN_LARGEST_INTERNAL (4 * 1024)
+/* T-Embed (PSRAM): ring and scratch stay PSRAM-first. The sender stack is
+ * internal because the task runs while Wi-Fi is up and can overlap NVS. */
+#define RAOP_PSRAM_MIN_FREE_INTERNAL (SENDER_STACK_INTERNAL_BYTES + 8 * 1024)
+#define RAOP_PSRAM_MIN_LARGEST_INTERNAL (SENDER_STACK_INTERNAL_BYTES + 1024)
 
 /* Small request scratch kept off the task stack (single sender task, no
  * reentry). PSRAM on PSRAM boards, static .bss on no-PSRAM boards. */
@@ -788,8 +788,7 @@ bool airplay_raop_start(uint32_t receiver_ip, uint16_t rtsp_port, uint32_t local
     s_client_instance[16] = '\0';
 
     /* bounded buffers: ring (PSRAM-first, smaller internal fallback) and
-     * scratch buffers. The TCB remains internal; the sender stack is
-     * PSRAM-first with a 12 KB internal fallback. */
+     * scratch buffers. The TCB and sender stack stay in internal RAM. */
     FuriHalPsramStatus psram_status = FuriHalPsramNoPsram;
     bool used_psram = false;
     size_t actual_bytes = 0;
@@ -820,15 +819,13 @@ bool airplay_raop_start(uint32_t receiver_ip, uint16_t rtsp_port, uint32_t local
     if(!s_rb_mtx) s_rb_mtx = furi_mutex_alloc(FuriMutexTypeNormal);
     if(!s_rb_mtx) goto fail;
 
-    /* sender task: PSRAM-first stack + internal TCB */
-    bool stack_psram = false;
+    /* sender task: internal stack + internal TCB */
     size_t stack_actual = 0;
-    s_task_stack = furi_hal_psram_alloc_gate(
-        SENDER_STACK_PSRAM_BYTES,
-        SENDER_STACK_INTERNAL_BYTES,
-        &stack_psram,
-        &stack_actual,
-        &psram_status);
+    s_task_stack = furi_hal_memory_alloc_internal(SENDER_STACK_INTERNAL_BYTES);
+    if(!s_task_stack) {
+        s_task_stack = furi_hal_memory_alloc_critical(SENDER_STACK_INTERNAL_BYTES);
+    }
+    if(s_task_stack) stack_actual = SENDER_STACK_INTERNAL_BYTES;
     s_task_buf = furi_hal_memory_alloc_critical(sizeof(StaticTask_t));
     if(!s_task_stack || !stack_actual || !s_task_buf) {
         ESP_LOGE(TAG, "stack alloc failed");

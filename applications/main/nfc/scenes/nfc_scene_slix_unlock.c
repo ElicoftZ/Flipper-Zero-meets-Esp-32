@@ -38,6 +38,11 @@ void nfc_scene_slix_unlock_on_enter(void* context) {
     notification_message(instance->notifications, &sequence_blink_start_yellow);
 
     instance->poller = nfc_poller_alloc(instance->nfc, NfcProtocolSlix);
+    if(!instance->poller) {
+        dialog_message_show_not_enough_ram("NFC Unlock");
+        view_dispatcher_send_custom_event(instance->view_dispatcher, NfcCustomEventViewExit);
+        return;
+    }
     nfc_poller_start(instance->poller, nfc_scene_slix_unlock_worker_callback, instance);
 }
 
@@ -53,6 +58,9 @@ bool nfc_scene_slix_unlock_on_event(void* context, SceneManagerEvent event) {
             notification_message(instance->notifications, &sequence_success);
             scene_manager_next_scene(instance->scene_manager, NfcSceneSlixUnlockSuccess);
             consumed = true;
+        } else if(event.event == NfcCustomEventViewExit) {
+            consumed = scene_manager_search_and_switch_to_previous_scene(
+                instance->scene_manager, NfcSceneSlixUnlockMenu);
         }
     } else if(event.type == SceneManagerEventTypeBack) {
         consumed = scene_manager_search_and_switch_to_previous_scene(

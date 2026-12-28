@@ -3,6 +3,7 @@
 #include <protocols/nfc_poller_defs.h>
 
 #include <furi.h>
+#include <string.h>
 
 #define TAG "NfcPoller"
 
@@ -41,10 +42,12 @@ struct NfcPoller {
     void* context;
 };
 
-static void nfc_poller_list_alloc(NfcPoller* instance) {
+static bool nfc_poller_list_alloc(NfcPoller* instance) {
     instance->list.head = malloc(sizeof(NfcPollerListElement));
+    if(!instance->list.head) return false;
     instance->list.head->protocol = instance->protocol;
     instance->list.head->poller_api = nfc_pollers_api[instance->protocol];
+    instance->list.head->poller = NULL;
     instance->list.head->child = NULL;
     instance->list.tail = instance->list.head;
 
@@ -53,6 +56,7 @@ static void nfc_poller_list_alloc(NfcPoller* instance) {
         if(parent_protocol == NfcProtocolInvalid) break;
 
         NfcPollerListElement* parent = malloc(sizeof(NfcPollerListElement));
+        if(!parent) return false;
         memset(parent, 0, sizeof(*parent));
         parent->protocol = parent_protocol;
         parent->poller_api = nfc_pollers_api[parent_protocol];
@@ -78,9 +82,12 @@ static void nfc_poller_list_alloc(NfcPoller* instance) {
 
         iter = iter->child;
     } while(true);
+
+    return instance->list.tail && instance->list.tail->poller;
 }
 
 static void nfc_poller_list_free(NfcPoller* instance) {
+    if(!instance->list.head) return;
     do {
         if(instance->list.head->poller) {
             instance->list.head->poller_api->free(instance->list.head->poller);
@@ -90,6 +97,8 @@ static void nfc_poller_list_free(NfcPoller* instance) {
         if(child == NULL) break;
         instance->list.head = child;
     } while(true);
+    instance->list.head = NULL;
+    instance->list.tail = NULL;
 }
 
 NfcPoller* nfc_poller_alloc(Nfc* nfc, NfcProtocol protocol) {
@@ -97,19 +106,26 @@ NfcPoller* nfc_poller_alloc(Nfc* nfc, NfcProtocol protocol) {
     furi_check(protocol < NfcProtocolNum);
 
     NfcPoller* instance = malloc(sizeof(NfcPoller));
+    if(!instance) return NULL;
     instance->session_state = NfcPollerSessionStateIdle;
     instance->nfc = nfc;
     instance->protocol = protocol;
+    instance->list.head = NULL;
+    instance->list.tail = NULL;
     /* Only a protocol chain that actually reaches its tail sets this; a detect
      * that never got there must report "not present", not malloc leftovers. */
     instance->protocol_detected = false;
-    nfc_poller_list_alloc(instance);
+    if(!nfc_poller_list_alloc(instance)) {
+        nfc_poller_list_free(instance);
+        free(instance);
+        return NULL;
+    }
 
     return instance;
 }
 
 void nfc_poller_free(NfcPoller* instance) {
-    furi_check(instance);
+    if(!instance) return;
 
     nfc_poller_list_free(instance);
     free(instance);
@@ -141,12 +157,12 @@ static NfcCommand nfc_poller_start_callback(NfcEvent event, void* context) {
 }
 
 void nfc_poller_start(NfcPoller* instance, NfcGenericCallback callback, void* context) {
-    furi_check(instance);
+    if(!instance) return;
     furi_check(callback);
     furi_check(instance->session_state == NfcPollerSessionStateIdle);
 
     NfcPollerListElement* tail_poller = instance->list.tail;
-    if(!tail_poller->poller) return;
+    if(!tail_poller || !tail_poller->poller) return;
     tail_poller->poller_api->set_callback(tail_poller->poller, callback, context);
 
     instance->session_state = NfcPollerSessionStateActive;
@@ -204,9 +220,10 @@ static NfcCommand nfc_poller_start_ex_head_callback(NfcEvent event, void* contex
 }
 
 void nfc_poller_start_ex(NfcPoller* instance, NfcGenericCallbackEx callback, void* context) {
-    furi_check(instance);
+    if(!instance) return;
     furi_check(callback);
     furi_check(instance->session_state == NfcPollerSessionStateIdle);
+    if(!instance->list.tail || !instance->list.tail->poller) return;
 
     instance->callback = callback;
     instance->context = context;
@@ -217,6 +234,7 @@ void nfc_poller_start_ex(NfcPoller* instance, NfcGenericCallbackEx callback, voi
         while(iter->protocol != parent_protocol)
             iter = iter->child;
 
+        if(!iter->poller) return;
         iter->poller_api->set_callback(iter->poller, nfc_poller_start_ex_tail_callback, instance);
     }
 
@@ -225,7 +243,7 @@ void nfc_poller_start_ex(NfcPoller* instance, NfcGenericCallbackEx callback, voi
 }
 
 void nfc_poller_stop(NfcPoller* instance) {
-    furi_check(instance);
+    if(!instance) return;
     furi_check(instance->nfc);
 
     instance->session_state = NfcPollerSessionStateStopRequest;
@@ -263,6 +281,10 @@ static NfcCommand nfc_poller_detect_head_callback(NfcEvent event, void* context)
     };
 
     if(event.type == NfcEventTypePollerReady) {
+        if(!head_poller || !head_poller->poller || !tail_poller || !tail_poller->poller) {
+            instance->session_state = NfcPollerSessionStateStopRequest;
+            return NfcCommandStop;
+        }
         if(tail_poller == head_poller) {
             instance->protocol_detected =
                 tail_poller->poller_api->detect(poller_event, tail_poller->poller);
@@ -278,7 +300,7 @@ static NfcCommand nfc_poller_detect_head_callback(NfcEvent event, void* context)
 }
 
 bool nfc_poller_detect(NfcPoller* instance) {
-    furi_check(instance);
+    if(!instance) return false;
     furi_check(instance->session_state == NfcPollerSessionStateIdle);
 
     instance->session_state = NfcPollerSessionStateActive;
@@ -288,10 +310,18 @@ bool nfc_poller_detect(NfcPoller* instance) {
     instance->protocol_detected = false;
     NfcPollerListElement* tail_poller = instance->list.tail;
     NfcPollerListElement* iter = instance->list.head;
+    if(!tail_poller || !tail_poller->poller || !iter || !iter->poller) {
+        instance->session_state = NfcPollerSessionStateIdle;
+        return false;
+    }
 
     if(tail_poller != instance->list.head) {
         while(iter->child != tail_poller)
             iter = iter->child;
+        if(!iter->poller) {
+            instance->session_state = NfcPollerSessionStateIdle;
+            return false;
+        }
         iter->poller_api->set_callback(iter->poller, nfc_poller_detect_tail_callback, instance);
     }
 

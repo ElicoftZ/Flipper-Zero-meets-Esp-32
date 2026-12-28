@@ -56,6 +56,7 @@ static NfcCommand nfc_scene_read_poller_callback_iso15693_3(NfcGenericEvent even
 
 static void nfc_scene_read_on_enter_iso15693_3(NfcApp* instance) {
     UNUSED(instance);
+    if(!instance->poller) return;
     nfc_poller_start(instance->poller, nfc_scene_read_poller_callback_iso15693_3, instance);
 }
 

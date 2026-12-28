@@ -108,6 +108,7 @@ static MfUltralightError
     poller_ctx->thread_id = furi_thread_get_current_id();
 
     NfcPoller* poller = nfc_poller_alloc(nfc, NfcProtocolMfUltralight);
+    if(!poller) return MfUltralightErrorNotPresent;
     nfc_poller_start_ex(poller, mf_ultralight_poller_cmd_callback, poller_ctx);
     furi_thread_flags_wait(MF_ULTRALIGHT_POLLER_COMPLETE_EVENT, FuriFlagWaitAny, FuriWaitForever);
     furi_thread_flags_clear(MF_ULTRALIGHT_POLLER_COMPLETE_EVENT);
@@ -286,6 +287,10 @@ MfUltralightError mf_ultralight_poller_sync_read_card(
     poller_context.auth_context = auth_context;
 
     NfcPoller* poller = nfc_poller_alloc(nfc, NfcProtocolMfUltralight);
+    if(!poller) {
+        mf_ultralight_free(poller_context.data.data);
+        return MfUltralightErrorNotPresent;
+    }
     nfc_poller_start(poller, mf_ultralight_poller_read_callback, &poller_context);
     furi_thread_flags_wait(MF_ULTRALIGHT_POLLER_COMPLETE_EVENT, FuriFlagWaitAny, FuriWaitForever);
     furi_thread_flags_clear(MF_ULTRALIGHT_POLLER_COMPLETE_EVENT);

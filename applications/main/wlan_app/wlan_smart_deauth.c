@@ -346,17 +346,12 @@ bool wlan_smart_deauth_start(struct WlanApp* app) {
     s_running = true;
     s_status = WlanSmartDeauthStatusRunning;
 
-    FuriHalPsramStatus psram_status = FuriHalPsramNoPsram;
     if(!s_task_stack) {
-        bool stack_psram = false;
-        size_t stack_actual = 0;
-        s_task_stack = furi_hal_psram_alloc_gate(
-            SD_TASK_STACK_PSRAM_BYTES,
-            SD_TASK_STACK_INTERNAL_BYTES,
-            &stack_psram,
-            &stack_actual,
-            &psram_status);
-        s_task_stack_bytes = stack_actual;
+        s_task_stack = furi_hal_memory_alloc_internal(SD_TASK_STACK_INTERNAL_BYTES);
+        if(!s_task_stack) {
+            s_task_stack = furi_hal_memory_alloc_critical(SD_TASK_STACK_INTERNAL_BYTES);
+        }
+        s_task_stack_bytes = s_task_stack ? SD_TASK_STACK_INTERNAL_BYTES : 0;
     }
     if(!s_task_tcb) {
         s_task_tcb = furi_hal_memory_alloc_critical(sizeof(StaticTask_t));

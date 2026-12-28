@@ -47,6 +47,7 @@ static NfcCommand nfc_scene_read_poller_callback_st25tb(NfcGenericEvent event, v
 }
 
 static void nfc_scene_read_on_enter_st25tb(NfcApp* instance) {
+    if(!instance->poller) return;
     nfc_poller_start(instance->poller, nfc_scene_read_poller_callback_st25tb, instance);
 }
 

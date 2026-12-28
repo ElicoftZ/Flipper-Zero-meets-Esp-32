@@ -61,6 +61,7 @@ static NfcCommand nfc_scene_read_poller_callback_ntag4xx(NfcGenericEvent event, 
 }
 
 static void nfc_scene_read_on_enter_ntag4xx(NfcApp* instance) {
+    if(!instance->poller) return;
     nfc_poller_start(instance->poller, nfc_scene_read_poller_callback_ntag4xx, instance);
 }
 

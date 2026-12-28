@@ -456,12 +456,23 @@ static void nfc_protocol_support_read_build_view(NfcApp* instance) {
     view_dispatcher_switch_to_view(instance->view_dispatcher, NfcViewWidget);
 }
 
-static void nfc_protocol_support_read_start_pn532(NfcApp* instance) {
+static bool nfc_protocol_support_poller_oom(NfcApp* instance, const char* title) {
+    dialog_message_show_not_enough_ram(title);
+    view_dispatcher_send_custom_event(instance->view_dispatcher, NfcCustomEventViewExit);
+    return false;
+}
+
+static bool nfc_protocol_support_read_start_pn532(NfcApp* instance) {
     const NfcProtocol protocol = nfc_detected_protocols_get_selected(instance->detected_protocols);
     instance->poller = nfc_poller_alloc(instance->nfc, protocol);
+    if(!instance->poller) {
+        s_chrd.pn532_started = false;
+        return nfc_protocol_support_poller_oom(instance, "NFC Read");
+    }
     // Start poller with the appropriate callback
     nfc_protocol_support_get(protocol, instance)->scene_read.on_enter(instance);
     s_chrd.pn532_started = true;
+    return true;
 }
 
 static void nfc_protocol_support_scene_read_on_enter(NfcApp* instance) {
@@ -485,8 +496,8 @@ static void nfc_protocol_support_scene_read_on_enter(NfcApp* instance) {
         if(chameleon_is_connected()) {
             s_chrd.pn532_started = false;
             nfc_protocol_support_chameleon_read_worker_start(instance);
-        } else {
-            nfc_protocol_support_read_start_pn532(instance);
+        } else if(!nfc_protocol_support_read_start_pn532(instance)) {
+            return;
         }
     } else {
         popup_set_header(instance->popup, "Don't move", 85, 27, AlignCenter, AlignTop);
@@ -495,7 +506,9 @@ static void nfc_protocol_support_scene_read_on_enter(NfcApp* instance) {
         s_read_failed = false;
         popup_set_text(instance->popup, s_read_backend, 85, 45, AlignCenter, AlignTop);
         view_dispatcher_switch_to_view(instance->view_dispatcher, NfcViewPopup);
-        nfc_protocol_support_read_start_pn532(instance);
+        if(!nfc_protocol_support_read_start_pn532(instance)) {
+            return;
+        }
         nfc_protocol_support_read_timer_start(instance);
     }
 
@@ -541,6 +554,10 @@ static bool nfc_protocol_support_scene_read_on_event(NfcApp* instance, SceneMana
             nfc_protocol_support_chameleon_read_worker_stop();
             nfc_protocol_support_read_build_view(instance);
             nfc_protocol_support_read_start_pn532(instance);
+            consumed = true;
+        } else if(event.event == NfcCustomEventViewExit) {
+            nfc_protocol_support_read_timer_stop();
+            scene_manager_previous_scene(instance->scene_manager);
             consumed = true;
         } else if(event.event == NfcCustomEventChameleonCardRead) {
             notification_message(instance->notifications, &sequence_success);
@@ -1623,6 +1640,11 @@ static void nfc_protocol_support_scene_write_on_enter(NfcApp* instance) {
     } else {
         // instance->poller is allocated in the respective on_enter() handler
         nfc_protocol_support_get(protocol, instance)->scene_write.on_enter(instance);
+        if(!instance->poller) {
+            s_chwr.pn532_started = false;
+            nfc_protocol_support_poller_oom(instance, "NFC Write");
+            return;
+        }
         s_chwr.pn532_started = true;
     }
 
@@ -1672,7 +1694,12 @@ static bool nfc_protocol_support_scene_write_on_event(NfcApp* instance, SceneMan
                 chameleon_disconnect();
                 const NfcProtocol protocol = nfc_device_get_protocol(instance->nfc_device);
                 nfc_protocol_support_get(protocol, instance)->scene_write.on_enter(instance);
-                s_chwr.pn532_started = true;
+                if(!instance->poller) {
+                    s_chwr.pn532_started = false;
+                    nfc_protocol_support_poller_oom(instance, "NFC Write");
+                } else {
+                    s_chwr.pn532_started = true;
+                }
             } else {
                 if(s_chwr.pn532_started && instance->poller) {
                     nfc_poller_stop(instance->poller);
@@ -1692,7 +1719,12 @@ static bool nfc_protocol_support_scene_write_on_event(NfcApp* instance, SceneMan
             nfc_protocol_support_chameleon_write_worker_stop();
             const NfcProtocol protocol = nfc_device_get_protocol(instance->nfc_device);
             nfc_protocol_support_get(protocol, instance)->scene_write.on_enter(instance);
-            s_chwr.pn532_started = true;
+            if(!instance->poller) {
+                s_chwr.pn532_started = false;
+                nfc_protocol_support_poller_oom(instance, "NFC Write");
+            } else {
+                s_chwr.pn532_started = true;
+            }
             new_state = NfcSceneWriteStateSearching;
             consumed = true;
         }

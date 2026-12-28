@@ -506,14 +506,15 @@ int dlna_ssdp_scan(DlnaDevice* out, int max, uint32_t timeout_ms) {
     s_cancel = false;
     SsdpCtx ctx = {.out = out, .max = max, .timeout_ms = timeout_ms, .count = 0, .failed = false};
 
-    /* Bounded stack: PSRAM on the T-Embed, fall back to internal when PSRAM
-     * is absent or full. The TCB stays in internal RAM. */
+    /* Scan stack stays internal: SSDP uses sockets while Wi-Fi is up, and an
+     * NVS/flash write can overlap the scan. The TCB stays in internal RAM. */
     const size_t stack_bytes = SSDP_SCAN_TASK_STACK * sizeof(StackType_t);
-    FuriHalPsramStatus stack_status = FuriHalPsramNoPsram;
-    bool stack_psram = false;
     size_t stack_actual = 0;
-    StackType_t* stack = furi_hal_psram_alloc_gate(
-        stack_bytes, stack_bytes, &stack_psram, &stack_actual, &stack_status);
+    StackType_t* stack = furi_hal_memory_alloc_internal(stack_bytes);
+    if(!stack) {
+        stack = furi_hal_memory_alloc_critical(stack_bytes);
+    }
+    if(stack) stack_actual = stack_bytes;
     StaticTask_t* tcb =
         furi_hal_memory_alloc_critical(sizeof(StaticTask_t));
     if(!stack || !stack_actual || !tcb) {

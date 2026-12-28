@@ -42,6 +42,7 @@ static NfcCommand
 }
 
 static void nfc_scene_read_on_enter_iso14443_3b(NfcApp* instance) {
+    if(!instance->poller) return;
     nfc_poller_start(instance->poller, nfc_scene_read_poller_callback_iso14443_3b, instance);
 }
 
